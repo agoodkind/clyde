@@ -95,6 +95,7 @@ type Server struct {
 	providerRegistry     *adapterprovider.Registry
 	codexProvider        *adaptercodex.Provider
 	anthropicProvider    *anthropic.Provider
+	antigravityProvider  adapterprovider.Provider
 	errorRenderers       map[adapterRouteFamily]errcontract.ErrorRenderer
 	streamErrorRenderers map[adapterRouteFamily]errcontract.StreamErrorRenderer
 	// ingress is this Server's own ingress contract. It owns a
@@ -136,6 +137,8 @@ func New(
 
 	token, err := resolveServerToken(cfg)
 	if err != nil {
+		log.ErrorContext(ctx, "adapter.auth.configure_failed", "err", err)
+
 		return nil, fmt.Errorf("configure adapter authentication: %w", err)
 	}
 
@@ -187,6 +190,7 @@ func New(
 		providerRegistry:     nil,
 		codexProvider:        nil,
 		anthropicProvider:    nil,
+		antigravityProvider:  nil,
 		errorRenderers:       defaultBoundaryRegistry.snapshotRenderers(),
 		streamErrorRenderers: defaultBoundaryRegistry.snapshotStreamErrorRenderers(),
 		ingress:              newServerIngress(),
@@ -194,6 +198,25 @@ func New(
 	}
 	s.setConfigRegistry(registry)
 	s.providerRegistry = adapterprovider.NewRegistry()
+	policies, err := resolveAdapterLogPolicies(ctx, log, logging)
+	if err != nil {
+		return nil, err
+	}
+
+	if err := s.registerProviders(ctx, cfg, deps, log, maxConcurrent, wsReg, policies); err != nil {
+		return nil, err
+	}
+
+	s.mux = s.routes()
+
+	return s, nil
+}
+
+func resolveAdapterLogPolicies(
+	ctx context.Context,
+	log *slog.Logger,
+	logging config.LoggingConfig,
+) (logpolicy.PolicySet, error) {
 	probeCfg := config.NewConfigWithDefaults()
 	probeCfg.Logging = logging
 	policies, err := logpolicy.Resolve(*probeCfg)
@@ -206,13 +229,10 @@ func New(
 			slog.String("err", err.Error()),
 		)
 
-		return nil, fmt.Errorf("adapter: resolve logging policy: %w", err)
+		return logpolicy.PolicySet{}, fmt.Errorf("adapter: resolve logging policy: %w", err)
 	}
 
-	s.registerProviders(ctx, cfg, deps, log, maxConcurrent, wsReg, policies)
-	s.mux = s.routes()
-
-	return s, nil
+	return policies, nil
 }
 
 // ApplyConfig rebuilds the model registry from newCfg and swaps it in for
@@ -295,7 +315,7 @@ func resolveServerToken(cfg config.AdapterConfig) (string, error) {
 	return token, nil
 }
 
-// registerProviders wires the optional Codex and Anthropic providers
+// registerProviders wires the optional providers
 // into the server's provider registry. Extracted from [New] so that
 // function stays under the funlen limit.
 func (s *Server) registerProviders(
@@ -306,7 +326,7 @@ func (s *Server) registerProviders(
 	maxConcurrent int,
 	wsReg *livetrack.Registry[adaptercodex.WsSessionMeta],
 	policies logpolicy.PolicySet,
-) {
+) error {
 	if cfg.Codex.Enabled {
 		codexAuth := deps.authForProvider(adapterresolver.ProviderCodex)
 		if codexAuth == nil {
@@ -352,6 +372,12 @@ func (s *Server) registerProviders(
 	if cfg.Anthropic.Enabled || cfg.DirectOAuth {
 		s.registerAnthropicProvider(ctx, cfg, deps, log, maxConcurrent, policies)
 	}
+
+	if cfg.Antigravity.Enabled {
+		return s.registerAntigravityProvider(ctx)
+	}
+
+	return nil
 }
 
 // registerAnthropicProvider wires the Anthropic OAuth provider into
