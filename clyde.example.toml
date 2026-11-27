@@ -62,6 +62,13 @@ enabled = true
 [adapter.codex]
 enabled = true
 
+# [adapter.antigravity]
+# enabled = true
+# Use the Google Cloud Console entry for the OAuth client that issued the login.
+# https://developers.google.com/identity/protocols/oauth2/native-app#creatingcred
+# client_id = ""
+# client_secret_env = "CLYDE_ANTIGRAVITY_CLIENT_SECRET"
+
 # ============================================================================
 # Model routing
 # ============================================================================

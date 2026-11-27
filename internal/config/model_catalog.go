@@ -10,6 +10,7 @@ import (
 )
 
 var (
+	errAntigravityRoutePattern       = errors.New("antigravity wildcard match must start with gemini-")
 	errSyntheticThinkingStyle        = errors.New("must be blockquote, details, or off")
 	errPassthroughOverrideUnset      = errors.New("passthrough_override requires an override name")
 	errPassthroughOverrideUndeclared = errors.New(
@@ -26,6 +27,8 @@ type AdapterModelProvider string
 const (
 	// AdapterModelProviderCodex selects the direct Codex provider.
 	AdapterModelProviderCodex AdapterModelProvider = "codex"
+	// AdapterModelProviderAntigravity selects the Antigravity Gemini backend.
+	AdapterModelProviderAntigravity AdapterModelProvider = "antigravity"
 	// AdapterModelProviderAnthropic selects the direct Anthropic provider.
 	AdapterModelProviderAnthropic AdapterModelProvider = "anthropic"
 	// AdapterModelProviderPassthroughOverride selects a named OpenAI-compatible upstream.
@@ -794,6 +797,11 @@ func validateAdapterModelRoute(adapter AdapterConfig, index int, route AdapterMo
 		)
 	}
 
+	if route.Provider == AdapterModelProviderAntigravity &&
+		!strings.HasPrefix(route.Match, "gemini-") {
+		return fmt.Errorf("%w: %s.match", errAntigravityRoutePattern, routePath)
+	}
+
 	if err := validatePassthroughOverrideReference(
 		adapter,
 		routePath,
@@ -859,6 +867,8 @@ func adapterProviderEnabled(adapter AdapterConfig, provider AdapterModelProvider
 	switch provider {
 	case AdapterModelProviderCodex:
 		return adapter.Codex.Enabled
+	case AdapterModelProviderAntigravity:
+		return adapter.Antigravity.Enabled
 	case AdapterModelProviderAnthropic:
 		return adapter.Anthropic.Enabled || adapter.DirectOAuth
 	case AdapterModelProviderPassthroughOverride:
@@ -871,6 +881,7 @@ func adapterProviderEnabled(adapter AdapterConfig, provider AdapterModelProvider
 func (provider AdapterModelProvider) valid() bool {
 	switch provider {
 	case AdapterModelProviderCodex,
+		AdapterModelProviderAntigravity,
 		AdapterModelProviderAnthropic,
 		AdapterModelProviderPassthroughOverride:
 		return true
