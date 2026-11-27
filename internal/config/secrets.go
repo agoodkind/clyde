@@ -194,6 +194,7 @@ func (cfg AdapterConfig) ValidateSecrets() error {
 
 func resolveAdapterSecretPaths(cfg *AdapterConfig, directory string) {
 	cfg.RequireTokenFile = resolveSecretPath(directory, cfg.RequireTokenFile)
+	cfg.Antigravity.ClientIDFile = resolveSecretPath(directory, cfg.Antigravity.ClientIDFile)
 	cfg.Antigravity.ClientSecretFile = resolveSecretPath(
 		directory,
 		cfg.Antigravity.ClientSecretFile,

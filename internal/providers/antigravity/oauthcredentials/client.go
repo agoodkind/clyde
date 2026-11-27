@@ -1,10 +1,13 @@
 package oauthcredentials
 
-// Scopes returns the permissions requested by the installed OAuth client.
+// Scopes returns the Google OAuth permissions for Antigravity access.
 //
-// Each entry identifies one Google API permission.
+// Browser sign-in requests all five permissions when creating a token.
 //
-//	permissions := Scopes()
+// Results:
+//   - cloud-platform: authorizes Code Assist generation and project lookup.
+//   - userinfo.email and userinfo.profile: identify the signed-in account.
+//   - cclog and experimentsandconfigs: match the Antigravity scope set.
 func Scopes() []string {
 	return []string{
 		"https://www.googleapis.com/auth/cloud-platform",

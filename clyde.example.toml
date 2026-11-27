@@ -64,10 +64,8 @@ enabled = true
 
 # [adapter.antigravity]
 # enabled = true
-# Use the Google Cloud Console entry for the OAuth client that issued the login.
-# https://developers.google.com/identity/protocols/oauth2/native-app#creatingcred
-# client_id = ""
-# client_secret_env = "ANTIGRAVITY_CLIENT_SECRET"
+# client_id_file = "secrets/google-client-id"
+# client_secret_file = "secrets/google-client-secret"
 
 # ============================================================================
 # Model routing

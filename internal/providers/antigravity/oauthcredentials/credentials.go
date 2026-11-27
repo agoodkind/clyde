@@ -55,9 +55,11 @@ var _ antigravity.CredentialSource = (*Source)(nil)
 
 // NewSource resolves the local Keychain and token file locations.
 //
-// It checks Keychain before the default token files on macOS.
+// On macOS, the source checks Keychain before reading local token files.
 //
-//	source, err := NewSource(configuredFile)
+// Results:
+//   - source: ordered credential reader for the current operating system.
+//   - error: home directory lookup failed for a relative or default path.
 func NewSource(configuredFile string) (*Source, error) {
 	return NewSourceWithPlatform(configuredFile, runtime.GOOS)
 }
@@ -65,9 +67,11 @@ func NewSource(configuredFile string) (*Source, error) {
 // NewSourceWithPlatform resolves Keychain and file locations for an explicit
 // platform.
 //
-// Tests can select Linux to exercise file reads without Keychain.
+// Passing "linux" skips the macOS Keychain store during cross-platform tests.
 //
-//	source, err := NewSourceWithPlatform(path, "linux")
+// Results:
+//   - source: ordered credential reader for the requested platform.
+//   - error: home directory lookup failed for default or tilde paths.
 func NewSourceWithPlatform(configuredFile string, platform string) (*Source, error) {
 	var stores []Store
 	if platform == "darwin" {
@@ -110,9 +114,11 @@ func NewSourceWithPlatform(configuredFile string, platform string) (*Source, err
 // ResolveDirectory expands a configured path against home or returns the
 // default Antigravity directory.
 //
-// It cleans paths before returning them to the file store.
+// Paths clean redundant separators before file reads run.
 //
-//	directory := ResolveDirectory(home, "")
+// Results:
+//   - default path: <home>/.gemini when the configured string is empty.
+//   - expanded path: cleaned absolute path when tilde or explicit path is set.
 func ResolveDirectory(home, configured string) string {
 	if configured == "" {
 		return filepath.Join(home, ".gemini")
@@ -129,18 +135,21 @@ func ResolveDirectory(home, configured string) string {
 	return filepath.Clean(configured)
 }
 
-// Source returns the name of the login used for OAuth.
+// Source returns the provider label for Antigravity OAuth credentials.
 //
-// The auth manager includes this label in credential read errors.
+// AuthManager includes this label in credential read errors.
 //
-//	label := source.Source()
+// Results:
+//   - label: always returns "Antigravity".
 func (s *Source) Source() string { return "Antigravity" }
 
 // Read returns the first available Antigravity credential.
 //
-// It checks Keychain before reading the configured or default token file.
+// On macOS, Read checks Keychain before configured or default token files.
 //
-//	credential, err := source.Read(ctx)
+// Results:
+//   - credential: access token, refresh token, expiry, and SHA-256 digest.
+//   - error: missing login, canceled context, or unreadable payload.
 func (s *Source) Read(ctx context.Context) (antigravity.Credential, error) {
 	document, source, err := ReadCandidates(ctx, s.stores)
 	if err != nil {
@@ -165,12 +174,13 @@ func (s *Source) Read(ctx context.Context) (antigravity.Credential, error) {
 	}, nil
 }
 
-// ReadCandidates reads in order until it finds credentials or a store reports
-// an error.
+// ReadCandidates queries stores in order until one returns a document or fails.
 //
-// A Keychain miss permits the token file stores to run.
+// A missing Keychain item returns a nil document so file stores still run.
 //
-//	document, location, err := ReadCandidates(ctx, stores)
+// Results:
+//   - document and location: first non-nil login payload and its store label.
+//   - error: context cancellation, store read failure, or missing credentials.
 func ReadCandidates(ctx context.Context, stores []Store) (*Document, string, error) {
 	for _, store := range stores {
 		if err := ctx.Err(); err != nil {
@@ -242,12 +252,12 @@ func parseDocument(data []byte) (*Document, error) {
 	return &document, nil
 }
 
-// Fingerprint identifies a change in the stored credentials without exposing
-// token values.
+// Fingerprint computes a SHA-256 digest of a credential source and document.
 //
-// The digest includes the source location and the parsed document.
+// AuthManager compares digests to detect re-authentication without logging.
 //
-//	fingerprint := Fingerprint(location, document)
+// Results:
+//   - digest: 64-character lowercase hexadecimal SHA-256 string.
 func Fingerprint(source string, document Document) string {
 	hash := sha256.New()
 	_, _ = fmt.Fprintf(hash, "%q %q %q", source, document.AuthMethod, document.IDToken)

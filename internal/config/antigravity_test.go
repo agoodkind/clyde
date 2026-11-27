@@ -9,10 +9,13 @@ import (
 )
 
 func TestAntigravityOAuthClientSecretSources(t *testing.T) {
+	t.Setenv("CLYDE_TEST_ANTIGRAVITY_ID_SOURCE", "fixture-client")
 	t.Setenv("CLYDE_TEST_ANTIGRAVITY_SECRET_SOURCE", "fixture-secret")
 
 	const section = "[adapter.antigravity]\nenabled = true\n"
 	const clientID = "client_id = \"fixture-client\"\n"
+	const clientIDEnv = "client_id_env = \"CLYDE_TEST_ANTIGRAVITY_ID_SOURCE\"\n"
+	const clientIDFile = "client_id_file = \"client-id.txt\"\n"
 	const literal = "client_secret = \"fixture-secret\"\n"
 	const environment = "client_secret_env = \"CLYDE_TEST_ANTIGRAVITY_SECRET_SOURCE\"\n"
 	const file = "client_secret_file = \"client-secret.txt\"\n"
@@ -21,11 +24,28 @@ func TestAntigravityOAuthClientSecretSources(t *testing.T) {
 		name, settings string
 		wantErr        error
 	}{
-		{name: "missing client ID", settings: environment, wantErr: errAntigravityClientID},
+		{name: "missing client ID", settings: environment, wantErr: errEmptySecretReference},
 		{name: "missing secret", settings: clientID, wantErr: errEmptySecretReference},
 		{name: "literal", settings: clientID + literal},
 		{name: "environment", settings: clientID + environment},
 		{name: "relative file", settings: clientID + file},
+		{name: "environment client ID and file secret", settings: clientIDEnv + file},
+		{name: "relative client ID and secret files", settings: clientIDFile + file},
+		{
+			name:     "client ID literal and env",
+			settings: clientID + clientIDEnv + file,
+			wantErr:  errSecretSourceConflict,
+		},
+		{
+			name:     "client ID literal and file",
+			settings: clientID + clientIDFile + file,
+			wantErr:  errSecretSourceConflict,
+		},
+		{
+			name:     "client ID env and file",
+			settings: clientIDEnv + clientIDFile + file,
+			wantErr:  errSecretSourceConflict,
+		},
 		{
 			name:     "literal and environment",
 			settings: clientID + literal + environment,
@@ -48,6 +68,11 @@ func TestAntigravityOAuthClientSecretSources(t *testing.T) {
 			test.name,
 			func(t *testing.T) {
 				dir := t.TempDir()
+				idPath := filepath.Join(dir, "client-id.txt")
+				if err := os.WriteFile(idPath, []byte("fixture-client\n"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+
 				path := filepath.Join(dir, "client-secret.txt")
 				if err := os.WriteFile(path, []byte("fixture-secret\n"), 0o600); err != nil {
 					t.Fatal(err)

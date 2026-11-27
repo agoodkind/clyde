@@ -730,11 +730,7 @@ func validateResetCredentialPaths(target, resolvedTarget string, cfg *config.Con
 		if resolved == resolvedTarget ||
 			withinResetRoot(resolved, resolvedTarget) ||
 			withinResetRoot(resolvedTarget, resolved) {
-			slog.Warn(
-				"daemon.hard_reset.credential_overlap",
-				"concern", "process.daemon.lifecycle",
-				"target", target,
-			)
+			slog.Warn("daemon.hard_reset.credential_overlap", "concern", "process.daemon.lifecycle")
 
 			return fmt.Errorf("%w: %s", errProtectedCredentialReset, target)
 		}
@@ -763,6 +759,10 @@ func resetProtectedCredentialFiles(cfg *config.Config) ([]string, error) {
 		filepath.Join(home, antigravityoauthcredentials.DesktopTokenFile),
 		homedir.Expand(cfg.Adapter.Antigravity.CredentialsFile),
 	}
+	if path := cfg.Adapter.Antigravity.ClientIDFile; path != nil {
+		paths = append(paths, *path)
+	}
+
 	if path := cfg.Adapter.Antigravity.ClientSecretFile; path != nil {
 		paths = append(paths, *path)
 	}

@@ -10,7 +10,9 @@ import (
 )
 
 var (
-	errAntigravityRoutePattern       = errors.New("antigravity wildcard match must start with gemini-")
+	errAntigravityRoutePattern = errors.New(
+		"antigravity wildcard match must start with gemini-",
+	)
 	errSyntheticThinkingStyle        = errors.New("must be blockquote, details, or off")
 	errPassthroughOverrideUnset      = errors.New("passthrough_override requires an override name")
 	errPassthroughOverrideUndeclared = errors.New(

@@ -39,11 +39,15 @@ type AuthRefreshError struct {
 	Cause     error
 }
 
-// Error returns the safe message for the refresh failure.
+// Error returns a sanitized operator message for the refresh failure.
 //
-// The message includes sign in instructions for invalid grants.
+// Permanent OAuth errors omit raw upstream descriptions and include
+// remediation steps.
 //
-//	message := refreshErr.Error()
+// Results:
+//   - invalid_grant: instructs the operator to sign in to Antigravity again.
+//   - invalid_client: instructs the operator to check client ID and secret.
+//   - other errors: returns the wrapped transport or decode failure text.
 func (e *AuthRefreshError) Error() string {
 	if e == nil {
 		return ""
@@ -64,11 +68,12 @@ func (e *AuthRefreshError) Error() string {
 	return "Antigravity token refresh failed"
 }
 
-// Unwrap returns the underlying refresh error.
+// Unwrap returns the underlying transport or endpoint error.
 //
-// Callers can inspect transport failures with [errors.Is].
+// Callers inspect wrapped failures with [errors.Is] and [errors.As].
 //
-//	cause := refreshErr.Unwrap()
+// Results:
+//   - cause: underlying error stored on AuthRefreshError, or nil when absent.
 func (e *AuthRefreshError) Unwrap() error { return e.Cause }
 
 // AuthManager refreshes access tokens in memory without changing the login
@@ -99,11 +104,13 @@ type AuthManagerOptions struct {
 	Now          func() time.Time
 }
 
-// NewAuthManager creates an in-memory Antigravity token manager.
+// NewAuthManager constructs an in-memory Antigravity OAuth token manager.
 //
-// It rereads credentials before each Token call.
+// Defaults select Google's OAuth token endpoint, a 30-second HTTP client,
+// and the system clock when options omit them.
 //
-//	manager := NewAuthManager(source, options)
+// Results:
+//   - manager: serves cached tokens and refreshes expiring credentials.
 func NewAuthManager(source CredentialSource, options AuthManagerOptions) *AuthManager {
 	client := options.HTTPClient
 	if client == nil {
@@ -138,22 +145,28 @@ func NewAuthManager(source CredentialSource, options AuthManagerOptions) *AuthMa
 	}
 }
 
-// Token returns an access token.
+// Token returns a valid OAuth access token for Code Assist requests.
 //
-// It refreshes the token when it expires within 60 seconds.
+// When the cached token expires within 60 seconds, Token refreshes it in memory
+// without modifying the local credential store.
 //
-//	token, err := manager.Token(ctx)
+// Results:
+//   - access token: current cached token or freshly refreshed bearer token.
+//   - error: credential source read failure or OAuth refresh failure.
 func (m *AuthManager) Token(ctx context.Context) (string, error) {
 	token, _, err := m.tokenForProject(ctx)
 
 	return token, err
 }
 
-// ForceRefresh refreshes the current credential after an upstream auth failure.
+// ForceRefresh rereads the credential source and requests a new access token.
 //
-// It rereads the source before sending the OAuth request.
+// Callers invoke ForceRefresh after an upstream HTTP 401 response invalidates
+// the cached bearer token.
 //
-//	token, err := manager.ForceRefresh(ctx)
+// Results:
+//   - access token: freshly issued OAuth bearer token cached in memory.
+//   - error: credential read failure or OAuth refresh failure.
 func (m *AuthManager) ForceRefresh(ctx context.Context) (string, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()

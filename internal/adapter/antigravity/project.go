@@ -9,11 +9,21 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"runtime"
 	"strings"
 	"sync"
 )
 
-const projectResponseLimit = 1 << 20
+const (
+	// DefaultClientVersion is the minimum Antigravity Hub version accepted by
+	// Code Assist when local app metadata and manifest lookup are unavailable.
+	DefaultClientVersion = "2.42.0"
+
+	projectResponseLimit = 1 << 20
+	headerAuthorization  = "Authorization"
+	headerContentType    = "Content-Type"
+	headerUserAgent      = "User-Agent"
+)
 
 var (
 	errLoadCodeAssistStatus = errors.New("loadCodeAssist returned an error status")
@@ -22,6 +32,78 @@ var (
 	)
 )
 
+// ClientUserAgent builds the User-Agent HTTP header required by Code Assist.
+//
+// An empty version string defaults to DefaultClientVersion. The header
+// records the Antigravity Hub version, operating system, and architecture.
+//
+// Results:
+//   - header: antigravity/hub/<ver> (aidev_client; os_type=...; arch=...).
+func ClientUserAgent(version string) string {
+	resolved := strings.TrimSpace(version)
+	if resolved == "" {
+		resolved = DefaultClientVersion
+	}
+
+	return fmt.Sprintf(
+		"antigravity/hub/%s (aidev_client; os_type=%s; arch=%s)",
+		resolved,
+		runtime.GOOS,
+		runtime.GOARCH,
+	)
+}
+
+type codeAssistClientMetadata struct {
+	IDEType    string `json:"ideType"`
+	Platform   string `json:"platform"`
+	PluginType string `json:"pluginType"`
+}
+
+func defaultCodeAssistMetadata() codeAssistClientMetadata {
+	return codeAssistClientMetadata{
+		IDEType:    "ANTIGRAVITY",
+		Platform:   "PLATFORM_UNSPECIFIED",
+		PluginType: "GEMINI",
+	}
+}
+
+type cloudCompanionProject string
+
+func (project *cloudCompanionProject) UnmarshalJSON(data []byte) error {
+	trimmed := bytes.TrimSpace(data)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		*project = ""
+
+		return nil
+	}
+
+	if trimmed[0] == '"' {
+		var value string
+		if err := json.Unmarshal(trimmed, &value); err != nil {
+			slog.Warn("adapter.antigravity.project_decode_string_failed", "err", err)
+
+			return fmt.Errorf("decode cloudaicompanionProject string: %w", err)
+		}
+
+		*project = cloudCompanionProject(strings.TrimSpace(value))
+
+		return nil
+	}
+
+	var wrapped struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal(trimmed, &wrapped); err != nil {
+		slog.Warn("adapter.antigravity.project_decode_object_failed", "err", err)
+
+		return fmt.Errorf("decode cloudaicompanionProject object: %w", err)
+	}
+
+	*project = cloudCompanionProject(strings.TrimSpace(wrapped.ID))
+
+	return nil
+}
+
 // ProjectManager discovers and caches the Code Assist project for each login.
 type ProjectManager struct {
 	mu          sync.Mutex
@@ -29,23 +111,27 @@ type ProjectManager struct {
 	logger      *slog.Logger
 	baseURL     string
 	override    string
+	headersFunc func(context.Context) http.Header
 	project     string
 	fingerprint string
 }
 
 // ProjectManagerOptions configures project discovery.
 type ProjectManagerOptions struct {
-	HTTPClient *http.Client
-	BaseURL    string
-	Project    string
-	Logger     *slog.Logger
+	HTTPClient  *http.Client
+	BaseURL     string
+	Project     string
+	Logger      *slog.Logger
+	HeadersFunc func(context.Context) http.Header
 }
 
-// NewProjectManager creates a Code Assist project resolver.
+// NewProjectManager constructs a Code Assist project resolver.
 //
-// The resolver calls loadCodeAssist when Project is empty.
+// When Project is empty, the resolver queries loadCodeAssist and caches the
+// discovered project per credential fingerprint.
 //
-//	options := ProjectManagerOptions{Project: "my-project"}
+// Results:
+//   - manager: resolver with the target Code Assist origin and HTTP client.
 func NewProjectManager(options ProjectManagerOptions) *ProjectManager {
 	client := options.HTTPClient
 	if client == nil {
@@ -68,19 +154,18 @@ func NewProjectManager(options ProjectManagerOptions) *ProjectManager {
 		logger:      logger,
 		baseURL:     baseURL,
 		override:    strings.TrimSpace(options.Project),
+		headersFunc: options.HeadersFunc,
 		project:     "",
 		fingerprint: "",
 	}
 }
 
 type loadCodeAssistRequest struct {
-	Metadata struct {
-		IDEType string `json:"ideType"`
-	} `json:"metadata"`
+	Metadata codeAssistClientMetadata `json:"metadata"`
 }
 
 type loadCodeAssistResponse struct {
-	CloudAICodeProject string `json:"cloudaicompanionProject"`
+	CloudAICodeProject cloudCompanionProject `json:"cloudaicompanionProject"`
 	CurrentTier        *struct {
 		ID string `json:"id"`
 	} `json:"currentTier"`
@@ -88,10 +173,12 @@ type loadCodeAssistResponse struct {
 
 // Project returns the configured override or discovers the account project.
 //
-// Discovery caches the result by credential fingerprint and rejects accounts
-// without a tier or project.
+// Discovery caches the project ID by credential fingerprint and rejects
+// accounts that lack an active tier or project.
 //
-//	project, err := manager.Project(ctx, credential)
+// Results:
+//   - project ID: configured override or cloudaicompanionProject value.
+//   - error: HTTP transport failure, non-2xx status, or missing project.
 func (manager *ProjectManager) Project(ctx context.Context, credential Credential) (string, error) {
 	if manager.override != "" {
 		return manager.override, nil
@@ -103,8 +190,7 @@ func (manager *ProjectManager) Project(ctx context.Context, credential Credentia
 		return manager.project, nil
 	}
 
-	var requestBody loadCodeAssistRequest
-	requestBody.Metadata.IDEType = "ANTIGRAVITY"
+	requestBody := loadCodeAssistRequest{Metadata: defaultCodeAssistMetadata()}
 	encodedBody, err := json.Marshal(requestBody)
 	if err != nil {
 		return manager.failed(ctx, fmt.Errorf("encode loadCodeAssist request: %w", err))
@@ -120,8 +206,7 @@ func (manager *ProjectManager) Project(ctx context.Context, credential Credentia
 		return manager.failed(ctx, fmt.Errorf("create loadCodeAssist request: %w", err))
 	}
 
-	request.Header.Set("Authorization", "Bearer "+credential.AccessToken)
-	request.Header.Set("Content-Type", "application/json")
+	manager.applyProjectHeaders(ctx, request, credential.AccessToken)
 	response, err := manager.client.Do(request)
 	if err != nil {
 		return manager.failed(ctx, fmt.Errorf("call loadCodeAssist: %w", err))
@@ -148,10 +233,38 @@ func (manager *ProjectManager) Project(ctx context.Context, credential Credentia
 		return manager.failed(ctx, errNoCodeAssistProject)
 	}
 
-	manager.project = result.CloudAICodeProject
+	manager.project = string(result.CloudAICodeProject)
 	manager.fingerprint = credential.Fingerprint
 
 	return manager.project, nil
+}
+
+func (manager *ProjectManager) applyProjectHeaders(
+	ctx context.Context,
+	request *http.Request,
+	accessToken string,
+) {
+	if manager.headersFunc != nil {
+		for name, values := range manager.headersFunc(ctx) {
+			if strings.EqualFold(name, headerAuthorization) ||
+				strings.EqualFold(name, headerContentType) {
+				continue
+			}
+
+			for _, value := range values {
+				trimmed := strings.TrimSpace(value)
+				if trimmed != "" {
+					request.Header.Set(name, trimmed)
+				}
+			}
+		}
+	}
+
+	request.Header.Set(headerAuthorization, "Bearer "+accessToken)
+	request.Header.Set(headerContentType, "application/json")
+	if strings.TrimSpace(request.Header.Get(headerUserAgent)) == "" {
+		request.Header.Set(headerUserAgent, ClientUserAgent(DefaultClientVersion))
+	}
 }
 
 func (manager *ProjectManager) failed(ctx context.Context, err error) (string, error) {

@@ -1,13 +1,10 @@
 package config
 
 import (
-	"errors"
 	"strings"
 )
 
 const defaultAntigravityBaseURL = "https://daily-cloudcode-pa.googleapis.com"
-
-var errAntigravityClientID = errors.New("set adapter.antigravity.client_id to the OAuth client ID")
 
 // AdapterAntigravity configures the Antigravity backend.
 type AdapterAntigravity struct {
@@ -22,8 +19,12 @@ type AdapterAntigravity struct {
 	Project string `json:"project,omitempty" toml:"project,omitempty"`
 	// ClientVersion supplies the version when the local Antigravity app is absent.
 	ClientVersion string `json:"clientVersion,omitempty" toml:"client_version,omitempty"`
-	// ClientID identifies the configured Google OAuth client.
+	// ClientID supplies a literal Google OAuth client ID from local configuration.
 	ClientID string `json:"clientId,omitempty" toml:"client_id,omitempty"`
+	// ClientIDEnv identifies the environment variable with the OAuth client ID.
+	ClientIDEnv string `json:"clientIdEnv,omitempty" toml:"client_id_env,omitempty"`
+	// ClientIDFile identifies a file with the OAuth client ID.
+	ClientIDFile *string `json:"clientIdFile,omitempty" toml:"client_id_file,omitempty"`
 	// ClientSecret supplies a literal from the local configuration.
 	ClientSecret string `json:"-" toml:"client_secret,omitempty"`
 	// ClientSecretEnv identifies the environment variable with the secret.
@@ -36,13 +37,21 @@ type AdapterAntigravity struct {
 
 // ResolveOAuthClient reads the configured Google OAuth client values.
 //
-// Exactly one secret source must supply the value.
+// Configuration must supply one client ID source and one client secret source.
 //
-//	clientID, secret, err := cfg.ResolveOAuthClient()
+// Results:
+//   - client ID and secret: trimmed OAuth client credentials.
+//   - error: missing source, conflicting sources, or unreadable secret file.
 func (cfg AdapterAntigravity) ResolveOAuthClient() (string, string, error) {
-	clientID := strings.TrimSpace(cfg.ClientID)
-	if clientID == "" {
-		return "", "", errAntigravityClientID
+	clientID, err := resolveCredentialSources(
+		"adapter.antigravity.client_id",
+		strings.TrimSpace(cfg.ClientID),
+		cfg.ClientIDEnv,
+		cfg.ClientIDFile,
+		true,
+	)
+	if err != nil {
+		return "", "", err
 	}
 
 	secret, err := resolveCredentialSources(
@@ -59,11 +68,13 @@ func (cfg AdapterAntigravity) ResolveOAuthClient() (string, string, error) {
 	return clientID, secret, nil
 }
 
-// ResolvedBaseURL returns the configured Code Assist origin or the default.
+// ResolvedBaseURL returns the configured Code Assist origin or default.
 //
-// It returns the service default when BaseURL is empty.
+// An empty BaseURL selects the default Code Assist endpoint.
 //
-//	origin := cfg.ResolvedBaseURL()
+// Results:
+//   - configured URL: returned when BaseURL has a non-empty value.
+//   - default URL: https://daily-cloudcode-pa.googleapis.com when empty.
 func (cfg AdapterAntigravity) ResolvedBaseURL() string {
 	if cfg.BaseURL == "" {
 		return defaultAntigravityBaseURL
