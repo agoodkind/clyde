@@ -20,10 +20,6 @@ const (
 	upstreamTLSHandshakeTimeout = 30 * time.Second
 )
 
-// providerForwardParams bundles the per-request state computed inside
-// handleProviderInterceptedRequest so the forwarding helper can run the
-// upstream round-trip and capture-metadata write without a wide
-// parameter list.
 type providerForwardParams struct {
 	writer         providerResponseSink
 	req            *http.Request
@@ -45,11 +41,6 @@ func (p providerForwardParams) requestBytes() int64 {
 	return p.requestCapture.BytesRead()
 }
 
-// forwardProviderRequestToUpstream runs the shared provider path:
-// round-trip to upstream, optionally transform the response stream,
-// stream the client-visible response, and append capture metadata. Split out of
-// handleProviderInterceptedRequest to keep both functions under the
-// funlen ceiling.
 func (p *Proxy) forwardProviderRequestToUpstream(
 	ctx context.Context,
 	params providerForwardParams,
@@ -95,10 +86,8 @@ func (p *Proxy) forwardProviderRequestToUpstream(
 		)
 	}
 
-	// applyResponseHook returns a new response only when a transformer ran; that
-	// response's body is a separate reader that also needs closing. When no
-	// transform ran it returns resp unchanged, so the defer above already closes
-	// the body and closing it again here would double-close.
+	// The earlier defer closes resp.Body. A successful transform returns a new
+	// response with its own body wrapper.
 	if streamResp != resp {
 		defer func() { _ = streamResp.Body.Close() }()
 	}
@@ -155,22 +144,14 @@ func (p *Proxy) roundTripProviderRequest(
 	return p.providerUpstreamRoundTrip(req, target, host)
 }
 
-// providerUpstreamRoundTrip dials the upstream over the proxy's TLS
-// client config and returns the response. Extracted from
-// handleProviderInterceptedRequest to keep that function below the
-// funlen threshold; the transport is constructed per-request and its
-// idle connections are closed on return so this helper owns the
-// transport's lifetime end-to-end.
 func (p *Proxy) providerUpstreamRoundTrip(
 	req *http.Request,
 	target string,
 	host string,
 ) (*http.Response, error) {
-	// Match the intercepted client's protocol upstream. When the client
-	// negotiated HTTP/2, forward over HTTP/2 too: gRPC streaming calls (for
-	// example agent.v1.AgentService/Run) require HTTP/2 end to end, and an
-	// HTTP/2-only backend drops an HTTP/1.1 forward. The shared upstream TLS
-	// config advertises only http/1.1, so h2 requests need an ALPN clone.
+	// For an intercepted HTTP/2 request, the proxy clones the TLS config and
+	// attempts HTTP/2 upstream. An HTTP/2-only gRPC server requires HTTP/2 for
+	// calls such as /agent.v1.AgentService/Run.
 	tlsConfig := p.tlsClientConfig
 	forceHTTP2 := false
 	if req.ProtoMajor == protoMajorHTTP2 {
@@ -203,17 +184,12 @@ func (p *Proxy) providerUpstreamRoundTrip(
 			err,
 		)
 
-		return nil, fmt.Errorf("provider upstream round trip: %w", err)
+		return nil, fmt.Errorf("the proxy could not complete the upstream HTTP exchange: %w", err)
 	}
 
 	return resp, nil
 }
 
-// upstreamTLSConfigWithHTTP2ALPN clones the shared upstream TLS client config
-// and advertises h2 ahead of http/1.1 in ALPN, so an HTTP/2 upstream round trip
-// can negotiate HTTP/2. The shared config advertises only http/1.1, which pins
-// the upstream to HTTP/1.1 even when ForceAttemptHTTP2 is set. A nil base
-// yields a minimal TLS 1.2 config with the h2/http1 ALPN list.
 func upstreamTLSConfigWithHTTP2ALPN(base *tls.Config) *tls.Config {
 	cfg := base.Clone()
 	if cfg == nil {
@@ -228,13 +204,9 @@ func upstreamTLSConfigWithHTTP2ALPN(base *tls.Config) *tls.Config {
 func providerUpstreamRequest(req *http.Request, target string, host string) *http.Request {
 	upstreamReq := req.Clone(req.Context())
 	if providerRequestShouldForwardNoBody(req) {
-		// A bodyless GET/HEAD forwarded over HTTP/2 with a non-nil Body makes the
-		// Go h2 client emit an empty DATA frame, which the Cloudflare Ion worker
-		// rejects with 500 (claude.ai /edge-api/* app_start). Forward http.NoBody
-		// so the client sends END_STREAM on HEADERS with no DATA frame. The
-		// original req is reset too, not just upstreamReq: its Body is closed
-		// here, so leaving req.Body pointing at the closed capture reader would
-		// let a later drain (server teardown) read from a closed body.
+		// For a request without trailers, http.NoBody lets Go's HTTP/2 transport
+		// set END_STREAM on the HEADERS frame. The proxy replaces the original
+		// request body to prevent server cleanup from reading the closed body.
 		closeProviderNoBodyRequest(req.Body)
 		req.Body = http.NoBody
 		req.ContentLength = 0
@@ -268,13 +240,8 @@ func closeProviderNoBodyRequest(body io.ReadCloser) {
 }
 
 func providerRequestShouldForwardNoBody(req *http.Request) bool {
-	// The guard is exactly ContentLength == 0, not <= 0. An intercepted bodyless
-	// GET/HEAD arrives as 0 (h2 END_STREAM on HEADERS, or an explicit
-	// Content-Length: 0), which is the reproduced app_start case. ContentLength
-	// -1 means unknown length: the request may carry a real streaming body, and
-	// clyde forwards request bodies without pre-buffering, so it cannot peek to
-	// tell an empty -1 body from a streaming one. Dropping a -1 body could
-	// truncate a real request, so those are forwarded unchanged.
+	// A ContentLength of -1 indicates unknown length. The proxy preserves that
+	// body because the client may stream data without a Content-Length header.
 	if req.ContentLength != 0 {
 		return false
 	}

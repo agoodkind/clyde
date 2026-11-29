@@ -9,16 +9,15 @@ import (
 )
 
 var errLegacyShowCaptureResponse = errors.New(
-	"show capture: daemon returned legacy text-only response; deploy matching daemon binary",
+	"the daemon returned an older text-only ShowCapture response. " +
+		"Deploy a daemon binary that matches the Clyde CLI version",
 )
 
-// ShowCapture asks the daemon to correlate one request id across its logs and
-// the SQLite capture store and returns the typed lookup result.
+// ShowCapture returns log entries and captured exchanges that match a request
+// ID.
 //
-// It rejects a daemon that answers with only the legacy text output, because
-// that daemon binary does not match this client.
-//
-// Example:
+// The daemon can use the matching records to find and look up a related
+// upstream request ID.
 //
 //	output, err := ShowCapture(ctx, requestID)
 func ShowCapture(ctx context.Context, requestID string) (mitmshow.ShowOutput, error) {

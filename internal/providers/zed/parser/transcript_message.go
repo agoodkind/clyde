@@ -75,7 +75,7 @@ func transcriptMessage(
 			Visibility:        transcript.MessageVisibilityVisible,
 			Compaction:        nil,
 			Timestamp:         thread.UpdatedAt,
-			Text:              "Continue where you left off",
+			Text:              "Resume the conversation from the last turn.",
 			Thinking:          "",
 			HasTools:          false,
 			Tools:             nil,
@@ -273,9 +273,9 @@ func compactionMetadata(
 			raw = nil
 		}
 
-		text := "Conversation compacted"
+		text := "Zed recorded a conversation compaction."
 		if provider := strings.TrimSpace(message.Provider); provider != "" {
-			text = provider + " compaction boundary"
+			text = "Zed recorded a conversation compaction for " + provider + "."
 		}
 
 		return &transcript.CompactionMetadata{

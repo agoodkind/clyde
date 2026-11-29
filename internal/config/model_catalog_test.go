@@ -469,14 +469,16 @@ func TestLoadModelCatalogValidatesProvidersAndRoutes(t *testing.T) {
 			wantSub: "disabled provider",
 		},
 		{
-			name:    "undeclared route passthrough override",
-			body:    "[[adapter.model_routes]]\nmatch = \"gemini-*\"\nsurfaces = [\"cursor\"]\nprovider = \"passthrough_override\"\npassthrough_override = \"missing\"\nwire_model_policy = \"preserve\"\ncapability_policy = \"passthrough\"\n",
-			wantSub: "model_routes[0].passthrough_override is not declared: \"missing\"",
+			name: "undeclared route passthrough override",
+			body: "[[adapter.model_routes]]\nmatch = \"gemini-*\"\nsurfaces = [\"cursor\"]\nprovider = \"passthrough_override\"\npassthrough_override = \"missing\"\nwire_model_policy = \"preserve\"\ncapability_policy = \"passthrough\"\n",
+			wantSub: "model_routes[0].passthrough_override must match a key in " +
+				"adapter.passthrough_overrides (override name \"missing\")",
 		},
 		{
-			name:    "route passthrough override on codex",
-			body:    routeTOML("gpt-*", "cursor", true) + "passthrough_override = \"local\"\n",
-			wantSub: "model_routes[0].passthrough_override is only valid for provider passthrough_override",
+			name: "route passthrough override on codex",
+			body: routeTOML("gpt-*", "cursor", true) + "passthrough_override = \"local\"\n",
+			wantSub: "model_routes[0].passthrough_override requires provider = " +
+				"\"passthrough_override\" (override name \"local\")",
 		},
 	}
 	for _, test := range tests {

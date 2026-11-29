@@ -10,10 +10,12 @@ import (
 )
 
 var (
-	errPassthroughOverrideUnset      = errors.New("passthrough_override must be set")
-	errPassthroughOverrideUndeclared = errors.New("passthrough_override is not declared")
-	errPassthroughOverrideProvider   = errors.New(
-		"passthrough_override is only valid for provider passthrough_override",
+	errPassthroughOverrideUnset      = errors.New("passthrough_override requires an override name")
+	errPassthroughOverrideUndeclared = errors.New(
+		"passthrough_override must match a key in adapter.passthrough_overrides",
+	)
+	errPassthroughOverrideProvider = errors.New(
+		"passthrough_override requires provider = \"passthrough_override\"",
 	)
 )
 
@@ -778,7 +780,7 @@ func validatePassthroughOverrideReference(
 		return nil
 	}
 
-	wrapped := fmt.Errorf("%s.%w: %q", settingPath, reason, name)
+	wrapped := fmt.Errorf("%s.%w (override name %q)", settingPath, reason, name)
 	slog.Warn(
 		"config.adapter.passthrough_override_invalid",
 		"concern",

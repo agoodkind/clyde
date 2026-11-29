@@ -713,8 +713,8 @@ func readSidebarThreadMetadataForRoot(
 			keyField:      "session_id",
 			key:           sessionID,
 			channel:       channel,
-			databaseLabel: "zed metadata db",
-			rowLabel:      "zed sidebar row",
+			databaseLabel: "Zed metadata database",
+			rowLabel:      "Zed sidebar row",
 			statEvent:     "providers.zed.parser.stat_metadata_db_failed",
 			openEvent:     "providers.zed.parser.open_metadata_db_failed",
 			readEvent:     "providers.zed.parser.read_sidebar_thread_by_session_failed",
@@ -780,7 +780,7 @@ func readSidebarRowForChannel[Row sidebarMetadataRow](
 			)
 
 			return emptyRow, "", false, fmt.Errorf(
-				"stat %s %s: %w",
+				"the Zed parser could not check the %s at %s: %w",
 				lookup.databaseLabel,
 				dbPath,
 				err,
@@ -803,7 +803,7 @@ func readSidebarRowForChannel[Row sidebarMetadataRow](
 			)
 
 			return emptyRow, "", false, fmt.Errorf(
-				"open %s %s: %w",
+				"the Zed parser could not open the %s at %s: %w",
 				lookup.databaseLabel,
 				dbPath,
 				err,
@@ -827,7 +827,7 @@ func readSidebarRowForChannel[Row sidebarMetadataRow](
 			)
 
 			return emptyRow, "", false, fmt.Errorf(
-				"read %s %q from %s: %w",
+				"the Zed parser could not read the %s for %q from %s: %w",
 				lookup.rowLabel,
 				lookup.key,
 				dbPath,

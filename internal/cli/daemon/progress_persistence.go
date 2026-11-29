@@ -51,7 +51,11 @@ func readTimestampRepairProgress(path string) (timestampRepairProgress, error) {
 			err,
 		)
 
-		return progress, fmt.Errorf("read progress file %s to resume: %w", path, err)
+		return progress, fmt.Errorf(
+			"timestamp repair cannot resume without reading the progress file %s: %w",
+			path,
+			err,
+		)
 	}
 
 	if err := json.Unmarshal(data, &progress); err != nil {
@@ -67,7 +71,11 @@ func readTimestampRepairProgress(path string) (timestampRepairProgress, error) {
 			err,
 		)
 
-		return progress, fmt.Errorf("parse progress file %s: %w", path, err)
+		return progress, fmt.Errorf(
+			"timestamp repair could not parse the progress file %s: %w",
+			path,
+			err,
+		)
 	}
 
 	return progress, nil
@@ -76,17 +84,20 @@ func readTimestampRepairProgress(path string) (timestampRepairProgress, error) {
 func writeTimestampRepairProgress(path string, progress timestampRepairProgress) error {
 	replaceFile := func() error {
 		if err := os.MkdirAll(filepath.Dir(path), repairTimestampsProgressDirMode); err != nil {
-			return fmt.Errorf("create the progress directory: %w", err)
+			return fmt.Errorf("timestamp repair could not create the progress directory: %w", err)
 		}
 
 		data, err := json.MarshalIndent(progress, "", "  ")
 		if err != nil {
-			return fmt.Errorf("encode timestamp repair progress: %w", err)
+			return fmt.Errorf("timestamp repair could not encode its progress: %w", err)
 		}
 
 		temporary, err := os.CreateTemp(filepath.Dir(path), filepath.Base(path)+".*.tmp")
 		if err != nil {
-			return fmt.Errorf("create temporary progress file: %w", err)
+			return fmt.Errorf(
+				"timestamp repair could not create a temporary progress file: %w",
+				err,
+			)
 		}
 
 		temporaryPath := temporary.Name()
@@ -94,33 +105,45 @@ func writeTimestampRepairProgress(path string, progress timestampRepairProgress)
 			_ = temporary.Close()
 			_ = os.Remove(temporaryPath)
 
-			return fmt.Errorf("write temporary progress file: %w", err)
+			return fmt.Errorf(
+				"timestamp repair could not write the temporary progress file: %w",
+				err,
+			)
 		}
 
 		if err := temporary.Chmod(repairTimestampsProgressFileMode); err != nil {
 			_ = temporary.Close()
 			_ = os.Remove(temporaryPath)
 
-			return fmt.Errorf("set temporary progress file permissions: %w", err)
+			return fmt.Errorf(
+				"timestamp repair could not set permissions on the temporary progress file: %w",
+				err,
+			)
 		}
 
 		if err := temporary.Sync(); err != nil {
 			_ = temporary.Close()
 			_ = os.Remove(temporaryPath)
 
-			return fmt.Errorf("sync temporary progress file: %w", err)
+			return fmt.Errorf(
+				"timestamp repair could not sync the temporary progress file: %w",
+				err,
+			)
 		}
 
 		if err := temporary.Close(); err != nil {
 			_ = os.Remove(temporaryPath)
 
-			return fmt.Errorf("close temporary progress file: %w", err)
+			return fmt.Errorf(
+				"timestamp repair could not close the temporary progress file: %w",
+				err,
+			)
 		}
 
 		if err := os.Rename(temporaryPath, path); err != nil {
 			_ = os.Remove(temporaryPath)
 
-			return fmt.Errorf("replace the progress file: %w", err)
+			return fmt.Errorf("timestamp repair could not replace the progress file: %w", err)
 		}
 
 		return nil
@@ -140,7 +163,7 @@ func writeTimestampRepairProgress(path string, progress timestampRepairProgress)
 			err,
 		)
 
-		return fmt.Errorf("save progress file %s: %w", path, err)
+		return fmt.Errorf("%w (progress file %s)", err, path)
 	}
 
 	slog.Debug(

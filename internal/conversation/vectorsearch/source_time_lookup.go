@@ -10,12 +10,10 @@ import (
 	"goodkind.io/lm-semantic-search/collection"
 )
 
-// sourceTimeLookup indexes source text, tool calls, and thinking by role and
-// content.
 type sourceTimeLookup struct {
 	texts    *transcript.SourceTimeIndex
 	thinking map[string][]int64
-	// fields indexes source text and thinking by role and family kind.
+	// fields groups source values by role and separates text from thinking.
 	fields               map[string][]sourceField
 	matchText            func(role string, text string) string
 	toolCalls            []SourceToolTime
@@ -27,9 +25,12 @@ type sourceTimeLookup struct {
 	toolBindings         map[string]toolBinding
 	emptySource          bool
 	corrections          map[string]TimestampCorrectionGuard
-	// storedDates lists known stored conversation row dates and their message positions.
+	// storedDates records indexed timestamps for checks against neighboring
+	// messages.
 	storedDates []storedDate
-	// boundedDates stores dates that used composer times as a bound.
+	// boundedDates records timestamps that a provider selected using
+	// conversation time bounds. When filling missing timestamps, repair
+	// checks their order against the nearest earlier and later stored messages.
 	boundedDates map[int64]bool
 }
 
@@ -40,7 +41,6 @@ type toolBinding struct {
 	projection string
 }
 
-// sourceField stores source text and its timestamp.
 type sourceField struct {
 	text          string
 	timestampUnix int64
@@ -76,7 +76,6 @@ func newSourceTimeLookup(source TimestampSourceRepairSource) sourceTimeLookup {
 	return lookup
 }
 
-// indexDocuments indexes document text and thinking and returns text entries.
 func (lookup sourceTimeLookup) indexDocuments(
 	docs []semsearch.SemDoc,
 ) []transcript.SourceTimeEntry {
@@ -130,10 +129,11 @@ func sourceRepairKey(role string, content string) string {
 	return role + sourceRepairKeySeparator + strings.TrimSpace(content)
 }
 
-// familyCandidates returns matching source dates and reports whether a match
-// joins source messages or uses text after leading context blocks. It tries
-// the stored text, then the normalized stored text, then normalized user text
-// without leading blocks.
+// familyCandidates returns timestamps for matches in one source message and
+// reports matches that span multiple messages. For text messages, it retries
+// with normalized text if the original lookup fails and a normalizer exists.
+// If user message text still lacks a match, it tries removing leading context
+// blocks and reports whether that produced a match.
 func (lookup sourceTimeLookup) familyCandidates(
 	familyKind string,
 	role string,
@@ -184,7 +184,6 @@ func (lookup sourceTimeLookup) familyCandidates(
 	return candidates, combined, contextMatch
 }
 
-// fragmentCandidates returns source timestamps matching a stored row fragment.
 func (lookup sourceTimeLookup) fragmentCandidates(
 	familyKind string,
 	role string,
@@ -248,8 +247,8 @@ func (lookup sourceTimeLookup) fragmentContained(
 	return false
 }
 
-// distinctCandidates sorts and deduplicates timestamps and identifies undated
-// matches.
+// distinctCandidates reports an undated match only when every match lacks a
+// timestamp.
 func distinctCandidates(candidates []int64) ([]int64, bool) {
 	distinct := slices.Clone(candidates)
 	slices.Sort(distinct)

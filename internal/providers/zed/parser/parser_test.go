@@ -351,7 +351,8 @@ func TestStreamShapesVisibleZedMessagesWithoutCompactionByDefault(t *testing.T) 
 		)
 	}
 
-	if messages[2].Role != "user" || messages[2].Text != "Continue where you left off" {
+	if messages[2].Role != "user" ||
+		messages[2].Text != "Resume the conversation from the last turn." {
 		t.Fatalf("resume message = %#v", messages[2])
 	}
 }
@@ -415,7 +416,7 @@ func TestStreamIncludesZedCompactionMessagesWhenRequested(t *testing.T) {
 
 	if messages[1].Role != "system" || messages[1].Compaction == nil ||
 		messages[1].Compaction.Kind != transcript.CompactionKindBoundary ||
-		messages[1].Text != "anthropic compaction boundary" {
+		messages[1].Text != "Zed recorded a conversation compaction for anthropic." {
 		t.Fatalf("provider-native compaction = %#v", messages[1])
 	}
 }

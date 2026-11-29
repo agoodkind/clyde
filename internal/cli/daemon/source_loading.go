@@ -14,14 +14,17 @@ import (
 )
 
 var (
-	errSourceStoreReaderUnavailable   = errors.New("source store reader is unavailable")
-	errCorrectionNativeRecordsMissing = errors.New(
-		"cannot correct timestamps with missing native records",
+	errSourceStoreReaderUnavailable = errors.New(
+		"timestamp repair does not have a source store reader",
 	)
+	errCorrectionNativeRecordsMissing = errors.New("timestamp repair cannot correct timestamps")
 )
 
-// loadStoreSource builds semantic documents from a provider's source store
-// messages.
+// loadStoreSource uses transcript messages when the reader reports that it
+// did not load a source store and the record has an artifact path. The function
+// returns an error if the reader is unavailable or the read fails. After a
+// successful store read with complete tool calls, it loads transcript
+// positions for tool calls and user turns if the record has an artifact path.
 func (run repairTimestampsRun) loadStoreSource(
 	ctx context.Context,
 	record conversation.Record,
@@ -74,7 +77,10 @@ func (run repairTimestampsRun) loadStoreSource(
 			err,
 		)
 
-		return empty, fmt.Errorf("read source store messages: %w", err)
+		return empty, fmt.Errorf(
+			"timestamp repair could not read messages from the source store: %w",
+			err,
+		)
 	}
 
 	if run.correction != nil && source.MissingNativeRecords > 0 {
@@ -160,7 +166,10 @@ func (run repairTimestampsRun) loadTranscriptSourceMessages(
 			err,
 		)
 
-		return messages, fmt.Errorf("read transcript source messages: %w", err)
+		return messages, fmt.Errorf(
+			"timestamp repair could not read messages from the source transcript: %w",
+			err,
+		)
 	}
 
 	return messages, nil
@@ -189,7 +198,10 @@ func buildStoreSourceDocuments(
 			err,
 		)
 
-		return empty, empty, fmt.Errorf("build source store documents: %w", err)
+		return empty, empty, fmt.Errorf(
+			"timestamp repair could not build documents from source store messages: %w",
+			err,
+		)
 	}
 
 	copies, err := daemonsvc.BuildSemanticConversationDocuments(record, copyMessages, kinds)
@@ -207,7 +219,10 @@ func buildStoreSourceDocuments(
 			err,
 		)
 
-		return built, empty, fmt.Errorf("build source copy documents: %w", err)
+		return built, empty, fmt.Errorf(
+			"timestamp repair could not build documents from copies of source messages: %w",
+			err,
+		)
 	}
 
 	return built, copies, nil
@@ -227,7 +242,7 @@ func correctionNativeRecordsMissing(ctx context.Context, conversationID string, 
 		missing,
 	)
 
-	return fmt.Errorf("%w: %d", errCorrectionNativeRecordsMissing, missing)
+	return fmt.Errorf("%w (missing native records: %d)", errCorrectionNativeRecordsMissing, missing)
 }
 
 func sourceToolTimes(calls []conversation.SourceToolCall) []vectorsearch.SourceToolTime {
@@ -261,8 +276,6 @@ func sourceToolTimes(calls []conversation.SourceToolCall) []vectorsearch.SourceT
 	return toolTimes
 }
 
-// loadSourceTranscript returns tool calls and user turns with their positions
-// in the loaded transcript.
 func (run repairTimestampsRun) loadSourceTranscript(
 	ctx context.Context,
 	record conversation.Record,
@@ -287,7 +300,7 @@ func (run repairTimestampsRun) loadSourceTranscript(
 			err,
 		)
 
-		return result, fmt.Errorf("read source transcript: %w", err)
+		return result, fmt.Errorf("timestamp repair could not read the source transcript: %w", err)
 	}
 
 	for message, loaded := range messages {
@@ -341,7 +354,10 @@ func (run repairTimestampsRun) loadSource(
 			err,
 		)
 
-		return empty, fmt.Errorf("load conversation messages: %w", err)
+		return empty, fmt.Errorf(
+			"timestamp repair could not load the conversation messages: %w",
+			err,
+		)
 	}
 
 	built, err := daemonsvc.BuildSemanticConversationDocuments(record, messages, run.contentKinds)
@@ -359,7 +375,10 @@ func (run repairTimestampsRun) loadSource(
 			err,
 		)
 
-		return empty, fmt.Errorf("build conversation documents: %w", err)
+		return empty, fmt.Errorf(
+			"timestamp repair could not build the conversation documents: %w",
+			err,
+		)
 	}
 
 	slog.DebugContext(

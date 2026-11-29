@@ -13,9 +13,11 @@ import (
 )
 
 var (
-	errCursorArtifactNotFound  = errors.New("not found")
-	errCursorPathNotDiscovered = errors.New("not discovered")
-	errInvalidCursorLegacyID   = errors.New("invalid cursor legacy id")
+	errCursorArtifactNotFound  = errors.New("the Cursor parser could not load")
+	errCursorPathNotDiscovered = errors.New("the Cursor parser did not recognize")
+	errInvalidCursorLegacyID   = errors.New(
+		"the Cursor parser requires a legacy ID in workspace_hash~tab_id format",
+	)
 )
 
 func (p *Parser) resolveDiscovered(path string) (discoveredArtifact, error) {
@@ -70,7 +72,11 @@ func resolveJSONLDiscovered(ctx context.Context, path string) (discoveredArtifac
 			err,
 		)
 
-		return emptyDiscoveredArtifact(), fmt.Errorf("stat cursor transcript %s: %w", path, err)
+		return emptyDiscoveredArtifact(), fmt.Errorf(
+			"the Cursor parser could not check the transcript file %s: %w",
+			path,
+			err,
+		)
 	}
 
 	file, matched, err := cursorjsonl.MatchTranscriptFile(path)
@@ -86,7 +92,10 @@ func resolveJSONLDiscovered(ctx context.Context, path string) (discoveredArtifac
 			err,
 		)
 
-		return emptyDiscoveredArtifact(), fmt.Errorf("match cursor transcript file: %w", err)
+		return emptyDiscoveredArtifact(), fmt.Errorf(
+			"the Cursor parser could not match the transcript file: %w",
+			err,
+		)
 	}
 
 	if !matched {
@@ -100,17 +109,15 @@ func resolveJSONLDiscovered(ctx context.Context, path string) (discoveredArtifac
 		)
 
 		return emptyDiscoveredArtifact(), fmt.Errorf(
-			"cursor transcript path %w: %s",
+			"%w the transcript path %s",
 			errCursorPathNotDiscovered,
 			path,
 		)
 	}
 
-	// The direct resolve has no resume-link index, which Discover builds over
-	// every parent transcript. The path shape is the classifier either way,
-	// including the subagents/ twin of a top-level uuid, so this record carries
-	// the same origin and parent Discover would have given it rather than an
-	// unspecified origin that would bypass the setting.
+	// Direct resolution derives the origin and parent from the transcript path
+	// or its matching copy under subagents/. Discover can use a resume link to
+	// select a different parent.
 	parentConversationID := firstNonEmptyString(
 		file.ParentConversationID,
 		file.TwinSubagentParentID,
@@ -140,7 +147,10 @@ func resolveVirtualDiscovered(ctx context.Context, path string) (discoveredArtif
 			err,
 		)
 
-		return emptyDiscoveredArtifact(), fmt.Errorf("parse cursor virtual path: %w", err)
+		return emptyDiscoveredArtifact(), fmt.Errorf(
+			"the Cursor parser could not parse the virtual path: %w",
+			err,
+		)
 	}
 
 	roots, err := cursorstore.ResolveDataRootsFromEnv(ctx)
@@ -156,7 +166,10 @@ func resolveVirtualDiscovered(ctx context.Context, path string) (discoveredArtif
 			err,
 		)
 
-		return emptyDiscoveredArtifact(), fmt.Errorf("resolve cursor data roots: %w", err)
+		return emptyDiscoveredArtifact(), fmt.Errorf(
+			"the Cursor parser could not resolve the data roots: %w",
+			err,
+		)
 	}
 
 	for _, root := range roots {
@@ -186,7 +199,7 @@ func resolveVirtualDiscovered(ctx context.Context, path string) (discoveredArtif
 	)
 
 	return emptyDiscoveredArtifact(), fmt.Errorf(
-		"cursor path %w: %s",
+		"%w the virtual path %s",
 		errCursorPathNotDiscovered,
 		path,
 	)
@@ -201,7 +214,7 @@ func resolveComposerDiscovered(
 	database, availability := openOptionalDatabase(ctx, root.GlobalDBPath, "global_db")
 	if availability != databaseAvailabilityOpen {
 		return emptyDiscoveredArtifact(), fmt.Errorf(
-			"cursor global db %w: %s",
+			"%w the global database at %s",
 			errCursorArtifactNotFound,
 			root.GlobalDBPath,
 		)
@@ -225,7 +238,7 @@ func resolveComposerDiscovered(
 		)
 
 		return emptyDiscoveredArtifact(), fmt.Errorf(
-			"read cursor composer header %q: %w",
+			"the Cursor parser could not read the composer header for %q: %w",
 			composerID,
 			err,
 		)
@@ -233,9 +246,9 @@ func resolveComposerDiscovered(
 
 	if !found {
 		return emptyDiscoveredArtifact(), fmt.Errorf(
-			"cursor composer %q %w",
-			composerID,
+			"%w composer %q because the global database does not contain its header",
 			errCursorArtifactNotFound,
+			composerID,
 		)
 	}
 
@@ -245,8 +258,7 @@ func resolveComposerDiscovered(
 	var artifact discoveredArtifact
 	artifact.Kind = discoveredKindComposer
 	artifact.Path = path
-	// This path resolves one chat on demand, outside any scan, so there is no
-	// prior record to fall back to and the metadata read stands on its own.
+	// Direct resolution cannot use a prior scan record if a metadata read fails.
 	artifact.MetadataComplete = true
 	artifact.RootDir = root.RootDir
 	artifact.ComposerID = composerID
@@ -266,7 +278,7 @@ func resolveLegacyDiscovered(
 ) (discoveredArtifact, error) {
 	workspaceHash, tabID, ok := splitLegacyID(id)
 	if !ok {
-		return emptyDiscoveredArtifact(), fmt.Errorf("%w %q", errInvalidCursorLegacyID, id)
+		return emptyDiscoveredArtifact(), fmt.Errorf("%w: %q", errInvalidCursorLegacyID, id)
 	}
 
 	listing, err := root.ListWorkspaceEntries()
@@ -282,7 +294,10 @@ func resolveLegacyDiscovered(
 			err,
 		)
 
-		return emptyDiscoveredArtifact(), fmt.Errorf("list cursor workspace entries: %w", err)
+		return emptyDiscoveredArtifact(), fmt.Errorf(
+			"the Cursor parser could not list the workspace entries: %w",
+			err,
+		)
 	}
 
 	for _, entry := range listing.Entries {
@@ -308,18 +323,19 @@ func resolveLegacyDiscovered(
 		)
 
 		return emptyDiscoveredArtifact(), fmt.Errorf(
-			"cursor workspace %q %w among the %d workspaces that could be read, and %d could not",
-			workspaceHash,
+			"%w workspace %q. "+
+				"The parser found %d workspace databases and could not check %d workspace entries",
 			errCursorArtifactNotFound,
+			workspaceHash,
 			len(listing.Entries),
 			listing.Unreadable,
 		)
 	}
 
 	return emptyDiscoveredArtifact(), fmt.Errorf(
-		"cursor workspace %q %w",
-		workspaceHash,
+		"%w workspace %q because the workspace listing did not include that hash",
 		errCursorArtifactNotFound,
+		workspaceHash,
 	)
 }
 
@@ -332,7 +348,7 @@ func resolveLegacyDiscoveredForEntry(
 	database, availability := openOptionalDatabase(ctx, entry.StateDBPath, "workspace_db")
 	if availability != databaseAvailabilityOpen {
 		return emptyDiscoveredArtifact(), fmt.Errorf(
-			"cursor workspace db %w: %s",
+			"%w the workspace database at %s",
 			errCursorArtifactNotFound,
 			entry.StateDBPath,
 		)
@@ -355,12 +371,15 @@ func resolveLegacyDiscoveredForEntry(
 			err,
 		)
 
-		return emptyDiscoveredArtifact(), fmt.Errorf("read cursor legacy chat: %w", err)
+		return emptyDiscoveredArtifact(), fmt.Errorf(
+			"the Cursor parser could not read the legacy chat: %w",
+			err,
+		)
 	}
 
 	if !found {
 		return emptyDiscoveredArtifact(), fmt.Errorf(
-			"cursor legacy chat data %w",
+			"%w legacy chat data because the workspace database does not contain it",
 			errCursorArtifactNotFound,
 		)
 	}
@@ -380,8 +399,8 @@ func resolveLegacyDiscoveredForEntry(
 	}
 
 	return emptyDiscoveredArtifact(), fmt.Errorf(
-		"cursor legacy tab %q %w",
-		tabID,
+		"%w legacy tab %q because the chat data did not include a matching tab with messages",
 		errCursorArtifactNotFound,
+		tabID,
 	)
 }
