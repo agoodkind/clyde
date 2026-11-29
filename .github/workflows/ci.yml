@@ -18,7 +18,6 @@ jobs:
     with:
       golangci_lint_install_mode: goinstall
       cgo: true
-      submodules: recursive
       darwin_runner: macos-15
     permissions:
       contents: read
@@ -34,8 +33,6 @@ jobs:
       GOCACHE: ${{ github.workspace }}/.make/ci-go-race
     steps:
       - uses: actions/checkout@v7
-        with:
-          submodules: recursive
       - uses: actions/setup-go@v7
         id: setup-go
         env:
@@ -47,7 +44,7 @@ jobs:
         uses: actions/cache@v6
         with:
           path: ${{ env.GOCACHE }}
-          key: clyde-race-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.setup-go.outputs.go-version }}-${{ hashFiles('go.mod', 'go.sum', 'Makefile', 'bootstrap.mk', 'third_party/gksyntax/**') }}
+          key: clyde-race-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.setup-go.outputs.go-version }}-${{ hashFiles('go.mod', 'go.sum', 'Makefile', 'bootstrap.mk') }}
       - name: Native build prerequisites
         run: make native-prereqs
       # Ginkgo issue #871 can hang its CLI on Linux amd64 with race detection.

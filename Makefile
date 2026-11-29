@@ -34,13 +34,12 @@ export GOVULNCHECK_INSTALL := golang.org/x/vuln/cmd/govulncheck@v1.9.0
 # Pipeline modules
 GO_MK_MODULES := go-build.mk go-release.mk go-service.mk
 
-# Package loading requires the pinned gksyntax source and embedded model files.
-GO_MK_GENERATE := gksyntax-grammars staticembed-model
-GO_MK_GENERATE_INPUTS := third_party/gksyntax internal/conversation/staticembed/model
+# Package loading requires the embedded model files.
+GO_MK_GENERATE := staticembed-model
+GO_MK_GENERATE_INPUTS := internal/conversation/staticembed/model
 GO_MK_GENERATE_OUTPUTS := \
 	internal/conversation/staticembed/model/model.safetensors \
 	internal/conversation/staticembed/model/tokenizer.json
-GO_MK_WORKSPACE_USE := . third_party/gksyntax
 
 include bootstrap.mk
 
@@ -54,7 +53,7 @@ BUNDLE_ID         ?= io.goodkind.clyde
 CODESIGN_IDENTITY := $(or $(CERT_ID),$(shell if [ "$$(uname)" = "Darwin" ]; then security find-identity -v -p codesigning 2>/dev/null | awk '/Developer ID Application/ { print $$2; exit }'; fi))
 
 .PHONY: test-ginkgo test-watch coverage live milvus-integration setup-hooks install-hooks \
-        deploy daemon-reload deadcode proto gksyntax-grammars staticembed-model \
+        deploy daemon-reload deadcode proto staticembed-model \
         native-prereqs embedded-search-bootstrap
 
 # Tests via Ginkgo. go.mk's `test` target uses `go test ./...` which already
@@ -93,11 +92,8 @@ milvus-integration: ## Run the Milvus integration tests on throwaway Milvus stac
 deadcode: lint-deadcode ## Alias for the central deadcode gate
 
 # ---------------------------------------------------------------------------
-# gksyntax and embedded search native build
+# Embedded search native build
 # ---------------------------------------------------------------------------
-gksyntax-grammars: ## Initialize the pinned gksyntax submodule
-	@git submodule update --init third_party/gksyntax
-
 staticembed-model: ## Fetch and verify the pinned static embedding model files
 	GOWORK=off CGO_ENABLED=0 go run ./cmd/staticembed-model
 
@@ -107,13 +103,13 @@ lint-format fmt: | staticembed-model
 
 # native-prereqs runs the go.mk order-only prerequisites that `make test` runs
 # before it compiles packages. CI jobs that call `go test` directly run it first.
-native-prereqs: | $(GO_MK_PREREQS) ## Prepare the gksyntax grammars, go.work, and cgo dependencies
+native-prereqs: | $(GO_MK_PREREQS) ## Prepare the embedded model files and cgo dependencies
 
 # EMBEDDED_SEARCH_PACKAGES lists the external packages that the embedded
 # conversation search path imports.
 EMBEDDED_SEARCH_PACKAGES := goodkind.io/gksyntax/shelldecomp
 
-embedded-search-bootstrap: | $(GO_MK_PREREQS) ## Compile the embedded search native imports in the pinned workspace
+embedded-search-bootstrap: | $(GO_MK_PREREQS) ## Compile the embedded search native imports
 	CGO_ENABLED=1 go build $(EMBEDDED_SEARCH_PACKAGES)
 
 # ---------------------------------------------------------------------------
