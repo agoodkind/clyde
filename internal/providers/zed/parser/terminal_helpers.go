@@ -267,89 +267,30 @@ func readSidebarTerminalMetadataForRoot(
 ) (terminalMetadataWithChannel, bool, error) {
 	var emptyMetadata terminalMetadataWithChannel
 
-	for _, dbPath := range root.MetadataDBPaths {
-		dbChannel := filepath.Base(filepath.Dir(dbPath))
-		if dbChannel != channel {
-			continue
-		}
-
-		if _, err := os.Stat(dbPath); err != nil {
-			if os.IsNotExist(err) {
-				continue
-			}
-
-			slog.WarnContext(
-				ctx,
-				"providers.zed.parser.stat_terminal_metadata_db_failed",
-				"concern",
-				concern,
-				"path",
-				dbPath,
-				"terminal_id",
-				terminalID,
-				"err",
-				err,
-			)
-
-			return emptyMetadata, false, fmt.Errorf(
-				"stat zed terminal metadata db %s: %w",
-				dbPath,
-				err,
-			)
-		}
-
-		db, err := zedstore.OpenReadOnlyDatabase(ctx, dbPath)
-		if err != nil {
-			slog.WarnContext(
-				ctx,
-				"providers.zed.parser.open_terminal_metadata_db_failed",
-				"concern",
-				concern,
-				"path",
-				dbPath,
-				"terminal_id",
-				terminalID,
-				"err",
-				err,
-			)
-
-			return emptyMetadata, false, fmt.Errorf(
-				"open zed terminal metadata db %s: %w",
-				dbPath,
-				err,
-			)
-		}
-
-		row, ok, err := zedstore.ReadSidebarTerminalByID(ctx, db, terminalID)
-		_ = db.Close()
-		if err != nil {
-			slog.WarnContext(
-				ctx,
-				"providers.zed.parser.read_sidebar_terminal_by_id_failed",
-				"concern",
-				concern,
-				"path",
-				dbPath,
-				"terminal_id",
-				terminalID,
-				"err",
-				err,
-			)
-
-			return emptyMetadata, false, fmt.Errorf(
-				"read zed terminal sidebar row %q from %s: %w",
-				terminalID,
-				dbPath,
-				err,
-			)
-		}
-
-		if ok {
-			return terminalMetadataWithChannel{Metadata: row, Channel: dbChannel}, true, nil
-		}
+	row, dbChannel, found, err := readSidebarRowForChannel(
+		ctx,
+		root,
+		sidebarRowLookup[zedstore.SidebarTerminalThreadMetadata]{
+			keyField:      "terminal_id",
+			key:           terminalID,
+			channel:       channel,
+			databaseLabel: "zed terminal metadata db",
+			rowLabel:      "zed terminal sidebar row",
+			statEvent:     "providers.zed.parser.stat_terminal_metadata_db_failed",
+			openEvent:     "providers.zed.parser.open_terminal_metadata_db_failed",
+			readEvent:     "providers.zed.parser.read_sidebar_terminal_by_id_failed",
+			readRow:       zedstore.ReadSidebarTerminalByID,
+		},
+	)
+	if err != nil {
+		return emptyMetadata, false, err
 	}
 
-	return emptyMetadata, false, nil
+	if !found {
+		return emptyMetadata, false, nil
+	}
+
+	return terminalMetadataWithChannel{Metadata: row, Channel: dbChannel}, true, nil
 }
 
 func terminalSessionID(terminalID string) string {

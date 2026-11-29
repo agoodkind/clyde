@@ -90,22 +90,30 @@ func controlCommands(cfg config, control serviceControl) ([]command, error) {
 		target := cfg.LaunchdDomain + "/" + cfg.LaunchdLabel
 		switch control {
 		case serviceControlStop:
-			return []command{{name: "launchctl", args: []string{"bootout", target}}}, nil
+			return []command{
+				{name: launchctlCommand, args: []string{launchctlBootoutArgument, target}},
+			}, nil
 		case serviceControlDisable:
 			return []command{
-				{name: "launchctl", args: []string{"disable", target}},
-				{name: "launchctl", args: []string{"bootout", target}},
+				{name: launchctlCommand, args: []string{"disable", target}},
+				{name: launchctlCommand, args: []string{launchctlBootoutArgument, target}},
 			}, nil
 		}
 	case platformLinux:
 		switch control {
 		case serviceControlStop:
 			return []command{
-				{name: "systemctl", args: []string{"--user", "stop", cfg.SystemdUnit}},
+				{
+					name: systemctlCommand,
+					args: []string{systemctlUserFlag, "stop", cfg.SystemdUnit},
+				},
 			}, nil
 		case serviceControlDisable:
 			return []command{
-				{name: "systemctl", args: []string{"--user", "disable", "--now", cfg.SystemdUnit}},
+				{
+					name: systemctlCommand,
+					args: []string{systemctlUserFlag, "disable", "--now", cfg.SystemdUnit},
+				},
 			}, nil
 		}
 	default:

@@ -2,7 +2,6 @@
 package deploy
 
 import (
-	"bytes"
 	"context"
 	_ "embed"
 	"errors"
@@ -155,6 +154,25 @@ const (
 	defaultSystemdUnit  = "clyde-daemon.service"
 )
 
+const (
+	fieldKeyReason           = "reason"
+	fieldKeyCause            = "cause"
+	fieldKeyErr              = "err"
+	fieldKeyStep             = "step"
+	fieldKeyStatus           = "status"
+	fieldKeyLabel            = "label"
+	fieldKeyPlist            = "plist"
+	fieldKeyTarget           = "target"
+	fieldKeyUnit             = "unit"
+	systemctlStatusArgument  = "status"
+	systemctlNoPagerFlag     = "--no-pager"
+	systemctlCommand         = "systemctl"
+	systemctlUserFlag        = "--user"
+	launchctlCommand         = "launchctl"
+	launchctlBootoutArgument = "bootout"
+	launchctlPrintArgument   = "print"
+)
+
 //go:embed templates/macos.plist.in
 var darwinTemplate string
 
@@ -185,7 +203,7 @@ func RunFromEnv(
 	log := newLogger(logWriter)
 	cfg, err := loadConfigFromEnv(targetPlatform, lookup)
 	if err != nil {
-		log.event("config.load_failed", field{Key: "err", Value: err.Error()})
+		log.event("config.load_failed", field{Key: fieldKeyErr, Value: err.Error()})
 		slog.WarnContext(ctx, "deploy.load_config_failed", "err", err)
 
 		return fmt.Errorf("load deploy config: %w", err)
@@ -359,11 +377,11 @@ func (executor *executor) run(ctx context.Context) (err error) {
 		fields := []field{
 			{Key: "platform", Value: string(executor.config.Platform)},
 			{Key: "action", Value: string(executor.outcome.action)},
-			{Key: "reason", Value: string(executor.outcome.reason)},
-			{Key: "cause", Value: string(executor.outcome.cause)},
+			{Key: fieldKeyReason, Value: string(executor.outcome.reason)},
+			{Key: fieldKeyCause, Value: string(executor.outcome.cause)},
 		}
 		if err != nil {
-			fields = append(fields, field{Key: "err", Value: err.Error()})
+			fields = append(fields, field{Key: fieldKeyErr, Value: err.Error()})
 			executor.logger.event("main.failed", fields...)
 
 			return
@@ -382,118 +400,6 @@ func (executor *executor) run(ctx context.Context) (err error) {
 	}
 }
 
-func (executor *executor) deployDarwin(ctx context.Context) error {
-	executor.logger.event(
-		"deploy.darwin.start",
-		field{Key: "label", Value: executor.config.LaunchdLabel},
-	)
-	matches, err := executor.darwinServiceMatches()
-	if err != nil {
-		return err
-	}
-
-	if !matches {
-		executor.logger.event(
-			"branch.darwin.changed_service_config",
-			field{Key: "plist", Value: executor.config.LaunchdPlist},
-		)
-		if executor.config.ReloadOnly {
-			return executor.refuseDeployRequired(causeConfigMismatchOrMissing)
-		}
-
-		return executor.installDarwinService(
-			ctx,
-			reasonChangedServiceConfig,
-			causeConfigMismatchOrMissing,
-		)
-	}
-
-	executor.logger.event(
-		"branch.darwin.service_config_current",
-		field{Key: "plist", Value: executor.config.LaunchdPlist},
-	)
-
-	loaded, err := executor.darwinServiceLoaded(ctx)
-	if err != nil {
-		return err
-	}
-
-	if !loaded {
-		executor.logger.event(
-			"branch.darwin.missing_service",
-			field{Key: "target", Value: executor.darwinTarget()},
-		)
-		if executor.config.ReloadOnly {
-			return executor.refuseDeployRequired(causeLaunchdNotLoaded)
-		}
-
-		return executor.installDarwinService(ctx, reasonMissingService, causeLaunchdNotLoaded)
-	}
-
-	executor.logger.event(
-		"branch.darwin.service_loaded",
-		field{Key: "target", Value: executor.darwinTarget()},
-	)
-
-	return executor.reloadOrRestart(ctx)
-}
-
-func (executor *executor) deployLinux(ctx context.Context) error {
-	executor.logger.event(
-		"deploy.linux.start",
-		field{Key: "unit", Value: executor.config.SystemdUnit},
-	)
-	matches, err := executor.linuxServiceMatches()
-	if err != nil {
-		return err
-	}
-
-	if !matches {
-		executor.logger.event(
-			"branch.linux.changed_service_config",
-			field{Key: "unit", Value: executor.config.SystemdUserUnit},
-		)
-		if executor.config.ReloadOnly {
-			return executor.refuseDeployRequired(causeConfigMismatchOrMissing)
-		}
-
-		return executor.installLinuxService(
-			ctx,
-			reasonChangedServiceConfig,
-			causeConfigMismatchOrMissing,
-		)
-	}
-
-	executor.logger.event(
-		"branch.linux.service_config_current",
-		field{Key: "unit", Value: executor.config.SystemdUserUnit},
-	)
-
-	active, err := executor.linuxServiceActive(ctx)
-	if err != nil {
-		return err
-	}
-
-	if !active {
-		executor.logger.event(
-			"branch.linux.inactive_service",
-			field{Key: "unit", Value: executor.config.SystemdUnit},
-		)
-		if executor.config.ReloadOnly {
-			return executor.refuseDeployRequired(causeSystemdInactive)
-		}
-
-		return executor.installLinuxService(ctx, reasonInactiveService, causeSystemdInactive)
-	}
-
-	executor.logger.event(
-		"branch.linux.service_active",
-		field{Key: "unit", Value: executor.config.SystemdUnit},
-	)
-
-	return executor.reloadOrRestart(ctx)
-}
-
 func (executor *executor) reloadOrRestart(ctx context.Context) error {
 	built := executor.compiledFingerprint()
 	if built == "" {
@@ -507,7 +413,7 @@ func (executor *executor) reloadOrRestart(ctx context.Context) error {
 	if err != nil {
 		executor.logger.event(
 			"branch.stale_root_parent",
-			field{Key: "cause", Value: string(causeRunningFingerprintFailed)},
+			field{Key: fieldKeyCause, Value: string(causeRunningFingerprintFailed)},
 		)
 
 		return executor.restartByPlatform(ctx, causeRunningFingerprintFailed)
@@ -516,7 +422,7 @@ func (executor *executor) reloadOrRestart(ctx context.Context) error {
 	if running == "" {
 		executor.logger.event(
 			"branch.stale_root_parent",
-			field{Key: "cause", Value: string(causeRunningFingerprintEmpty)},
+			field{Key: fieldKeyCause, Value: string(causeRunningFingerprintEmpty)},
 		)
 
 		return executor.restartByPlatform(ctx, causeRunningFingerprintEmpty)
@@ -526,7 +432,7 @@ func (executor *executor) reloadOrRestart(ctx context.Context) error {
 	if running != built {
 		executor.logger.event(
 			"branch.stale_root_parent",
-			field{Key: "cause", Value: string(causeFingerprintMismatch)},
+			field{Key: fieldKeyCause, Value: string(causeFingerprintMismatch)},
 			field{Key: "built_supervisor", Value: built},
 			field{Key: "running_supervisor", Value: running},
 		)
@@ -554,333 +460,6 @@ func (executor *executor) restartByPlatform(ctx context.Context, currentCause ca
 	}
 }
 
-func (executor *executor) installDarwinService(
-	ctx context.Context,
-	currentReason reason,
-	currentCause cause,
-) error {
-	executor.outcome = outcome{
-		action: actionInstallService,
-		reason: currentReason,
-		cause:  currentCause,
-	}
-	executor.logger.event(
-		"action.install_service.selected",
-		field{Key: "reason", Value: string(currentReason)},
-		field{Key: "cause", Value: string(currentCause)},
-	)
-
-	if err := executor.files.mkdirAll(
-		filepath.Dir(executor.config.LaunchdPlist),
-		0o755,
-	); err != nil {
-		executor.logger.event(
-			"action.install_service.failed",
-			field{Key: "step", Value: "mkdir_launchd_dir"},
-			field{Key: "err", Value: err.Error()},
-		)
-		slog.WarnContext(
-			ctx,
-			"deploy.install_darwin.mkdir_launchd_dir_failed",
-			"path",
-			filepath.Dir(executor.config.LaunchdPlist),
-			"err",
-			err,
-		)
-
-		return fmt.Errorf(
-			"mkdir launchd dir %s: %w",
-			filepath.Dir(executor.config.LaunchdPlist),
-			err,
-		)
-	}
-
-	if err := executor.files.mkdirAll(filepath.Dir(executor.config.LogPath), 0o755); err != nil {
-		executor.logger.event(
-			"action.install_service.failed",
-			field{Key: "step", Value: "mkdir_log_dir"},
-			field{Key: "err", Value: err.Error()},
-		)
-		slog.WarnContext(
-			ctx,
-			"deploy.install_darwin.mkdir_log_dir_failed",
-			"path",
-			filepath.Dir(executor.config.LogPath),
-			"err",
-			err,
-		)
-
-		return fmt.Errorf("mkdir log dir %s: %w", filepath.Dir(executor.config.LogPath), err)
-	}
-
-	rendered := executor.renderTemplate(darwinTemplate, executor.config.LaunchdLabel)
-	if err := executor.files.writeFile(executor.config.LaunchdPlist, rendered, 0o644); err != nil {
-		executor.logger.event(
-			"action.install_service.failed",
-			field{Key: "step", Value: "write_launchd_plist"},
-			field{Key: "err", Value: err.Error()},
-		)
-		slog.WarnContext(
-			ctx,
-			"deploy.install_darwin.write_plist_failed",
-			"path",
-			executor.config.LaunchdPlist,
-			"err",
-			err,
-		)
-
-		return fmt.Errorf("write launchd plist %s: %w", executor.config.LaunchdPlist, err)
-	}
-
-	if err := executor.runActionCommand(
-		ctx,
-		"action.install_service.darwin.enable",
-		command{name: "launchctl", args: []string{"enable", executor.darwinTarget()}},
-	); err != nil {
-		return err
-	}
-
-	_ = executor.runActionCommand(
-		ctx,
-		"action.install_service.darwin.bootout",
-		command{
-			name: "launchctl",
-			args: []string{"bootout", executor.config.LaunchdDomain, executor.config.LaunchdPlist},
-		},
-	)
-	if err := executor.runActionCommand(
-		ctx,
-		"action.install_service.darwin.bootstrap",
-		command{
-			name: "launchctl",
-			args: []string{
-				"bootstrap",
-				executor.config.LaunchdDomain,
-				executor.config.LaunchdPlist,
-			},
-		},
-	); err != nil {
-		return err
-	}
-
-	if err := executor.runActionCommand(
-		ctx,
-		"action.install_service.darwin.status",
-		command{name: "launchctl", args: []string{"print", executor.darwinTarget()}},
-	); err != nil {
-		return err
-	}
-
-	executor.logger.event(
-		"action.install_service.done",
-		field{Key: "reason", Value: string(currentReason)},
-		field{Key: "cause", Value: string(currentCause)},
-	)
-
-	return nil
-}
-
-func (executor *executor) installLinuxService(
-	ctx context.Context,
-	currentReason reason,
-	currentCause cause,
-) error {
-	executor.outcome = outcome{
-		action: actionInstallService,
-		reason: currentReason,
-		cause:  currentCause,
-	}
-	executor.logger.event(
-		"action.install_service.selected",
-		field{Key: "reason", Value: string(currentReason)},
-		field{Key: "cause", Value: string(currentCause)},
-	)
-
-	if err := executor.files.mkdirAll(
-		filepath.Dir(executor.config.SystemdUserUnit),
-		0o755,
-	); err != nil {
-		executor.logger.event(
-			"action.install_service.failed",
-			field{Key: "step", Value: "mkdir_systemd_dir"},
-			field{Key: "err", Value: err.Error()},
-		)
-		slog.WarnContext(
-			ctx,
-			"deploy.install_linux.mkdir_systemd_dir_failed",
-			"path",
-			filepath.Dir(executor.config.SystemdUserUnit),
-			"err",
-			err,
-		)
-
-		return fmt.Errorf(
-			"mkdir systemd dir %s: %w",
-			filepath.Dir(executor.config.SystemdUserUnit),
-			err,
-		)
-	}
-
-	label := strings.TrimSuffix(
-		executor.config.SystemdUnit,
-		filepath.Ext(executor.config.SystemdUnit),
-	)
-	rendered := executor.renderTemplate(linuxTemplate, label)
-	if err := executor.files.writeFile(
-		executor.config.SystemdUserUnit,
-		rendered,
-		0o644,
-	); err != nil {
-		executor.logger.event(
-			"action.install_service.failed",
-			field{Key: "step", Value: "write_systemd_unit"},
-			field{Key: "err", Value: err.Error()},
-		)
-		slog.WarnContext(
-			ctx,
-			"deploy.install_linux.write_unit_failed",
-			"path",
-			executor.config.SystemdUserUnit,
-			"err",
-			err,
-		)
-
-		return fmt.Errorf("write systemd unit %s: %w", executor.config.SystemdUserUnit, err)
-	}
-
-	if err := executor.runActionCommand(
-		ctx,
-		"action.install_service.linux.daemon_reload",
-		command{name: "systemctl", args: []string{"--user", "daemon-reload"}},
-	); err != nil {
-		return err
-	}
-
-	if err := executor.runActionCommand(
-		ctx,
-		"action.install_service.linux.enable",
-		command{name: "systemctl", args: []string{"--user", "enable", executor.config.SystemdUnit}},
-	); err != nil {
-		return err
-	}
-
-	if err := executor.runActionCommand(
-		ctx,
-		"action.install_service.linux.restart",
-		command{
-			name: "systemctl",
-			args: []string{"--user", "restart", executor.config.SystemdUnit},
-		},
-	); err != nil {
-		return err
-	}
-
-	if err := executor.runActionCommand(
-		ctx,
-		"action.install_service.linux.status",
-		command{
-			name: "systemctl",
-			args: []string{"--user", "status", executor.config.SystemdUnit, "--no-pager"},
-		},
-	); err != nil {
-		return err
-	}
-
-	executor.logger.event(
-		"action.install_service.done",
-		field{Key: "reason", Value: string(currentReason)},
-		field{Key: "cause", Value: string(currentCause)},
-	)
-
-	return nil
-}
-
-func (executor *executor) restartDarwinService(
-	ctx context.Context,
-	currentReason reason,
-	currentCause cause,
-) error {
-	executor.outcome = outcome{
-		action: actionRestartService,
-		reason: currentReason,
-		cause:  currentCause,
-	}
-	executor.logger.event(
-		"action.restart_service.selected",
-		field{Key: "reason", Value: string(currentReason)},
-		field{Key: "cause", Value: string(currentCause)},
-	)
-	if err := executor.runActionCommand(
-		ctx,
-		"action.restart_service.darwin.kickstart",
-		command{name: "launchctl", args: []string{"kickstart", "-k", executor.darwinTarget()}},
-	); err != nil {
-		return err
-	}
-
-	if err := executor.runActionCommand(
-		ctx,
-		"action.restart_service.darwin.status",
-		command{name: "launchctl", args: []string{"print", executor.darwinTarget()}},
-	); err != nil {
-		return err
-	}
-
-	executor.logger.event(
-		"action.restart_service.done",
-		field{Key: "reason", Value: string(currentReason)},
-		field{Key: "cause", Value: string(currentCause)},
-	)
-
-	return nil
-}
-
-func (executor *executor) restartLinuxService(
-	ctx context.Context,
-	currentReason reason,
-	currentCause cause,
-) error {
-	executor.outcome = outcome{
-		action: actionRestartService,
-		reason: currentReason,
-		cause:  currentCause,
-	}
-	executor.logger.event(
-		"action.restart_service.selected",
-		field{Key: "reason", Value: string(currentReason)},
-		field{Key: "cause", Value: string(currentCause)},
-	)
-	if err := executor.runActionCommand(
-		ctx,
-		"action.restart_service.linux.restart",
-		command{
-			name: "systemctl",
-			args: []string{"--user", "restart", executor.config.SystemdUnit},
-		},
-	); err != nil {
-		return err
-	}
-
-	if err := executor.runActionCommand(
-		ctx,
-		"action.restart_service.linux.status",
-		command{
-			name: "systemctl",
-			args: []string{"--user", "status", executor.config.SystemdUnit, "--no-pager"},
-		},
-	); err != nil {
-		return err
-	}
-
-	executor.logger.event(
-		"action.restart_service.done",
-		field{Key: "reason", Value: string(currentReason)},
-		field{Key: "cause", Value: string(currentCause)},
-	)
-
-	return nil
-}
-
 func (executor *executor) reloadDaemon(ctx context.Context, built string, running string) error {
 	executor.outcome = outcome{
 		action: actionReloadDaemon,
@@ -889,7 +468,7 @@ func (executor *executor) reloadDaemon(ctx context.Context, built string, runnin
 	}
 	executor.logger.event(
 		"action.reload_daemon.selected",
-		field{Key: "reason", Value: string(reasonWorkerReload)},
+		field{Key: fieldKeyReason, Value: string(reasonWorkerReload)},
 		field{Key: "built_supervisor", Value: built},
 		field{Key: "running_supervisor", Value: running},
 	)
@@ -906,7 +485,10 @@ func (executor *executor) reloadDaemon(ctx context.Context, built string, runnin
 		if err := executor.runActionCommand(
 			ctx,
 			"action.reload_daemon.darwin.status",
-			command{name: "launchctl", args: []string{"print", executor.darwinTarget()}},
+			command{
+				name: launchctlCommand,
+				args: []string{launchctlPrintArgument, executor.darwinTarget()},
+			},
 		); err != nil {
 			return err
 		}
@@ -915,8 +497,13 @@ func (executor *executor) reloadDaemon(ctx context.Context, built string, runnin
 			ctx,
 			"action.reload_daemon.linux.status",
 			command{
-				name: "systemctl",
-				args: []string{"--user", "status", executor.config.SystemdUnit, "--no-pager"},
+				name: systemctlCommand,
+				args: []string{
+					systemctlUserFlag,
+					systemctlStatusArgument,
+					executor.config.SystemdUnit,
+					systemctlNoPagerFlag,
+				},
 			},
 		); err != nil {
 			return err
@@ -927,7 +514,7 @@ func (executor *executor) reloadDaemon(ctx context.Context, built string, runnin
 
 	executor.logger.event(
 		"action.reload_daemon.done",
-		field{Key: "reason", Value: string(reasonWorkerReload)},
+		field{Key: fieldKeyReason, Value: string(reasonWorkerReload)},
 		field{Key: "built_supervisor", Value: built},
 		field{Key: "running_supervisor", Value: running},
 	)
@@ -943,208 +530,14 @@ func (executor *executor) refuseDeployRequired(currentCause cause) error {
 	}
 	executor.logger.event(
 		"action.refuse.selected",
-		field{Key: "reason", Value: string(reasonDeployRequired)},
-		field{Key: "cause", Value: string(currentCause)},
+		field{Key: fieldKeyReason, Value: string(reasonDeployRequired)},
+		field{Key: fieldKeyCause, Value: string(currentCause)},
 	)
 
 	return fmt.Errorf(
 		"daemon deploy reload-only requires `make deploy` first (cause=%s)",
 		currentCause,
 	)
-}
-
-func (executor *executor) darwinServiceMatches() (bool, error) {
-	executor.logger.event(
-		"darwin.service_config.check",
-		field{Key: "plist", Value: executor.config.LaunchdPlist},
-	)
-	exists, err := executor.files.pathExists(executor.config.LaunchdPlist)
-	if err != nil {
-		executor.logger.event("darwin.service_config.failed", field{Key: "err", Value: err.Error()})
-		slog.Warn(
-			"deploy.darwin.service_config_check_failed",
-			"path",
-			executor.config.LaunchdPlist,
-			"err",
-			err,
-		)
-
-		return false, fmt.Errorf("check launchd plist %s: %w", executor.config.LaunchdPlist, err)
-	}
-
-	if !exists {
-		executor.logger.event(
-			"darwin.service_config.missing",
-			field{Key: "plist", Value: executor.config.LaunchdPlist},
-		)
-
-		return false, nil
-	}
-
-	rendered := executor.renderTemplate(darwinTemplate, executor.config.LaunchdLabel)
-	current, err := executor.files.readFile(executor.config.LaunchdPlist)
-	if err != nil {
-		executor.logger.event("darwin.service_config.failed", field{Key: "err", Value: err.Error()})
-		slog.Warn(
-			"deploy.darwin.service_config_read_failed",
-			"path",
-			executor.config.LaunchdPlist,
-			"err",
-			err,
-		)
-
-		return false, fmt.Errorf("read launchd plist %s: %w", executor.config.LaunchdPlist, err)
-	}
-
-	if bytes.Equal(rendered, current) {
-		executor.logger.event(
-			"darwin.service_config.match",
-			field{Key: "plist", Value: executor.config.LaunchdPlist},
-		)
-
-		return true, nil
-	}
-
-	executor.logger.event(
-		"darwin.service_config.mismatch",
-		field{Key: "plist", Value: executor.config.LaunchdPlist},
-	)
-
-	return false, nil
-}
-
-func (executor *executor) darwinServiceLoaded(ctx context.Context) (bool, error) {
-	executor.logger.event(
-		"darwin.service_loaded.check",
-		field{Key: "target", Value: executor.darwinTarget()},
-	)
-	err := executor.runQuietCommand(
-		ctx,
-		"darwin.service_loaded.command",
-		command{name: "launchctl", args: []string{"print", executor.darwinTarget()}},
-	)
-	if err != nil {
-		var runErr *commandRunError
-		if errors.As(err, &runErr) {
-			executor.logger.event(
-				"darwin.service_loaded.false",
-				field{Key: "target", Value: executor.darwinTarget()},
-				field{Key: "status", Value: strconv.Itoa(runErr.result.normalizedExitCode())},
-			)
-
-			return false, nil
-		}
-
-		return false, err
-	}
-
-	executor.logger.event(
-		"darwin.service_loaded.true",
-		field{Key: "target", Value: executor.darwinTarget()},
-	)
-
-	return true, nil
-}
-
-func (executor *executor) linuxServiceMatches() (bool, error) {
-	label := strings.TrimSuffix(
-		executor.config.SystemdUnit,
-		filepath.Ext(executor.config.SystemdUnit),
-	)
-	executor.logger.event(
-		"linux.service_config.check",
-		field{Key: "unit", Value: executor.config.SystemdUserUnit},
-		field{Key: "label", Value: label},
-	)
-	exists, err := executor.files.pathExists(executor.config.SystemdUserUnit)
-	if err != nil {
-		executor.logger.event("linux.service_config.failed", field{Key: "err", Value: err.Error()})
-		slog.Warn(
-			"deploy.linux.service_config_check_failed",
-			"path",
-			executor.config.SystemdUserUnit,
-			"err",
-			err,
-		)
-
-		return false, fmt.Errorf("check systemd unit %s: %w", executor.config.SystemdUserUnit, err)
-	}
-
-	if !exists {
-		executor.logger.event(
-			"linux.service_config.missing",
-			field{Key: "unit", Value: executor.config.SystemdUserUnit},
-		)
-
-		return false, nil
-	}
-
-	rendered := executor.renderTemplate(linuxTemplate, label)
-	current, err := executor.files.readFile(executor.config.SystemdUserUnit)
-	if err != nil {
-		executor.logger.event("linux.service_config.failed", field{Key: "err", Value: err.Error()})
-		slog.Warn(
-			"deploy.linux.service_config_read_failed",
-			"path",
-			executor.config.SystemdUserUnit,
-			"err",
-			err,
-		)
-
-		return false, fmt.Errorf("read systemd unit %s: %w", executor.config.SystemdUserUnit, err)
-	}
-
-	if bytes.Equal(rendered, current) {
-		executor.logger.event(
-			"linux.service_config.match",
-			field{Key: "unit", Value: executor.config.SystemdUserUnit},
-		)
-
-		return true, nil
-	}
-
-	executor.logger.event(
-		"linux.service_config.mismatch",
-		field{Key: "unit", Value: executor.config.SystemdUserUnit},
-	)
-
-	return false, nil
-}
-
-func (executor *executor) linuxServiceActive(ctx context.Context) (bool, error) {
-	executor.logger.event(
-		"linux.service_active.check",
-		field{Key: "unit", Value: executor.config.SystemdUnit},
-	)
-	err := executor.runQuietCommand(
-		ctx,
-		"linux.service_active.command",
-		command{
-			name: "systemctl",
-			args: []string{"--user", "is-active", "--quiet", executor.config.SystemdUnit},
-		},
-	)
-	if err != nil {
-		var runErr *commandRunError
-		if errors.As(err, &runErr) {
-			executor.logger.event(
-				"linux.service_active.false",
-				field{Key: "unit", Value: executor.config.SystemdUnit},
-				field{Key: "status", Value: strconv.Itoa(runErr.result.normalizedExitCode())},
-			)
-
-			return false, nil
-		}
-
-		return false, err
-	}
-
-	executor.logger.event(
-		"linux.service_active.true",
-		field{Key: "unit", Value: executor.config.SystemdUnit},
-	)
-
-	return true, nil
 }
 
 func (executor *executor) runQuietCommand(ctx context.Context, step string, current command) error {
@@ -1159,9 +552,9 @@ func (executor *executor) runQuietCommand(ctx context.Context, step string, curr
 	executor.logger.event(
 		step+".failed",
 		field{Key: "command", Value: current.display()},
-		field{Key: "status", Value: strconv.Itoa(result.normalizedExitCode())},
+		field{Key: fieldKeyStatus, Value: strconv.Itoa(result.normalizedExitCode())},
 		field{Key: "output", Value: strings.TrimSpace(result.output)},
-		field{Key: "err", Value: err.Error()},
+		field{Key: fieldKeyErr, Value: err.Error()},
 	)
 
 	return err
@@ -1186,16 +579,16 @@ func (executor *executor) runActionCommand(
 	executor.logger.event(
 		step+".failed",
 		field{Key: "command", Value: current.display()},
-		field{Key: "status", Value: strconv.Itoa(result.normalizedExitCode())},
+		field{Key: fieldKeyStatus, Value: strconv.Itoa(result.normalizedExitCode())},
 		field{Key: "output", Value: strings.TrimSpace(result.output)},
-		field{Key: "err", Value: err.Error()},
+		field{Key: fieldKeyErr, Value: err.Error()},
 	)
 
 	return err
 }
 
 func (executor *executor) renderTemplate(template string, label string) []byte {
-	executor.logger.event("template.render", field{Key: "label", Value: label})
+	executor.logger.event("template.render", field{Key: fieldKeyLabel, Value: label})
 	replacer := strings.NewReplacer(
 		"@@BIN_PATH@@",
 		executor.config.InstallBin,
@@ -1210,10 +603,6 @@ func (executor *executor) renderTemplate(template string, label string) []byte {
 	)
 
 	return []byte(replacer.Replace(template))
-}
-
-func (executor *executor) darwinTarget() string {
-	return executor.config.LaunchdDomain + "/" + executor.config.LaunchdLabel
 }
 
 func resolveHomeDir(lookup func(string) (string, bool)) (string, error) {
