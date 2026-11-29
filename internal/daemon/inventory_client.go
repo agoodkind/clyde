@@ -9,13 +9,11 @@ import (
 	"goodkind.io/clyde/internal/loginventory"
 )
 
-// LogsInventory asks the daemon to build a metadata-only inventory of its log
-// files and return it as typed data.
+// LogsInventory returns the daemon's inventory of log file metadata. A positive
+// largestFileLimit limits the list of largest files in each category. A true
+// deep value forces a filesystem scan.
 //
-// The daemon lists at most largestFileLimit files per category, and deep
-// makes it scan the filesystem instead of reading the index snapshot.
-//
-// Example:
+// The following call lists up to five of the largest files in each category.
 //
 //	inventory, err := LogsInventory(ctx, stateRoot, 5, false)
 func LogsInventory(

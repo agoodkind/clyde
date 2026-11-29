@@ -35,11 +35,8 @@ func (s *bufioProviderResponseSink) writeProviderResponse(
 	return s.proxy.forwardAndCaptureProviderResponse(s.bufw, resp, bodyCap)
 }
 
-// providerRequestCapture tees the request body into a bounded capture buffer
-// while the upstream transport reads it. The tee copies the raw bytes as read
-// from req.Body; any content-decoding for capture happens later. It
-// deliberately does not read ahead, so streaming provider requests can reach
-// the real upstream before the client has closed the request body.
+// providerRequestCapture copies raw request bytes into a size-limited buffer as
+// the upstream transport reads them. It never reads ahead of the transport.
 type providerRequestCapture struct {
 	body    io.ReadCloser
 	capture *limitedBuffer
@@ -84,13 +81,16 @@ func (c *providerRequestCapture) Read(p []byte) (int, error) {
 	case errors.Is(err, io.EOF):
 		return readCount, io.EOF
 	default:
-		return readCount, fmt.Errorf("capture provider request body: %w", err)
+		return readCount, fmt.Errorf(
+			"the proxy could not read the provider request body for capture: %w",
+			err,
+		)
 	}
 }
 
 func (c *providerRequestCapture) Close() error {
 	if err := c.body.Close(); err != nil {
-		wrapped := fmt.Errorf("close provider request body: %w", err)
+		wrapped := fmt.Errorf("the proxy could not close the provider request body: %w", err)
 		slog.Warn(
 			"mitm.provider.request_body.close_failed",
 			"concern",
@@ -126,11 +126,10 @@ func (c *providerRequestCapture) BytesRead() int64 {
 	return c.bytes.Load()
 }
 
-// recordProviderCaptureStore persists an intercepted-TLS provider exchange to
-// the shared SQLite capture store, tagged with this proxy's client id. The
-// response body is the decoded buffer captured by
-// [Proxy.forwardAndCaptureProviderResponse] up to the store cap. Identity and
-// concern are derived from the same extraction the wire-leg emitter uses.
+// recordProviderCaptureStore attempts to decode the captured request and
+// response bodies. It passes the original bytes to recordCaptureStore if
+// decoding fails. recordCaptureStore saves the exchange in SQLite only while
+// diagnostic recording is active.
 func (p *Proxy) recordProviderCaptureStore(
 	params providerForwardParams,
 	responseHeader http.Header,
@@ -169,12 +168,8 @@ func (p *Proxy) recordProviderCaptureStore(
 	)
 }
 
-// recordProviderDriftCapture feeds the provider TLS-intercept path's request
-// into the drift-capture writer and debounces a baseline refresh, matching the
-// plain-HTTP forward path. The intercepted request body may be content-encoded,
-// so it is decoded before the body field-set summary and the claude billing
-// attestation are derived. Native provider traffic reaches the upstream through
-// this path, so the drift baseline learns from real client requests here.
+// recordProviderDriftCapture attempts to decode the captured request body
+// before the drift recorder extracts the fields it uses to detect changes.
 func (p *Proxy) recordProviderDriftCapture(ctx context.Context, params providerForwardParams) {
 	provider := params.provider.ID().String()
 	requestBody := params.capturedRequestBody()
@@ -197,13 +192,9 @@ func (p *Proxy) recordProviderDriftCapture(ctx context.Context, params providerF
 	queueBaselineRefresh(ctx, p.store, params.cfg, provider, p.log)
 }
 
-// diagnoseProviderExchange invokes the claiming provider's optional
-// [ExchangeDiagnostician] hook after the unified capture leg has been
-// recorded. Providers that decode provider-specific diagnostics (only
-// Cursor today) emit them on their own wire concern log; providers
-// that do not implement the interface are skipped. The hook is given
-// the decoded request body so a provider can inspect a gRPC-web frame
-// without the generic layer knowing the wire shape.
+// diagnoseProviderExchange calls the provider's [ExchangeDiagnostician] hook
+// when it implements one. It decodes the captured request body when possible
+// and leaves provider-specific parsing to the hook.
 func (p *Proxy) diagnoseProviderExchange(
 	ctx context.Context,
 	params providerForwardParams,
@@ -238,11 +229,8 @@ func (p *Proxy) diagnoseProviderExchange(
 	)
 }
 
-// providerHTTPCaptureRecordInput packages the provider request and the
-// upstream response shape into the shared httpCaptureRecordInput used by
-// recordHTTPCapture. Body persistence now lives in the SQLite capture store,
-// so the wire-leg indexes carry the same filtered inline summaries the
-// plain-HTTP path emits rather than raw-file references.
+// providerHTTPCaptureRecordInput includes a request body summary and the
+// response size in the wire log record.
 func providerHTTPCaptureRecordInput(
 	params providerForwardParams,
 	statusCode int,

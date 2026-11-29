@@ -16,16 +16,9 @@ import (
 )
 
 var errWebsocketWarmupMissingResponseID = errors.New(
-	"codex websocket warmup failed: missing response_id",
+	"the Codex websocket warmup did not return a response ID",
 )
 
-// runWebsocketWithCache implements the parity-superset path. The
-// transport takes a cached session keyed on ConversationID, computes
-// a delta of the input items relative to the prior baseline, sets
-// previous_response_id from the cache entry, sends one frame, and
-// returns the session to the cache on success. On any error the
-// session is invalidated. Reference: codex-rs/core/src/client.rs
-// stream_responses().
 func runWebsocketWithCache(
 	ctx context.Context,
 	cfg WebsocketTransportConfig,
@@ -76,8 +69,7 @@ func runWebsocketWithCache(
 
 	session.LastResponseID = strings.TrimSpace(result.ResponseID)
 	if session.LastResponseID == "" {
-		// Server completed without an id. Drop the connection rather
-		// than re-cache without a chain anchor.
+		// The Codex adapter needs a response ID to reuse the session.
 		cfg.SessionCache.Invalidate(ctx, conv, "missing_response_id")
 
 		return result, responseStarted, nil
@@ -211,12 +203,10 @@ func storeCachedSession(
 	)
 }
 
-// acquireCachedSession looks up a cached websocket session for the
-// conversation, validates compatibility, computes the input delta,
-// and returns the session with payload patched to chain off the
-// session's previous_response_id. Returns hit=false when the cache
-// misses, the session is incompatible, or the delta is not extensible.
-// On invalidation the session is removed from the cache.
+// acquireCachedSession updates the payload when a compatible cached session
+// exists and the request extends its saved input. It sets previous_response_id
+// to the saved response ID and keeps only the added input items. Otherwise, it
+// returns the original payload.
 func acquireCachedSession(
 	ctx context.Context,
 	cfg WebsocketTransportConfig,
@@ -273,11 +263,8 @@ func acquireCachedSession(
 	}
 }
 
-// openSessionAndWarmup dials a fresh websocket, sends the warmup
-// frame (generate=false, empty input, no prev), captures the
-// response_id, and returns a populated WebsocketSession ready to
-// carry a real frame. The caller is responsible for installing the
-// session in the cache after the first real frame succeeds.
+// openSessionAndWarmup requests a response ID on a new websocket with
+// generate=false and empty input. The frame omits previous_response_id.
 func openSessionAndWarmup(
 	ctx context.Context,
 	cfg WebsocketTransportConfig,
@@ -377,7 +364,7 @@ func warmupFailure(
 			warmupErr.Error(),
 		)
 
-		return fmt.Errorf("codex websocket warmup failed: %w", warmupErr)
+		return fmt.Errorf("the Codex adapter could not complete websocket warmup: %w", warmupErr)
 	}
 
 	log.WarnContext(

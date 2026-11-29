@@ -161,7 +161,7 @@ func (executor *executor) writeDarwinServiceFiles(ctx context.Context) error {
 		)
 
 		return fmt.Errorf(
-			"mkdir launchd dir %s: %w",
+			"creating the launchd directory %s failed: %w",
 			filepath.Dir(executor.config.LaunchdPlist),
 			err,
 		)
@@ -182,7 +182,11 @@ func (executor *executor) writeDarwinServiceFiles(ctx context.Context) error {
 			err,
 		)
 
-		return fmt.Errorf("mkdir log dir %s: %w", filepath.Dir(executor.config.LogPath), err)
+		return fmt.Errorf(
+			"creating the log directory %s failed: %w",
+			filepath.Dir(executor.config.LogPath),
+			err,
+		)
 	}
 
 	rendered := executor.renderTemplate(darwinTemplate, executor.config.LaunchdLabel)
@@ -201,7 +205,11 @@ func (executor *executor) writeDarwinServiceFiles(ctx context.Context) error {
 			err,
 		)
 
-		return fmt.Errorf("write launchd plist %s: %w", executor.config.LaunchdPlist, err)
+		return fmt.Errorf(
+			"writing the launchd property list %s failed: %w",
+			executor.config.LaunchdPlist,
+			err,
+		)
 	}
 
 	return nil
@@ -269,7 +277,11 @@ func (executor *executor) darwinServiceMatches() (bool, error) {
 			err,
 		)
 
-		return false, fmt.Errorf("check launchd plist %s: %w", executor.config.LaunchdPlist, err)
+		return false, fmt.Errorf(
+			"checking for the launchd property list %s failed: %w",
+			executor.config.LaunchdPlist,
+			err,
+		)
 	}
 
 	if !exists {
@@ -296,7 +308,11 @@ func (executor *executor) darwinServiceMatches() (bool, error) {
 			err,
 		)
 
-		return false, fmt.Errorf("read launchd plist %s: %w", executor.config.LaunchdPlist, err)
+		return false, fmt.Errorf(
+			"reading the launchd property list %s failed: %w",
+			executor.config.LaunchdPlist,
+			err,
+		)
 	}
 
 	if bytes.Equal(rendered, current) {

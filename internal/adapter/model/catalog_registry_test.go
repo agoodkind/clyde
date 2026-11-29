@@ -59,28 +59,44 @@ func TestRegistryRoutesWildcardModelToPassthroughOverride(t *testing.T) {
 
 	registry, err := NewRegistry(cfg)
 	if err != nil {
-		t.Fatalf("NewRegistry: %v", err)
+		t.Fatalf("NewRegistry could not initialize the model registry: %v", err)
 	}
 
 	resolved, _, err := registry.Resolve(IngressCursor, "gemini-3-flash", "")
 	if err != nil {
-		t.Fatalf("Resolve: %v", err)
+		t.Fatalf("The registry could not resolve gemini-3-flash on Cursor: %v", err)
 	}
 
 	if resolved.Backend != BackendPassthroughOverride {
-		t.Fatalf("backend = %q, want %q", resolved.Backend, BackendPassthroughOverride)
+		t.Fatalf(
+			"The registry chose backend %q. The test expected %q.",
+			resolved.Backend,
+			BackendPassthroughOverride,
+		)
 	}
 
 	if resolved.PassthroughOverride != "cliproxy" {
-		t.Fatalf("passthrough override = %q, want cliproxy", resolved.PassthroughOverride)
+		t.Fatalf(
+			"The registry chose passthrough override %q. The test expected %q.",
+			resolved.PassthroughOverride,
+			"cliproxy",
+		)
 	}
 
 	if resolved.PassthroughConfig.BaseURL != "http://localhost:8317/v1" {
-		t.Fatalf("passthrough base URL = %q", resolved.PassthroughConfig.BaseURL)
+		t.Fatalf(
+			"The registry chose passthrough base URL %q. The test expected %q.",
+			resolved.PassthroughConfig.BaseURL,
+			"http://localhost:8317/v1",
+		)
 	}
 
 	if resolved.WireModel != "gemini-3-flash" {
-		t.Fatalf("wire model = %q, want gemini-3-flash", resolved.WireModel)
+		t.Fatalf(
+			"The registry chose wire model %q. The test expected %q.",
+			resolved.WireModel,
+			"gemini-3-flash",
+		)
 	}
 }
 

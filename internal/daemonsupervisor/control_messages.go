@@ -21,12 +21,18 @@ const (
 )
 
 var (
-	errSupervisorConnectionType = errors.New("supervisor connection has type")
-	errControlRequestOverLimit  = errors.New("exceeds limit")
-	errControlShortWrite        = errors.New("short write")
-	errSupervisorRequestReject  = errors.New("supervisor request rejected")
-	errControlMessageTruncated  = errors.New("read supervisor request: control message truncated")
-	errControlRequestEmptyBody  = errors.New("read supervisor request: empty body")
+	errSupervisorConnectionType = errors.New(
+		"supervisor control requires a *net.UnixConn connection",
+	)
+	errControlRequestOverLimit = errors.New("exceeds the limit of")
+	errControlShortWrite       = errors.New(
+		"the Unix socket did not write the full supervisor request",
+	)
+	errSupervisorRequestReject = errors.New("the supervisor rejected the request")
+	errControlMessageTruncated = errors.New(
+		"the Unix socket discarded part of the supervisor request control message",
+	)
+	errControlRequestEmptyBody = errors.New("the supervisor request body is empty")
 )
 
 func sendControlRequest(
@@ -52,14 +58,17 @@ func sendControlRequest(
 			err,
 		)
 
-		return controlResponse{}, fmt.Errorf("connect supervisor: %w", err)
+		return controlResponse{}, fmt.Errorf(
+			"the client could not connect to the supervisor: %w",
+			err,
+		)
 	}
 	defer conn.Close()
 
 	unixConn, ok := conn.(*net.UnixConn)
 	if !ok {
 		return controlResponse{}, fmt.Errorf(
-			"%w %T, want *net.UnixConn",
+			"%w (connection type %T)",
 			errSupervisorConnectionType,
 			conn,
 		)
@@ -89,7 +98,10 @@ func sendControlRequest(
 			err,
 		)
 
-		return controlResponse{}, fmt.Errorf("decode supervisor response: %w", err)
+		return controlResponse{}, fmt.Errorf(
+			"the client could not decode the supervisor response: %w",
+			err,
+		)
 	}
 
 	if resp.Error != "" {
@@ -111,12 +123,12 @@ func encodeControlRequest(ctx context.Context, req controlRequest) ([]byte, erro
 			err,
 		)
 
-		return nil, fmt.Errorf("encode supervisor request: %w", err)
+		return nil, fmt.Errorf("the client could not encode the supervisor request: %w", err)
 	}
 
 	if len(payload) > int(maxControlRequestBytes) {
 		return nil, fmt.Errorf(
-			"supervisor request payload %d bytes %w %d",
+			"the supervisor request payload of %d bytes %w %d bytes",
 			len(payload),
 			errControlRequestOverLimit,
 			maxControlRequestBytes,
@@ -132,16 +144,10 @@ func writeControlFrame(
 	payload []byte,
 	files []*os.File,
 ) error {
-	// Frame the request as a fixed length prefix followed by the JSON body. A
-	// stream unix socket short-writes once a single message exceeds the send
-	// buffer (about 8 KiB on macOS), so the body cannot ride one WriteMsgUnix.
-	// The ancillary file descriptors must travel with the first write, so the
-	// length prefix carries them and the body follows on a stream Write that
-	// flushes every byte. Widen to uint64 before masking so the math.MaxUint32
-	// constant does not overflow int on 32-bit architectures; the mask bounds
-	// the value to 32 bits for the length prefix.
-	// encodeControlRequest rejects a payload larger than maxControlRequestBytes
-	// before writeControlFrame runs.
+	// WriteMsgUnix can write only part of a request that exceeds the Unix socket's
+	// send buffer. It sends the length prefix with the file descriptors, and Write
+	// sends the JSON body. The uint64 conversion lets the mask use math.MaxUint32
+	// on architectures with a 32-bit int.
 	var header [controlLengthPrefixBytes]byte
 	binary.BigEndian.PutUint32(header[:], uint32(uint64(len(payload))&math.MaxUint32))
 	descriptors := fileDescriptors(files)
@@ -161,12 +167,12 @@ func writeControlFrame(
 			err,
 		)
 
-		return fmt.Errorf("send supervisor request header: %w", err)
+		return fmt.Errorf("the client could not send the supervisor request header: %w", err)
 	}
 
 	if headerWritten != len(header) {
 		return fmt.Errorf(
-			"send supervisor request header: %w %d of %d bytes",
+			"%w header (wrote %d of %d bytes)",
 			errControlShortWrite,
 			headerWritten,
 			len(header),
@@ -184,12 +190,12 @@ func writeControlFrame(
 			err,
 		)
 
-		return fmt.Errorf("send supervisor request body: %w", err)
+		return fmt.Errorf("the client could not send the supervisor request body: %w", err)
 	}
 
 	if written != len(payload) {
 		return fmt.Errorf(
-			"send supervisor request body: %w %d of %d bytes",
+			"%w body (wrote %d of %d bytes)",
 			errControlShortWrite,
 			written,
 			len(payload),
@@ -200,9 +206,8 @@ func writeControlFrame(
 }
 
 func readControlRequest(conn *net.UnixConn) (controlRequest, []*os.File, error) {
-	// The sender attaches the ancillary file descriptors to the length prefix,
-	// so read the prefix with ReadMsgUnix to capture them, then read the exact
-	// body length from the stream.
+	// ReadMsgUnix receives the file descriptors that the sender includes with the
+	// length prefix.
 	var header [controlLengthPrefixBytes]byte
 	oob := make([]byte, syscall.CmsgSpace(maxControlFileDescriptors*fileDescriptorBytes))
 	headerRead, oobn, recvFlags, _, err := conn.ReadMsgUnix(header[:], oob)
@@ -215,12 +220,12 @@ func readControlRequest(conn *net.UnixConn) (controlRequest, []*os.File, error) 
 			err,
 		)
 
-		return controlRequest{}, nil, fmt.Errorf("read supervisor request header: %w", err)
+		return controlRequest{}, nil, fmt.Errorf("reading the request header failed: %w", err)
 	}
 
 	if headerRead == 0 {
 		return controlRequest{}, nil, fmt.Errorf(
-			"read supervisor request header: %w",
+			"reading the request header failed: %w",
 			io.ErrUnexpectedEOF,
 		)
 	}
@@ -230,9 +235,9 @@ func readControlRequest(conn *net.UnixConn) (controlRequest, []*os.File, error) 
 		return controlRequest{}, nil, err
 	}
 
-	// A truncated control message means the ancillary buffer was too small for
-	// the sender's file descriptors, so the received set is incomplete. Reject
-	// the request rather than spawn a worker missing inherited listeners.
+	// MSG_CTRUNC signals that the socket discarded control data. The supervisor
+	// rejects the request because the worker could otherwise miss inherited
+	// listeners.
 	if recvFlags&syscall.MSG_CTRUNC != 0 {
 		closeFiles(files)
 		slog.Warn(
@@ -255,7 +260,7 @@ func readControlRequest(conn *net.UnixConn) (controlRequest, []*os.File, error) 
 				err,
 			)
 
-			return controlRequest{}, nil, fmt.Errorf("read supervisor request header: %w", err)
+			return controlRequest{}, nil, fmt.Errorf("reading the request header failed: %w", err)
 		}
 	}
 
@@ -270,7 +275,7 @@ func readControlRequest(conn *net.UnixConn) (controlRequest, []*os.File, error) 
 		closeFiles(files)
 
 		return controlRequest{}, nil, fmt.Errorf(
-			"supervisor request body %d bytes %w %d",
+			"the supervisor request body of %d bytes %w %d bytes",
 			length,
 			errControlRequestOverLimit,
 			maxControlRequestBytes,
@@ -288,7 +293,7 @@ func readControlRequest(conn *net.UnixConn) (controlRequest, []*os.File, error) 
 			err,
 		)
 
-		return controlRequest{}, nil, fmt.Errorf("read supervisor request body: %w", err)
+		return controlRequest{}, nil, fmt.Errorf("reading the request body failed: %w", err)
 	}
 
 	var req controlRequest
@@ -302,7 +307,7 @@ func readControlRequest(conn *net.UnixConn) (controlRequest, []*os.File, error) 
 			err,
 		)
 
-		return controlRequest{}, nil, fmt.Errorf("decode supervisor request: %w", err)
+		return controlRequest{}, nil, fmt.Errorf("decoding the supervisor request failed: %w", err)
 	}
 
 	return req, files, nil
@@ -319,7 +324,10 @@ func filesFromUnixRights(oob []byte) ([]*os.File, error) {
 			err,
 		)
 
-		return nil, fmt.Errorf("parse supervisor control messages: %w", err)
+		return nil, fmt.Errorf(
+			"the supervisor could not parse the socket control messages: %w",
+			err,
+		)
 	}
 
 	files := make([]*os.File, 0)
@@ -340,7 +348,10 @@ func filesFromUnixRights(oob []byte) ([]*os.File, error) {
 				err,
 			)
 
-			return nil, fmt.Errorf("parse supervisor file descriptors: %w", err)
+			return nil, fmt.Errorf(
+				"the supervisor could not parse file descriptors from the socket control message: %w",
+				err,
+			)
 		}
 
 		for _, fd := range fds {

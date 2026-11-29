@@ -162,7 +162,7 @@ func (executor *executor) writeLinuxServiceUnit(ctx context.Context) error {
 		)
 
 		return fmt.Errorf(
-			"mkdir systemd dir %s: %w",
+			"creating the systemd directory %s failed: %w",
 			filepath.Dir(executor.config.SystemdUserUnit),
 			err,
 		)
@@ -192,7 +192,11 @@ func (executor *executor) writeLinuxServiceUnit(ctx context.Context) error {
 			err,
 		)
 
-		return fmt.Errorf("write systemd unit %s: %w", executor.config.SystemdUserUnit, err)
+		return fmt.Errorf(
+			"writing the systemd unit file %s failed: %w",
+			executor.config.SystemdUserUnit,
+			err,
+		)
 	}
 
 	return nil
@@ -273,7 +277,11 @@ func (executor *executor) linuxServiceMatches() (bool, error) {
 			err,
 		)
 
-		return false, fmt.Errorf("check systemd unit %s: %w", executor.config.SystemdUserUnit, err)
+		return false, fmt.Errorf(
+			"checking for the systemd unit file %s failed: %w",
+			executor.config.SystemdUserUnit,
+			err,
+		)
 	}
 
 	if !exists {
@@ -300,7 +308,11 @@ func (executor *executor) linuxServiceMatches() (bool, error) {
 			err,
 		)
 
-		return false, fmt.Errorf("read systemd unit %s: %w", executor.config.SystemdUserUnit, err)
+		return false, fmt.Errorf(
+			"reading the systemd unit file %s failed: %w",
+			executor.config.SystemdUserUnit,
+			err,
+		)
 	}
 
 	if bytes.Equal(rendered, current) {

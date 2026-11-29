@@ -60,8 +60,8 @@ var (
 	supervisorCommand          = exec.Command
 	errWorkerExitedBeforeReady = errors.New("daemon worker exited before readiness")
 	errSupervisorStopped       = errors.New("daemon supervisor stopped")
-	errSupervisorSocketEmpty   = errors.New("socket is empty")
-	errSupervisorInvalidPID    = errors.New("returned invalid pid")
+	errSupervisorSocketEmpty   = errors.New("requires a socket path")
+	errSupervisorInvalidPID    = errors.New("the supervisor returned an invalid process ID")
 )
 
 const (
@@ -397,7 +397,7 @@ func RequestRebind(
 func requestWorkerSpawn(ctx context.Context, spawn workerSpawnRequest) (int, error) {
 	socketPath := strings.TrimSpace(spawn.socketPath)
 	if socketPath == "" {
-		return 0, fmt.Errorf("supervisor %s %w", spawn.label, errSupervisorSocketEmpty)
+		return 0, fmt.Errorf("the supervisor %s request %w", spawn.label, errSupervisorSocketEmpty)
 	}
 
 	specJSON, err := json.Marshal(spawn.listeners)
@@ -411,7 +411,10 @@ func requestWorkerSpawn(ctx context.Context, spawn workerSpawnRequest) (int, err
 			err,
 		)
 
-		return 0, fmt.Errorf("encode inherited listeners: %w", err)
+		return 0, fmt.Errorf(
+			"the supervisor client could not encode the inherited listeners: %w",
+			err,
+		)
 	}
 
 	environment := spawn.environment
@@ -439,7 +442,12 @@ func requestWorkerSpawn(ctx context.Context, spawn workerSpawnRequest) (int, err
 	}
 
 	if resp.PID <= 0 {
-		return 0, fmt.Errorf("supervisor %s %w %d", spawn.label, errSupervisorInvalidPID, resp.PID)
+		return 0, fmt.Errorf(
+			"%w %d for the %s request",
+			errSupervisorInvalidPID,
+			resp.PID,
+			spawn.label,
+		)
 	}
 
 	return resp.PID, nil
