@@ -1,15 +1,12 @@
 package daemonsupervisor
 
 import (
-	"bufio"
 	"context"
-	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
-	"math"
 	"net"
 	"os"
 	"os/exec"
@@ -63,6 +60,13 @@ var (
 	supervisorCommand          = exec.Command
 	errWorkerExitedBeforeReady = errors.New("daemon worker exited before readiness")
 	errSupervisorStopped       = errors.New("daemon supervisor stopped")
+	errSupervisorSocketEmpty   = errors.New("socket is empty")
+	errSupervisorInvalidPID    = errors.New("returned invalid pid")
+)
+
+const (
+	workerSpawnLabelReload = "reload"
+	workerSpawnLabelRebind = "rebind"
 )
 
 // ListenerSpec describes one inherited listener passed to a replacement worker.
@@ -106,6 +110,17 @@ type controlResponse struct {
 type workerHandle struct {
 	cmd    *exec.Cmd
 	waitCh <-chan error
+}
+
+type workerSpawnRequest struct {
+	operation      string
+	label          string
+	socketPath     string
+	executablePath string
+	listeners      []ListenerSpec
+	readyFD        int
+	environment    []string
+	files          []*os.File
 }
 
 // CompiledFingerprint returns the build-stamped supervisor fingerprint.
@@ -334,53 +349,19 @@ func RequestReplacement(
 	environment []string,
 	files []*os.File,
 ) (int, error) {
-	socketPath = strings.TrimSpace(socketPath)
-	if socketPath == "" {
-		return 0, fmt.Errorf("supervisor reload socket is empty")
-	}
-
-	specJSON, err := json.Marshal(listeners)
-	if err != nil {
-		slog.WarnContext(
-			ctx,
-			"daemon.supervisor.reload_request.encode_listeners_failed",
-			"concern",
-			"process.daemon.lifecycle",
-			"err",
-			err,
-		)
-
-		return 0, fmt.Errorf("encode inherited listeners: %w", err)
-	}
-
-	if environment == nil {
-		environment = os.Environ()
-	}
-
-	req := controlRequest{
-		Operation:      controlOperationReplace,
-		ExecutablePath: executablePath,
-		Arguments:      []string{executablePath, "daemon", "worker"},
-		Environment: EnvWithOverrides(
-			environment,
-			EnvReloadChild+"=1",
-			EnvInheritedListeners+"="+string(specJSON),
-			EnvReadyFD+"="+strconv.Itoa(readyFD),
-		),
-		Listeners: listeners,
-		ReadyFD:   readyFD,
-		PID:       0,
-	}
-	resp, err := sendControlRequest(ctx, socketPath, req, files)
-	if err != nil {
-		return 0, err
-	}
-
-	if resp.PID <= 0 {
-		return 0, fmt.Errorf("supervisor reload returned invalid pid %d", resp.PID)
-	}
-
-	return resp.PID, nil
+	return requestWorkerSpawn(
+		ctx,
+		workerSpawnRequest{
+			operation:      controlOperationReplace,
+			label:          workerSpawnLabelReload,
+			socketPath:     socketPath,
+			executablePath: executablePath,
+			listeners:      listeners,
+			readyFD:        readyFD,
+			environment:    environment,
+			files:          files,
+		},
+	)
 }
 
 // RequestRebind asks the running supervisor to spawn a replacement worker that
@@ -398,16 +379,32 @@ func RequestRebind(
 	environment []string,
 	files []*os.File,
 ) (int, error) {
-	socketPath = strings.TrimSpace(socketPath)
+	return requestWorkerSpawn(
+		ctx,
+		workerSpawnRequest{
+			operation:      controlOperationRebind,
+			label:          workerSpawnLabelRebind,
+			socketPath:     socketPath,
+			executablePath: executablePath,
+			listeners:      listeners,
+			readyFD:        readyFD,
+			environment:    environment,
+			files:          files,
+		},
+	)
+}
+
+func requestWorkerSpawn(ctx context.Context, spawn workerSpawnRequest) (int, error) {
+	socketPath := strings.TrimSpace(spawn.socketPath)
 	if socketPath == "" {
-		return 0, fmt.Errorf("supervisor rebind socket is empty")
+		return 0, fmt.Errorf("supervisor %s %w", spawn.label, errSupervisorSocketEmpty)
 	}
 
-	specJSON, err := json.Marshal(listeners)
+	specJSON, err := json.Marshal(spawn.listeners)
 	if err != nil {
 		slog.WarnContext(
 			ctx,
-			"daemon.supervisor.rebind_request.encode_listeners_failed",
+			"daemon.supervisor."+spawn.label+"_request.encode_listeners_failed",
 			"concern",
 			"process.daemon.lifecycle",
 			"err",
@@ -417,31 +414,32 @@ func RequestRebind(
 		return 0, fmt.Errorf("encode inherited listeners: %w", err)
 	}
 
+	environment := spawn.environment
 	if environment == nil {
 		environment = os.Environ()
 	}
 
 	req := controlRequest{
-		Operation:      controlOperationRebind,
-		ExecutablePath: executablePath,
-		Arguments:      []string{executablePath, "daemon", "worker"},
+		Operation:      spawn.operation,
+		ExecutablePath: spawn.executablePath,
+		Arguments:      []string{spawn.executablePath, "daemon", "worker"},
 		Environment: EnvWithOverrides(
 			environment,
 			EnvReloadChild+"=1",
 			EnvInheritedListeners+"="+string(specJSON),
-			EnvReadyFD+"="+strconv.Itoa(readyFD),
+			EnvReadyFD+"="+strconv.Itoa(spawn.readyFD),
 		),
-		Listeners: listeners,
-		ReadyFD:   readyFD,
+		Listeners: spawn.listeners,
+		ReadyFD:   spawn.readyFD,
 		PID:       0,
 	}
-	resp, err := sendControlRequest(ctx, socketPath, req, files)
+	resp, err := sendControlRequest(ctx, socketPath, req, spawn.files)
 	if err != nil {
 		return 0, err
 	}
 
 	if resp.PID <= 0 {
-		return 0, fmt.Errorf("supervisor rebind returned invalid pid %d", resp.PID)
+		return 0, fmt.Errorf("supervisor %s %w %d", spawn.label, errSupervisorInvalidPID, resp.PID)
 	}
 
 	return resp.PID, nil
@@ -973,336 +971,6 @@ func replacementWorkerEnvironment(
 		EnvReadyFD+"="+strconv.Itoa(req.ReadyFD),
 		EnvSupervisorSocket+"="+supervisorSocketPath,
 	), nil
-}
-
-func sendControlRequest(
-	ctx context.Context,
-	socketPath string,
-	req controlRequest,
-	files []*os.File,
-) (controlResponse, error) {
-	deadlineCtx, cancel := context.WithTimeout(ctx, requestTimeout)
-	defer cancel()
-
-	var dialer net.Dialer
-	conn, err := dialer.DialContext(deadlineCtx, "unix", socketPath)
-	if err != nil {
-		slog.WarnContext(
-			ctx,
-			"daemon.supervisor.control.connect_failed",
-			"concern",
-			"process.daemon.lifecycle",
-			"socket_path",
-			socketPath,
-			"err",
-			err,
-		)
-
-		return controlResponse{}, fmt.Errorf("connect supervisor: %w", err)
-	}
-	defer conn.Close()
-
-	unixConn, ok := conn.(*net.UnixConn)
-	if !ok {
-		return controlResponse{}, fmt.Errorf(
-			"supervisor connection has type %T, want *net.UnixConn",
-			conn,
-		)
-	}
-
-	if deadline, ok := deadlineCtx.Deadline(); ok {
-		_ = unixConn.SetDeadline(deadline)
-	}
-
-	payload, err := json.Marshal(req)
-	if err != nil {
-		slog.WarnContext(
-			ctx,
-			"daemon.supervisor.control.encode_request_failed",
-			"concern",
-			"process.daemon.lifecycle",
-			"err",
-			err,
-		)
-
-		return controlResponse{}, fmt.Errorf("encode supervisor request: %w", err)
-	}
-
-	if len(payload) > int(maxControlRequestBytes) {
-		return controlResponse{}, fmt.Errorf(
-			"supervisor request payload %d bytes exceeds limit %d",
-			len(payload),
-			maxControlRequestBytes,
-		)
-	}
-
-	// Frame the request as a fixed length prefix followed by the JSON body. A
-	// stream unix socket short-writes once a single message exceeds the send
-	// buffer (about 8 KiB on macOS), so the body cannot ride one WriteMsgUnix.
-	// The ancillary file descriptors must travel with the first write, so the
-	// length prefix carries them and the body follows on a stream Write that
-	// flushes every byte. Widen to uint64 before masking so the math.MaxUint32
-	// constant does not overflow int on 32-bit architectures; the mask bounds
-	// the value to 32 bits for the length prefix, and the guard above already
-	// keeps it well within that range.
-	var header [controlLengthPrefixBytes]byte
-	binary.BigEndian.PutUint32(header[:], uint32(uint64(len(payload))&math.MaxUint32))
-	descriptors := fileDescriptors(files)
-	var rights []byte
-	if len(descriptors) > 0 {
-		rights = syscall.UnixRights(descriptors...)
-	}
-
-	n, _, err := unixConn.WriteMsgUnix(header[:], rights, nil)
-	if err != nil {
-		slog.WarnContext(
-			ctx,
-			"daemon.supervisor.control.send_request_failed",
-			"concern",
-			"process.daemon.lifecycle",
-			"err",
-			err,
-		)
-
-		return controlResponse{}, fmt.Errorf("send supervisor request header: %w", err)
-	}
-
-	if n != len(header) {
-		return controlResponse{}, fmt.Errorf(
-			"send supervisor request header: short write %d of %d bytes",
-			n,
-			len(header),
-		)
-	}
-
-	written, err := unixConn.Write(payload)
-	if err != nil {
-		slog.WarnContext(
-			ctx,
-			"daemon.supervisor.control.send_request_failed",
-			"concern",
-			"process.daemon.lifecycle",
-			"err",
-			err,
-		)
-
-		return controlResponse{}, fmt.Errorf("send supervisor request body: %w", err)
-	}
-
-	if written != len(payload) {
-		return controlResponse{}, fmt.Errorf(
-			"send supervisor request body: short write %d of %d bytes",
-			written,
-			len(payload),
-		)
-	}
-
-	var resp controlResponse
-	if err := json.NewDecoder(bufio.NewReader(unixConn)).Decode(&resp); err != nil {
-		slog.WarnContext(
-			ctx,
-			"daemon.supervisor.control.decode_response_failed",
-			"concern",
-			"process.daemon.lifecycle",
-			"err",
-			err,
-		)
-
-		return controlResponse{}, fmt.Errorf("decode supervisor response: %w", err)
-	}
-
-	if resp.Error != "" {
-		return controlResponse{}, fmt.Errorf("supervisor request rejected: %s", resp.Error)
-	}
-
-	return resp, nil
-}
-
-func readControlRequest(conn *net.UnixConn) (controlRequest, []*os.File, error) {
-	// The sender attaches the ancillary file descriptors to the length prefix,
-	// so read the prefix with ReadMsgUnix to capture them, then read the exact
-	// body length from the stream.
-	var header [controlLengthPrefixBytes]byte
-	oob := make([]byte, syscall.CmsgSpace(256*4))
-	headerRead, oobn, recvFlags, _, err := conn.ReadMsgUnix(header[:], oob)
-	if err != nil {
-		slog.Warn(
-			"daemon.supervisor.reload_request.read_failed",
-			"concern",
-			"process.daemon.lifecycle",
-			"err",
-			err,
-		)
-
-		return controlRequest{}, nil, fmt.Errorf("read supervisor request header: %w", err)
-	}
-
-	if headerRead == 0 {
-		return controlRequest{}, nil, fmt.Errorf(
-			"read supervisor request header: %w",
-			io.ErrUnexpectedEOF,
-		)
-	}
-
-	files, err := filesFromUnixRights(oob[:oobn])
-	if err != nil {
-		return controlRequest{}, nil, err
-	}
-
-	// A truncated control message means the ancillary buffer was too small for
-	// the sender's file descriptors, so the received set is incomplete. Reject
-	// the request rather than spawn a worker missing inherited listeners.
-	if recvFlags&syscall.MSG_CTRUNC != 0 {
-		closeFiles(files)
-		slog.Warn(
-			"daemon.supervisor.reload_request.control_truncated",
-			"concern",
-			"process.daemon.lifecycle",
-		)
-
-		return controlRequest{}, nil, fmt.Errorf(
-			"read supervisor request: control message truncated",
-		)
-	}
-
-	if headerRead < len(header) {
-		if _, err := io.ReadFull(conn, header[headerRead:]); err != nil {
-			closeFiles(files)
-			slog.Warn(
-				"daemon.supervisor.reload_request.read_failed",
-				"concern",
-				"process.daemon.lifecycle",
-				"err",
-				err,
-			)
-
-			return controlRequest{}, nil, fmt.Errorf("read supervisor request header: %w", err)
-		}
-	}
-
-	length := binary.BigEndian.Uint32(header[:])
-	if length == 0 {
-		closeFiles(files)
-		return controlRequest{}, nil, fmt.Errorf("read supervisor request: empty body")
-	}
-
-	if length > maxControlRequestBytes {
-		closeFiles(files)
-
-		return controlRequest{}, nil, fmt.Errorf(
-			"supervisor request body %d bytes exceeds limit %d",
-			length,
-			maxControlRequestBytes,
-		)
-	}
-
-	body := make([]byte, length)
-	if _, err := io.ReadFull(conn, body); err != nil {
-		closeFiles(files)
-		slog.Warn(
-			"daemon.supervisor.reload_request.read_failed",
-			"concern",
-			"process.daemon.lifecycle",
-			"err",
-			err,
-		)
-
-		return controlRequest{}, nil, fmt.Errorf("read supervisor request body: %w", err)
-	}
-
-	var req controlRequest
-	if err := json.Unmarshal(body, &req); err != nil {
-		closeFiles(files)
-		slog.Warn(
-			"daemon.supervisor.reload_request.decode_failed",
-			"concern",
-			"process.daemon.lifecycle",
-			"err",
-			err,
-		)
-
-		return controlRequest{}, nil, fmt.Errorf("decode supervisor request: %w", err)
-	}
-
-	return req, files, nil
-}
-
-func filesFromUnixRights(oob []byte) ([]*os.File, error) {
-	messages, err := syscall.ParseSocketControlMessage(oob)
-	if err != nil {
-		slog.Warn(
-			"daemon.supervisor.reload_request.control_messages_failed",
-			"concern",
-			"process.daemon.lifecycle",
-			"err",
-			err,
-		)
-
-		return nil, fmt.Errorf("parse supervisor control messages: %w", err)
-	}
-
-	files := make([]*os.File, 0)
-
-	for _, message := range messages {
-		fds, err := syscall.ParseUnixRights(&message)
-		if err != nil {
-			if errors.Is(err, syscall.EINVAL) {
-				continue
-			}
-
-			closeFiles(files)
-			slog.Warn(
-				"daemon.supervisor.reload_request.file_descriptors_failed",
-				"concern",
-				"process.daemon.lifecycle",
-				"err",
-				err,
-			)
-
-			return nil, fmt.Errorf("parse supervisor file descriptors: %w", err)
-		}
-
-		for _, fd := range fds {
-			if fd < 0 {
-				continue
-			}
-
-			files = append(files, os.NewFile(uintptr(fd), "daemon-supervisor-fd"))
-		}
-	}
-
-	return files, nil
-}
-
-func writeControlError(conn *net.UnixConn, err error) {
-	resp := controlResponse{
-		PID:         0,
-		Fingerprint: "",
-		Error:       err.Error(),
-	}
-	if encodeErr := json.NewEncoder(conn).Encode(resp); encodeErr != nil {
-		return
-	}
-}
-
-func fileDescriptors(files []*os.File) []int {
-	fds := make([]int, 0, len(files))
-	maxInt := uintptr(^uint(0) >> 1)
-
-	for _, file := range files {
-		if file == nil {
-			continue
-		}
-
-		fd := file.Fd()
-		if fd > maxInt {
-			continue
-		}
-
-		fds = append(fds, int(fd))
-	}
-
-	return fds
 }
 
 func envKey(entry string) (string, bool) {

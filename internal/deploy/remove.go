@@ -79,7 +79,7 @@ func (executor *executor) removeService(ctx context.Context) (err error) {
 		if err := executor.runActionCommand(
 			ctx,
 			"remove.daemon_reload",
-			command{name: "systemctl", args: []string{"--user", "daemon-reload"}},
+			command{name: systemctlCommand, args: []string{systemctlUserFlag, "daemon-reload"}},
 		); err != nil {
 			return err
 		}
@@ -91,13 +91,19 @@ func (executor *executor) removeService(ctx context.Context) (err error) {
 }
 
 func (executor *executor) removeDarwinRegistration(ctx context.Context) error {
-	probeCommand := command{name: "launchctl", args: []string{"print", executor.darwinTarget()}}
+	probeCommand := command{
+		name: launchctlCommand,
+		args: []string{launchctlPrintArgument, executor.darwinTarget()},
+	}
 	probe := executor.runner.run(ctx, probeCommand)
 	if probe.success() {
 		return executor.runActionCommand(
 			ctx,
 			"remove.bootout",
-			command{name: "launchctl", args: []string{"bootout", executor.darwinTarget()}},
+			command{
+				name: launchctlCommand,
+				args: []string{launchctlBootoutArgument, executor.darwinTarget()},
+			},
 		)
 	}
 
@@ -111,9 +117,9 @@ func (executor *executor) removeDarwinRegistration(ctx context.Context) error {
 
 func (executor *executor) removeLinuxRegistration(ctx context.Context) error {
 	probeCommand := command{
-		name: "systemctl",
+		name: systemctlCommand,
 		args: []string{
-			"--user",
+			systemctlUserFlag,
 			"show",
 			executor.config.SystemdUnit,
 			"--property=LoadState",
@@ -130,8 +136,8 @@ func (executor *executor) removeLinuxRegistration(ctx context.Context) error {
 			ctx,
 			"remove.stop",
 			command{
-				name: "systemctl",
-				args: []string{"--user", "stop", executor.config.SystemdUnit},
+				name: systemctlCommand,
+				args: []string{systemctlUserFlag, "stop", executor.config.SystemdUnit},
 			},
 		); err != nil {
 			return err
@@ -142,8 +148,8 @@ func (executor *executor) removeLinuxRegistration(ctx context.Context) error {
 		ctx,
 		"remove.disable",
 		command{
-			name: "systemctl",
-			args: []string{"--user", "disable", executor.config.SystemdUnit},
+			name: systemctlCommand,
+			args: []string{systemctlUserFlag, "disable", executor.config.SystemdUnit},
 		},
 	); err != nil {
 		return err
