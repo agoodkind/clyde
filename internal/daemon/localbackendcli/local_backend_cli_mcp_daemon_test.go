@@ -1,3 +1,5 @@
+//go:build clyde_backend_cli
+
 package localbackendcli_test
 
 import (

@@ -1,4 +1,15 @@
-# Live daemon testing
+# Clyde testing
+
+Run `make test` to run the default suite. CI enables one positive build tag per
+test job. The `clyde_daemon` tag selects daemon tests. The `clyde_backend` tag
+selects local backend and status tests. The `clyde_backend_cli` tag selects local
+backend CLI tests. The `clyde_unit` tag selects the other default tests.
+
+For a focused run, use the tag for the package under test.
+
+    go test -tags clyde_daemon ./internal/daemon
+
+## Live daemon testing
 
 The live harness validates a change by booting the real daemon in an isolated
 sandbox and driving it, so the shipping binary is exercised while your running
@@ -138,7 +149,7 @@ The SDK smoke test runs the official OpenAI Python SDK against the generic OpenA
 
 2. Run the test with the interpreter path:
 
-       CLYDE_OPENAI_SDK_PYTHON="${TMPDIR:-/tmp}/openai-sdk/bin/python" go test ./internal/adapter/ -run TestOpenAISDKSmoke -v
+       CLYDE_OPENAI_SDK_PYTHON="${TMPDIR:-/tmp}/openai-sdk/bin/python" go test -tags clyde_unit ./internal/adapter/ -run TestOpenAISDKSmoke -v
 
 The [OpenAI conformance matrix](../adapter/openai-conformance.md) records the SDK version the matrix was checked against.
 

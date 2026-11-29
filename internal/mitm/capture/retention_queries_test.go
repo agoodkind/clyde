@@ -1,3 +1,5 @@
+//go:build clyde_unit
+
 package capture_test
 
 import _ "embed"

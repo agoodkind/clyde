@@ -1,3 +1,5 @@
+//go:build clyde_unit
+
 package config_test
 
 import (

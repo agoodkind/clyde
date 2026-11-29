@@ -1,3 +1,5 @@
+//go:build clyde_unit
+
 package adapter
 
 import "goodkind.io/clyde/internal/config"

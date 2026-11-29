@@ -1,0 +1,40 @@
+name: Tagged Go tests
+
+on:
+  workflow_call:
+    inputs:
+      race:
+        type: boolean
+        default: false
+
+jobs:
+  test:
+    name: ${{ matrix.tag }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        tag: [clyde_unit, clyde_daemon, clyde_backend, clyde_backend_cli]
+    env:
+      GOCACHE: ${{ github.workspace }}/.make/ci-go-test
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: recursive
+      - uses: actions/setup-go@v7
+        id: setup-go
+        env:
+          GOCACHE: ${{ runner.temp }}/setup-go-build
+        with:
+          go-version-file: go.mod
+      - uses: actions/cache@v6
+        with:
+          path: ${{ env.GOCACHE }}
+          key: clyde-test-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.setup-go.outputs.go-version }}-${{ inputs.race }}-${{ matrix.tag }}-${{ hashFiles('go.sum', 'third_party/gksyntax/**') }}
+      - name: Run tagged tests
+        env:
+          TEST_TAG: ${{ matrix.tag }}
+          GO_RACE_FLAGS: ${{ inputs.race && '-race -shuffle=on -timeout=8m' || '' }}
+          GOTRACEBACK: all
+        run: make test GO_TEST_TARGETS="-tags=$TEST_TAG $GO_RACE_FLAGS -count=1 ./..."

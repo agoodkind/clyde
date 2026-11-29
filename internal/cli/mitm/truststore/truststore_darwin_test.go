@@ -1,4 +1,4 @@
-//go:build darwin
+//go:build clyde_unit && darwin
 
 package truststore
 

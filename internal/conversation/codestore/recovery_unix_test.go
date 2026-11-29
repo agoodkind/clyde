@@ -1,4 +1,4 @@
-//go:build unix
+//go:build clyde_unit && unix
 
 package codestore_test
 

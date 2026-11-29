@@ -1,3 +1,5 @@
+//go:build clyde_unit
+
 package vectorsearch_test
 
 import (

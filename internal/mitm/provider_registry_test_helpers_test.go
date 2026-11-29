@@ -1,3 +1,5 @@
+//go:build clyde_unit
+
 package mitm
 
 func (r *registry) unregister(id ProviderID) {

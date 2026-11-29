@@ -1,3 +1,5 @@
+//go:build clyde_unit
+
 package replay_test
 
 import (

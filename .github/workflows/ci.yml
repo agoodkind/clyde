@@ -13,37 +13,25 @@ permissions:
   contents: read
 
 jobs:
-  go:
-    uses: agoodkind/go-makefile/.github/workflows/_ci.yml@a9e00ca3f6db26d9fc7dd72e8b8703364372b43e
-    with:
-      bootstrap_ref: a9e00ca3f6db26d9fc7dd72e8b8703364372b43e
-      golangci_lint_install_mode: goinstall
-      cgo: true
-      submodules: recursive
-      darwin_runner: macos-15
-      prepare_fetch_depth: 1
-      test_shards: |
-        [
-          {"name": "Daemon", "packages": ["goodkind.io/clyde/internal/daemon"]},
-          {"name": "Local backend CLI", "packages": ["goodkind.io/clyde/internal/daemon/localbackendcli"]},
-          {"name": "Local backend and status", "packages": [
-            "goodkind.io/clyde/internal/daemon/localbackend",
-            "goodkind.io/clyde/internal/daemon/statusproof"
-          ]},
-          {"name": "Remaining packages", "packages": []}
-        ]
-    permissions:
-      contents: read
-      id-token: write
-      attestations: write
-    secrets: inherit
+  test:
+    name: Test
+    uses: ./.github/workflows/_test.yml
 
-  project-test:
-    name: Project Race Tests
+  race:
+    name: Race
+    uses: ./.github/workflows/_test.yml
+    with:
+      race: true
+
+  quality:
+    name: Quality / ${{ matrix.gate }}
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        gate: [build-check, lint-golangci, lint-format]
     env:
-      GOCACHE: ${{ github.workspace }}/.make/ci-go-race
+      GOCACHE: ${{ github.workspace }}/.make/ci-go-quality
     steps:
       - uses: actions/checkout@v7
         with:
@@ -54,17 +42,110 @@ jobs:
           GOCACHE: ${{ runner.temp }}/setup-go-build
         with:
           go-version-file: go.mod
-          cache-dependency-path: go.sum
-      - name: Cache compiled race packages
-        uses: actions/cache@v6
+      - uses: actions/cache@v6
         with:
           path: ${{ env.GOCACHE }}
-          key: clyde-race-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.setup-go.outputs.go-version }}-${{ hashFiles('go.mod', 'go.sum', 'Makefile', 'bootstrap.mk', 'third_party/gksyntax/**') }}
-      - name: Native build prerequisites
-        run: make native-prereqs
-      # Ginkgo issue #871 can hang its CLI on Linux amd64 with race detection.
-      # go test runs the same suites. Ginkgo requires -count=1.
-      - name: Race tests
-        env:
-          GOTRACEBACK: all
-        run: go test -race -shuffle=on -count=1 -timeout=8m ./...
+          key: clyde-quality-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.setup-go.outputs.go-version }}-${{ matrix.gate }}-${{ hashFiles('go.sum', 'third_party/gksyntax/**') }}
+      - uses: actions/cache@v6
+        if: matrix.gate != 'build-check'
+        id: golangci
+        with:
+          path: ~/go/bin/golangci-lint
+          key: golangci-${{ runner.os }}-${{ runner.arch }}-${{ steps.setup-go.outputs.go-version }}-v2.14.0
+      - uses: golangci/golangci-lint-action@v9
+        if: matrix.gate != 'build-check' && steps.golangci.outputs.cache-hit != 'true'
+        with:
+          version: v2.14.0
+          install-mode: goinstall
+          install-only: true
+          skip-cache: true
+      - name: Check vet, compiler stubs, and remaining linters
+        if: matrix.gate == 'build-check'
+        run: make build-check LINT_GATES="lint-gocyclo lint-deadcode staticcheck-extra"
+      - uses: agoodkind/go-makefile/.github/actions/quality-gate@main
+        if: matrix.gate != 'build-check'
+        with:
+          gate: ${{ matrix.gate }}
+
+  prepare:
+    name: go / Prepare
+    runs-on: ubuntu-latest
+    outputs:
+      platforms: ${{ steps.platforms.outputs.platforms }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - name: Resolve release platforms
+        id: platforms
+        run: make go-mk-platforms
+
+  compile:
+    name: go / Compile
+    needs: prepare
+    uses: agoodkind/go-makefile/.github/workflows/_build.yml@main
+    with:
+      cgo: true
+      submodules: recursive
+      platforms: ${{ needs.prepare.outputs.platforms }}
+      darwin_runner: macos-15
+    secrets: inherit
+
+  package:
+    name: go / Package
+    needs: [prepare, compile]
+    uses: agoodkind/go-makefile/.github/workflows/_package.yml@main
+    with:
+      submodules: recursive
+      platforms: ${{ needs.prepare.outputs.platforms }}
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    secrets: inherit
+
+  test-required:
+    name: go / Test
+    needs: test
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    steps:
+      - if: needs.test.result != 'success'
+        run: exit 1
+
+  race-required:
+    name: Project Race Tests
+    needs: race
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    steps:
+      - if: needs.race.result != 'success'
+        run: exit 1
+
+  quality-required:
+    name: go / Quality
+    needs: quality
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    steps:
+      - if: needs.quality.result != 'success'
+        run: exit 1
+
+  build-required:
+    name: go / Build
+    needs: compile
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    steps:
+      - if: needs.compile.result != 'success'
+        run: exit 1
+
+  release-dry-run:
+    name: go / Release (dry run)
+    needs: package
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    steps:
+      - if: needs.package.result != 'success'
+        run: exit 1

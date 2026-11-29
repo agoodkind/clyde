@@ -1,4 +1,4 @@
-//go:build linux
+//go:build clyde_unit && linux
 
 package truststore_test
 

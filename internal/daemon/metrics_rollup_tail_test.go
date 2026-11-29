@@ -1,3 +1,5 @@
+//go:build clyde_daemon
+
 package daemon
 
 import (

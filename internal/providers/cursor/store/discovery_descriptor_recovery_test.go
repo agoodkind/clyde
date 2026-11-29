@@ -1,4 +1,4 @@
-//go:build darwin || linux
+//go:build clyde_unit && (darwin || linux)
 
 package cursorstore_test
 

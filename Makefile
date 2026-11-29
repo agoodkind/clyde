@@ -41,6 +41,9 @@ GO_MK_GENERATE_OUTPUTS := \
 	internal/conversation/staticembed/model/model.safetensors \
 	internal/conversation/staticembed/model/tokenizer.json
 GO_MK_WORKSPACE_USE := . third_party/gksyntax
+CLYDE_TEST_TAGS := clyde_unit,clyde_daemon,clyde_backend,clyde_backend_cli
+export GOFLAGS ?= -tags=$(CLYDE_TEST_TAGS)
+GO_TEST_TARGETS ?= -tags=$(CLYDE_TEST_TAGS) ./...
 
 include bootstrap.mk
 
@@ -57,28 +60,26 @@ CODESIGN_IDENTITY := $(or $(CERT_ID),$(shell if [ "$$(uname)" = "Darwin" ]; then
         deploy daemon-reload deadcode proto gksyntax-grammars staticembed-model \
         native-prereqs embedded-search-bootstrap
 
-# Tests via Ginkgo. go.mk's `test` target uses `go test ./...` which already
-# runs ginkgo specs registered through RunSpecs. test-ginkgo is for when you
-# want the ginkgo runner's flags (randomize, race, etc.) explicitly.
+# The Ginkgo runner adds progress reports for suites that stall.
 # --timeout sits under the CI job's timeout-minutes so a spec that blocks forever
 # fails the suite with a full progress report instead of being SIGKILLed by the
 # runner with no diagnostics. --poll-progress-after dumps the goroutine of any
 # node still running after the interval, which surfaces a CI-only hang that does
 # not reproduce locally.
 test-ginkgo: ## Run tests with Ginkgo's runner
-	@go run github.com/onsi/ginkgo/v2/ginkgo -r --randomize-all --randomize-suites --fail-on-pending --race \
+	@go run github.com/onsi/ginkgo/v2/ginkgo -r --tags=$(CLYDE_TEST_TAGS) --randomize-all --randomize-suites --fail-on-pending --race \
 		--timeout=8m --poll-progress-after=60s --poll-progress-interval=30s
 
 test-watch: ## Run ginkgo in watch mode
-	@go run github.com/onsi/ginkgo/v2/ginkgo watch -r
+	@go run github.com/onsi/ginkgo/v2/ginkgo watch -r --tags=$(CLYDE_TEST_TAGS)
 
 coverage: ## Generate coverage report via ginkgo
-	@go run github.com/onsi/ginkgo/v2/ginkgo -r --randomize-all --randomize-suites --cover --coverprofile=coverage.txt
+	@go run github.com/onsi/ginkgo/v2/ginkgo -r --tags=$(CLYDE_TEST_TAGS) --randomize-all --randomize-suites --cover --coverprofile=coverage.txt
 	@go tool cover -html=coverage.txt -o coverage.html
 	@echo "coverage report: coverage.html"
 
 # Live daemon validation. Boots the real daemon binary in isolated temp XDG roots
-# on throwaway ports and drives its listeners; the default `go test ./...` never
+# on throwaway ports and drives its listeners; the default `make test` never
 # runs it (build tag `live`). To run several isolated instances at once, export a
 # disjoint port set per run: CLYDE_TEST_ADAPTER_PORT, CLYDE_TEST_MITM_PORT,
 # CLYDE_TEST_CURSOR_PORT, CLYDE_TEST_TOPOLOGY_PORT, CLYDE_TEST_MOVED_MITM_PORT,
@@ -88,7 +89,7 @@ live: ## Run the live daemon validation suite (opt-in, build tag live)
 	@go test -tags live -count=1 ./test/live/
 
 milvus-integration: ## Run the Milvus integration tests on throwaway Milvus stacks (opt-in, build tag milvusintegration)
-	@CLYDE_MILVUS_INTEGRATION=1 go test -tags milvusintegration -count=1 -timeout 30m -v ./internal/conversation/vectorsearch/ ./internal/cli/daemon/
+	@CLYDE_MILVUS_INTEGRATION=1 go test -tags $(CLYDE_TEST_TAGS),milvusintegration -count=1 -timeout 30m -v ./internal/conversation/vectorsearch/ ./internal/cli/daemon/
 
 deadcode: lint-deadcode ## Alias for the central deadcode gate
 
