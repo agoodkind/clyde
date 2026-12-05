@@ -615,7 +615,14 @@ func (s *Server) prepareChatRequest(
 	recorder *logevent.Recorder,
 ) (ChatRequest, error) {
 	var req ChatRequest
-	parseErr := json.Unmarshal(body, &req)
+	var parseErr error
+	family := ingresscontract.IngressFamily(ingressLabelFromContext(ctx))
+	if ingress, ok := defaultIngressRegistry.contract(family); ok {
+		parseErr = json.Unmarshal(body, ingress.ChatRequestUnmarshaller(&req))
+	} else {
+		parseErr = json.Unmarshal(body, &req)
+	}
+
 	s.emitChatPayloadLeg(ctx, recorder, body, parseErr)
 	if parseErr != nil {
 		recorder.EmitError(ctx, "invalid_json", parseErr.Error())

@@ -13,6 +13,9 @@ Cursor reaches Clyde over two surfaces at the same time:
 ## Cursor BYOK (bring your own key)
 Cursor's BYOK speaks the OpenAI Chat Completions schema so we can make cursor actually route chat requests through Clyde ingress.
 
+For compatibility across Cursor versions, the Cursor listener accepts `reasoning`
+as a string such as `"high"` or an object such as `{"effort":"high"}`.
+
 Cursor's own servers call this endpoint across the internet rather than the app reaching it directly, so it has to be publicly reachable through a tunnel, and a localhost or LAN address cannot work. 
 
 This limitation can be worked around by using a Cloudflare tunnel to quickly stand up a public facing endpoint that dumps onto your local host.

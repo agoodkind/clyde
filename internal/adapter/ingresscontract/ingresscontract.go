@@ -20,6 +20,7 @@
 package ingresscontract
 
 import (
+	"encoding/json"
 	"log/slog"
 	"net/http"
 
@@ -29,12 +30,7 @@ import (
 )
 
 // ChatRequestPrimitive is the typed wire-shape primitive an ingress
-// contract receives. The adapter has already decoded the OpenAI body
-// into adapteropenai.ChatRequest; the contract sees that decoded value
-// plus the raw bytes for any vendor-specific metadata extraction.
-//
-// Body is the raw decoded body. It is read-only and never mutated by
-// the ingress contract.
+// contract receives after decoding a chat request.
 type ChatRequestPrimitive struct {
 	Body adapteropenai.ChatRequest
 }
@@ -124,6 +120,10 @@ type ChatForkPrimitive struct {
 // an OpenAI-shaped chat request into typed primitives without leaking
 // vendor types across the boundary.
 type IngressContract interface {
+	// ChatRequestUnmarshaller decodes the listener's chat request body
+	// into request.
+	ChatRequestUnmarshaller(request *adapteropenai.ChatRequest) json.Unmarshaler
+
 	// TranslateHeaders derives vendor-specific identity metadata from
 	// request headers and returns the primitive-only IngressContext
 	// fields that can be known before the body is decoded.
