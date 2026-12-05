@@ -35,10 +35,8 @@ func resolveLegacyTranscripts(
 	}
 }
 
-// applyToMessage resolves a summary message with an unframed wrapper and
-// without a framed span. On failure, it logs the summary and unresolved
-// references and leaves the message unchanged. A filtered export of that
-// summary then fails.
+// applyToMessage resolves a wrapper that the shared reader cannot parse.
+// Record a failure on the summary so export can reject it if selected.
 func (resolver *legacyResolver) applyToMessage(message *transcript.Message, opts parseOptions) {
 	if message.Compaction == nil || message.Compaction.Kind != transcript.CompactionKindSummary {
 		return
@@ -61,6 +59,7 @@ func (resolver *legacyResolver) applyToMessage(message *transcript.Message, opts
 			"err",
 			err,
 		)
+		markUnresolvedSummary(message.Compaction)
 
 		return
 	}
@@ -83,6 +82,7 @@ func (resolver *legacyResolver) applyToMessage(message *transcript.Message, opts
 			"err",
 			err,
 		)
+		markUnresolvedSummary(message.Compaction)
 
 		return
 	}
@@ -112,6 +112,19 @@ func (resolver *legacyResolver) applyToMessage(message *transcript.Message, opts
 		resolution.segments,
 	)
 	applyLegacySpan(message, content, resolution.span, opts)
+}
+
+func markUnresolvedSummary(metadata *transcript.CompactionMetadata) {
+	for _, item := range metadata.ContextItems {
+		if item.Message == nil ||
+			item.Message.MessageClass != transcript.CompactedMessageClassSummary {
+			continue
+		}
+
+		for index := range item.Message.Content {
+			item.Message.Content[index].UnresolvedTranscript = true
+		}
+	}
 }
 
 // applyLegacySpan rebuilds summary text using user text stripping rules

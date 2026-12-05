@@ -69,11 +69,12 @@ func TestExportRecoversMatchingByteCountedSummaryFromForkParent(t *testing.T) {
 			Text: recoveryProbeAssistantChat,
 		},
 	})
-	summary := injectedProbeSummaryPreface + recoveryProbeProseOne + "\n\n" + strings.ReplaceAll(
+	wrapper := strings.ReplaceAll(
 		protected,
 		"\n\n\n",
 		"\n\n",
 	)
+	summary := injectedProbeSummaryPreface + recoveryProbeProseOne + "\n\n" + wrapper
 	parent := recoveryProbeLines{session: recoveryProbeSession}
 	parent.requests(request, []int{0, 1, 2}, "request-before-fork", 0)
 	parent.postCompaction(t, "request-after-compact", recoveryProbePostSummary)
@@ -89,7 +90,7 @@ func TestExportRecoversMatchingByteCountedSummaryFromForkParent(t *testing.T) {
 		summary string
 	}{
 		{session: injectedProbeSession, summary: summary},
-		{session: recoveryProbeCorruptSession, summary: summary + " differs"},
+		{session: recoveryProbeCorruptSession, summary: wrapper},
 	} {
 		child := recoveryProbeLines{
 			session: test.session,
@@ -116,7 +117,7 @@ func TestExportRecoversMatchingByteCountedSummaryFromForkParent(t *testing.T) {
 			export,
 		)
 		if test.summary != summary {
-			if err == nil || !strings.Contains(
+			if err == nil || stdout != "" || !strings.Contains(
 				stderr,
 				injectedProbeUUID(recoveryProbeSummaryIndex),
 			) {

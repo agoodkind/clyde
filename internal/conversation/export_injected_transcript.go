@@ -117,9 +117,13 @@ func unresolvedParsedTranscript(content transcript.CompactedMessageContentItem) 
 	return content.UnresolvedTranscript
 }
 
-// unresolvedInjectedTranscript reports whether one summary content item's text
-// contains a transcript wrapper start after removal of the resolved spans.
+// unresolvedInjectedTranscript reports a parser failure or a wrapper start
+// outside the resolved spans.
 func unresolvedInjectedTranscript(content transcript.CompactedMessageContentItem) bool {
+	if content.UnresolvedTranscript {
+		return true
+	}
+
 	var outside strings.Builder
 	previousEnd := 0
 
