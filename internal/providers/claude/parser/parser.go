@@ -609,14 +609,7 @@ func collectWithToolResults(
 		offset += int64(len(line))
 		if readErr == io.EOF {
 			if provenance != nil {
-				if err := resolveLegacyTranscripts(
-					path,
-					provenance,
-					messages,
-					parseOpts,
-				); err != nil {
-					return nil, nil, err
-				}
+				resolveLegacyTranscripts(file, provenance, messages, parseOpts)
 			}
 
 			return messages, results, nil

@@ -221,7 +221,7 @@ Transcript selection:
 | `system_prompts` | System segments |
 | `raw_json_metadata` | Other segments |
 
-A content filtered export recovers segment kinds for an unframed transcript from recorded source evidence. For Claude transcripts, the export uses request replay. For a Codex part with the `clyde.pre_compaction_transcript.v2` marker, the export uses the original typed rollout items or a complete capture.
+A content filtered export recovers segment kinds for an unframed transcript from recorded source evidence. For Claude transcripts, the export uses request replay. If Claude Code changed the spacing in a version 2 transcript, Clyde compares the complete saved transcript with a reconstruction from the original content. A fork can use its parent’s records when both transcripts contain the same summary ID and text. For a Codex part with the `clyde.pre_compaction_transcript.v2` marker, the export uses the original typed rollout items or a complete capture.
 
 A Codex item without this marker remains ordinary text unless a complete capture shows that Clyde appended the transcript. An exact match with rollout text does not prove that Clyde generated the text.
 

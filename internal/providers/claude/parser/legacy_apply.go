@@ -1,7 +1,6 @@
 package parser
 
 import (
-	"fmt"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -12,50 +11,32 @@ import (
 	"goodkind.io/clyde/internal/transcript"
 )
 
-// resolveLegacyTranscripts opens the transcript again and attaches typed spans
-// to compact summary messages with unframed wrappers that the transcript's
-// provenance reproduces.
+// resolveLegacyTranscripts attaches typed spans to summaries that the recorded
+// source messages reproduce.
 func resolveLegacyTranscripts(
-	path string,
+	file *os.File,
 	index *provenanceIndex,
 	messages []transcript.Message,
 	opts parseOptions,
-) error {
+) {
 	if len(index.summaries) == 0 {
-		return nil
+		return
 	}
 
-	file, err := os.Open(filepath.Clean(path))
-	if err != nil {
-		slog.Warn(
-			"providers.claude.parser.legacy_transcript_open_failed",
-			"concern",
-			concern,
-			"component",
-			"claude",
-			"path",
-			path,
-			"err",
-			err,
-		)
-
-		return fmt.Errorf("open transcript for legacy transcript provenance: %w", err)
-	}
-
-	defer func() { _ = file.Close() }()
+	path := file.Name()
 	resolver := newLegacyResolver(newProvenanceReader(file, index))
+
+	family := forkSources{directory: filepath.Dir(path), seen: make(map[string]bool), files: nil}
+	defer family.close()
+	family.attach(resolver, strings.TrimSuffix(filepath.Base(path), filepath.Ext(path)))
 
 	for messageIndex := range messages {
 		resolver.applyToMessage(&messages[messageIndex], opts)
 	}
-
-	return nil
 }
 
-// applyToMessage resolves a summary message with an unframed wrapper and
-// without a framed span. On failure, it logs the summary and unresolved
-// references and leaves the message unchanged. A filtered export of that
-// summary then fails.
+// applyToMessage resolves a wrapper that the shared reader cannot parse.
+// Record a failure on the summary so export can reject it if selected.
 func (resolver *legacyResolver) applyToMessage(message *transcript.Message, opts parseOptions) {
 	if message.Compaction == nil || message.Compaction.Kind != transcript.CompactionKindSummary {
 		return
@@ -78,6 +59,7 @@ func (resolver *legacyResolver) applyToMessage(message *transcript.Message, opts
 			"err",
 			err,
 		)
+		markUnresolvedSummary(message.Compaction)
 
 		return
 	}
@@ -100,6 +82,7 @@ func (resolver *legacyResolver) applyToMessage(message *transcript.Message, opts
 			"err",
 			err,
 		)
+		markUnresolvedSummary(message.Compaction)
 
 		return
 	}
@@ -129,6 +112,19 @@ func (resolver *legacyResolver) applyToMessage(message *transcript.Message, opts
 		resolution.segments,
 	)
 	applyLegacySpan(message, content, resolution.span, opts)
+}
+
+func markUnresolvedSummary(metadata *transcript.CompactionMetadata) {
+	for _, item := range metadata.ContextItems {
+		if item.Message == nil ||
+			item.Message.MessageClass != transcript.CompactedMessageClassSummary {
+			continue
+		}
+
+		for index := range item.Message.Content {
+			item.Message.Content[index].UnresolvedTranscript = true
+		}
+	}
 }
 
 // applyLegacySpan rebuilds summary text using user text stripping rules

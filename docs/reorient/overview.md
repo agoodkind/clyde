@@ -42,9 +42,9 @@ The budget comes from a `--max-tokens` argument typed after `/compact`. Claude C
 
 ### Retained transcript format
 
-The Claude path and the native Codex path write the same retained text between the `<pre-compaction-transcript>` open and close tags. The first line after the open tag is `<clyde-transcript-format version="2"/>`. A transcript without that line uses the unframed format, which writes a `### User`, `### Assistant`, `### System`, or `### Other` heading for each message and does not record content kinds.
+Claude and native Codex use version 3 for new transcripts. Clyde selects a closing marker that does not appear in any retained text and records its boundary number in the format line. Each segment header identifies the role and content kind. The reader uses the closing marker to find the end of the text even when Claude Code removes blank lines. Tool output and quoted transcripts can contain ordinary closing tags.
 
-The framed format writes each retained content block as a segment. Each segment has a header line, `<segment role="..." kind="..." bytes="N">`, followed by the exact block text and a `</segment>` line. The attribute values are Go quoted strings, and `N` is the byte length of the text. A blank line separates segments.
+Version 2 stores the byte length of each segment. The oldest format uses a heading for each message and omits content kinds.
 
 Each segment role identifies the message role.
 
@@ -70,9 +70,7 @@ Segment kinds:
 | `system` | System message text |
 | `other` | Any other block or role |
 
-A reader takes exactly `N` bytes of text for each segment. Text inside a segment cannot end the segment or the transcript, even when it contains quoted frame tags, the format line, `### System`, or the transcript close tag. A reader does not treat a transcript as framed if any length or footer check fails.
-
-The split measures the complete retained text, including every frame and the format line. The retained text measures strictly under the token budget. The reorient renderer uses byte counts to remove a prior framed transcript before removing unframed transcripts.
+The split counts the format line and all segment markers in the token budget.
 
 ### Keeping the forwarded request valid
 

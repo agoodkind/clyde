@@ -5,10 +5,8 @@ import (
 	"strings"
 )
 
-// TranscriptFormatMarker marks length framed segments when it follows the
-// transcript open tag on its own line. A span without the marker uses unframed
-// text and does not record segment kinds.
-const TranscriptFormatMarker = `<clyde-transcript-format version="2"/>`
+// TranscriptFormatMarkerV2 identifies historical byte-counted transcripts.
+const TranscriptFormatMarkerV2 = `<clyde-transcript-format version="2"/>`
 
 // SegmentKind identifies the content kind of a framed segment.
 type SegmentKind string
@@ -70,66 +68,19 @@ const (
 	segmentSeparator   = "\n\n"
 )
 
-// EncodeSegment writes a header with Go quoted role, kind, and byte count
-// attributes, followed by a newline, the text, another newline, and </segment>.
-// The byte count lets a parser read text containing any characters, including
-// frame and transcript tags.
-func EncodeSegment(segment Segment) string {
-	var builder strings.Builder
-	builder.WriteString(segmentRolePrefix)
-	builder.WriteString(strconv.Quote(string(segment.Role)))
-	builder.WriteString(segmentKindPrefix)
-	builder.WriteString(strconv.Quote(string(segment.Kind)))
-	builder.WriteString(segmentBytesPrefix)
-	builder.WriteString(strconv.Quote(strconv.Itoa(len(segment.Text))))
-	builder.WriteString(segmentHeaderEnd)
-	builder.WriteString(segment.Text)
-	builder.WriteString(segmentFooter)
-
-	return builder.String()
-}
-
-// EncodeTranscript returns the marker line and encoded segments, with a blank
-// line between segments. It returns an empty string for zero segments.
-func EncodeTranscript(segments []Segment) string {
-	if len(segments) == 0 {
-		return ""
-	}
-
-	var builder strings.Builder
-	builder.WriteString(TranscriptFormatMarker)
-	builder.WriteByte('\n')
-
-	for index, segment := range segments {
-		if index > 0 {
-			builder.WriteString(segmentSeparator)
-		}
-
-		builder.WriteString(EncodeSegment(segment))
-	}
-
-	return builder.String()
-}
-
-// FramedTranscript returns the EncodeTranscript output between the transcript
-// tags, or an empty string for zero segments.
-func FramedTranscript(segments []Segment) string {
-	if len(segments) == 0 {
-		return ""
-	}
-
-	return PreCompactionTranscriptOpen + "\n" + EncodeTranscript(
-		segments,
-	) + "\n" + PreCompactionTranscriptClose
-}
-
-// ParseTranscriptSpans returns valid framed transcripts in text order. It reads
-// segment text by byte count and requires exact frame footers, blank lines
-// between segments, and a newline before the close tag. It skips invalid
-// candidates and unframed spans.
+// ParseTranscriptSpans returns complete version 2 and version 3 transcripts.
+//
+// The spans record byte offsets in the input. A malformed wrapper can still
+// contain a valid quoted transcript.
+//
+//	for _, span := range ParseTranscriptSpans(text) {
+//	    original := text[span.Start:span.End]
+//	    // ...
+//	}
 func ParseTranscriptSpans(text string) []TranscriptSpan {
-	header := PreCompactionTranscriptOpen + "\n" + TranscriptFormatMarker + "\n"
+	header := PreCompactionTranscriptOpen + "\n"
 	var spans []TranscriptSpan
+	var markers boundaryIndex
 
 	position := 0
 	for position < len(text) {
@@ -139,9 +90,10 @@ func ParseTranscriptSpans(text string) []TranscriptSpan {
 		}
 
 		start := position + offset
-		segments, end, ok := parseFramedBody(text, start+len(header))
+		segments, end, ok := parseTranscript(text, start+len(header), &markers)
 		if !ok {
 			position = start + len(header)
+
 			continue
 		}
 
@@ -152,8 +104,11 @@ func ParseTranscriptSpans(text string) []TranscriptSpan {
 	return spans
 }
 
-// RemoveTranscriptSpans removes the framed transcripts found by
-// ParseTranscriptSpans and reports whether it removed any.
+// RemoveTranscriptSpans removes each fully parsed transcript from the text.
+//
+// The second result reports whether the input contained a complete span.
+//
+//	prose, removed := RemoveTranscriptSpans(summary)
 func RemoveTranscriptSpans(text string) (string, bool) {
 	spans := ParseTranscriptSpans(text)
 	if len(spans) == 0 {
@@ -163,10 +118,12 @@ func RemoveTranscriptSpans(text string) (string, bool) {
 	return textOutsideSpans(text, spans), true
 }
 
-// CompleteTranscriptSpans returns the ParseTranscriptSpans result when those
-// spans contain every transcript wrapper start in text. It returns nil when a
-// wrapper start remains outside those spans because a framed transcript can be
-// a quotation inside an unframed wrapper.
+// CompleteTranscriptSpans parses all recognized transcript wrappers in text.
+//
+// It returns nil when any wrapper start remains outside the parsed spans.
+// An unframed wrapper can contain a quotation of a complete framed one.
+//
+//	spans := CompleteTranscriptSpans(summary)
 func CompleteTranscriptSpans(text string) []TranscriptSpan {
 	spans := ParseTranscriptSpans(text)
 	if ContainsTranscriptWrapper(textOutsideSpans(text, spans)) {
@@ -190,12 +147,15 @@ func textOutsideSpans(text string, spans []TranscriptSpan) string {
 	return builder.String()
 }
 
-// ContainsTranscriptWrapper reports whether text contains the start of a Clyde
-// transcript wrapper. A start has an open tag and newline, then a format marker
-// line or an unframed role heading line of ### User, ### Assistant, ### System,
-// or ### Other followed by a blank line.
+// ContainsTranscriptWrapper recognizes framed and unframed wrapper starts.
+//
+// The opening tag must precede a format marker or an unframed role heading.
+//
+//	<pre-compaction-transcript>
+//	### User
 func ContainsTranscriptWrapper(text string) bool {
-	if strings.Contains(text, PreCompactionTranscriptOpen+"\n"+TranscriptFormatMarker+"\n") {
+	if strings.Contains(text, PreCompactionTranscriptOpen+"\n"+TranscriptFormatMarkerV2+"\n") ||
+		strings.Contains(text, PreCompactionTranscriptOpen+"\n"+formatV3Prefix) {
 		return true
 	}
 
@@ -208,12 +168,31 @@ func ContainsTranscriptWrapper(text string) bool {
 	return false
 }
 
-func parseFramedBody(text string, position int) ([]Segment, int, bool) {
+func parseTranscript(text string, position int, markers *boundaryIndex) ([]Segment, int, bool) {
+	if next, ok := consumeLiteral(text, position, TranscriptFormatMarkerV2+"\n"); ok {
+		return parseFramedBody(text, next, readByteCountedText)
+	}
+
+	boundary, next, ok := parseBoundary(text, position)
+	if !ok {
+		return nil, 0, false
+	}
+
+	if *markers == nil {
+		*markers = indexBoundaries(text)
+	}
+
+	return parseFramedBody(text, next, (*markers)[boundary].readText)
+}
+
+type segmentTextReader func(string, int) (string, int, bool)
+
+func parseFramedBody(text string, position int, readText segmentTextReader) ([]Segment, int, bool) {
 	closing := "\n" + PreCompactionTranscriptClose
 	var segments []Segment
 
 	for {
-		segment, next, ok := parseSegment(text, position)
+		segment, next, ok := parseSegment(text, position, readText)
 		if !ok {
 			return nil, 0, false
 		}
@@ -232,50 +211,43 @@ func parseFramedBody(text string, position int) ([]Segment, int, bool) {
 	}
 }
 
-func parseSegment(text string, position int) (Segment, int, bool) {
+func parseSegment(text string, position int, readText segmentTextReader) (Segment, int, bool) {
 	noSegment := Segment{Role: "", Kind: "", Text: ""}
-	position, ok := consumeLiteral(text, position, segmentRolePrefix)
-	if !ok {
+	role, kind, position, valid := readSegmentAttributes(text, position)
+	if !valid {
 		return noSegment, 0, false
 	}
 
-	role, position, ok := consumeQuoted(text, position)
-	if !ok || !knownRole(SegmentRole(role)) {
+	body, next, valid := readText(text, position)
+	if !valid {
 		return noSegment, 0, false
 	}
 
-	position, ok = consumeLiteral(text, position, segmentKindPrefix)
-	if !ok {
-		return noSegment, 0, false
+	return Segment{Role: role, Kind: kind, Text: body}, next, true
+}
+
+func readSegmentAttributes(text string, position int) (SegmentRole, SegmentKind, int, bool) {
+	position, valid := consumeLiteral(text, position, segmentRolePrefix)
+	if !valid {
+		return "", "", 0, false
 	}
 
-	kind, position, ok := consumeQuoted(text, position)
-	if !ok || !knownKind(SegmentKind(kind)) {
-		return noSegment, 0, false
+	role, position, valid := consumeQuoted(text, position)
+	if !valid || !knownRole(SegmentRole(role)) {
+		return "", "", 0, false
 	}
 
-	position, ok = consumeLiteral(text, position, segmentBytesPrefix)
-	if !ok {
-		return noSegment, 0, false
+	position, valid = consumeLiteral(text, position, segmentKindPrefix)
+	if !valid {
+		return "", "", 0, false
 	}
 
-	length, position, ok := consumeLength(text, position)
-	if !ok {
-		return noSegment, 0, false
+	kind, position, valid := consumeQuoted(text, position)
+	if !valid || !knownKind(SegmentKind(kind)) {
+		return "", "", 0, false
 	}
 
-	position, ok = consumeLiteral(text, position, segmentHeaderEnd)
-	if !ok || length > len(text)-position {
-		return noSegment, 0, false
-	}
-
-	body := text[position : position+length]
-	position, ok = consumeLiteral(text, position+length, segmentFooter)
-	if !ok {
-		return noSegment, 0, false
-	}
-
-	return Segment{Role: SegmentRole(role), Kind: SegmentKind(kind), Text: body}, position, true
+	return SegmentRole(role), SegmentKind(kind), position, true
 }
 
 func consumeLiteral(text string, position int, literal string) (int, bool) {
