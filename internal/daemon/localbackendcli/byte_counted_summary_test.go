@@ -69,11 +69,7 @@ func TestExportRecoversMatchingByteCountedSummaryFromForkParent(t *testing.T) {
 			Text: recoveryProbeAssistantChat,
 		},
 	})
-	wrapper := strings.ReplaceAll(
-		protected,
-		"\n\n\n",
-		"\n\n",
-	)
+	wrapper := strings.ReplaceAll(protected, "\n\n\n", "\n\n")
 	summary := injectedProbeSummaryPreface + recoveryProbeProseOne + "\n\n" + wrapper
 	parent := recoveryProbeLines{session: recoveryProbeSession}
 	parent.requests(request, []int{0, 1, 2}, "request-before-fork", 0)
