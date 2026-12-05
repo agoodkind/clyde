@@ -44,6 +44,7 @@ type legacyPiece struct {
 // rendering byte for byte. It includes typed pieces, a map from stored byte
 // offsets to source byte offsets, and request statistics.
 type legacyDecomposition struct {
+	owner       *legacyResolver
 	content     string
 	requestID   string
 	bodyStart   int
@@ -73,6 +74,8 @@ type summaryContentLine struct {
 // legacyResolver reconstructs unframed transcript wrappers in one transcript
 // and caches each summary result.
 type legacyResolver struct {
+	frames         frameSources
+	loadParent     func() *legacyResolver
 	reader         *provenanceReader
 	contents       map[string]string
 	digests        map[[sha256.Size]byte]string
@@ -103,6 +106,8 @@ type legacyResolutionReport struct {
 func newLegacyResolver(reader *provenanceReader) *legacyResolver {
 	return &legacyResolver{
 		reader:         reader,
+		frames:         nil,
+		loadParent:     nil,
 		contents:       make(map[string]string),
 		digests:        nil,
 		decompositions: make(map[string]*legacyDecomposition),
@@ -186,7 +191,7 @@ func (resolver *legacyResolver) resolveSummary(uuid string) (legacyResolution, e
 		return noResolution, err
 	}
 
-	visited := make(map[string]bool)
+	visited := make(map[string]*legacyDecomposition)
 	pieces, err := resolver.resolveRange(uuid, decomposition.bodyStart, false, visited, 0)
 	if err != nil {
 		return noResolution, err
@@ -211,7 +216,7 @@ func (resolver *legacyResolver) resolveSummary(uuid string) (legacyResolution, e
 		)
 	}
 
-	report := resolver.report(visited)
+	report := resolutionReport(visited)
 	report.requestID = decomposition.requestID
 	report.retainedPositions = len(retained)
 
@@ -226,9 +231,8 @@ func (resolver *legacyResolver) resolveSummary(uuid string) (legacyResolution, e
 	}, nil
 }
 
-// report totals request positions and distinct direct blobs across the visited
-// summaries.
-func (resolver *legacyResolver) report(visited map[string]bool) legacyResolutionReport {
+// resolutionReport counts request positions and direct blobs across summaries.
+func resolutionReport(visited map[string]*legacyDecomposition) legacyResolutionReport {
 	report := legacyResolutionReport{
 		requestID:         "",
 		summaries:         len(visited),
@@ -239,8 +243,7 @@ func (resolver *legacyResolver) report(visited map[string]bool) legacyResolution
 	}
 	blobs := make(map[string]resolvedSource)
 
-	for uuid := range visited {
-		decomposition := resolver.decompositions[uuid]
+	for _, decomposition := range visited {
 		report.positions += decomposition.positions
 		maps.Copy(blobs, decomposition.blobSources)
 	}
@@ -264,7 +267,7 @@ func (resolver *legacyResolver) resolveRange(
 	uuid string,
 	from int,
 	outside bool,
-	visited map[string]bool,
+	visited map[string]*legacyDecomposition,
 	depth int,
 ) ([]resolvedPiece, error) {
 	if depth > legacyMaximumDepth {
@@ -279,10 +282,19 @@ func (resolver *legacyResolver) resolveRange(
 		return nil, err
 	}
 
-	visited[uuid] = true
+	visited[uuid] = decomposition
 	out := make([]resolvedPiece, 0, len(decomposition.pieces)+2)
-	if outside && from < decomposition.bodyStart {
-		out = append(out, inheritedTextPiece(from, decomposition.bodyStart))
+	proseEnd, proseStart := decomposition.bodyStart, decomposition.bodyEnd
+	if strings.HasPrefix(
+		decomposition.content[proseEnd:],
+		reorienttag.TranscriptFormatMarkerV2+"\n",
+	) {
+		proseEnd -= len(reorienttag.PreCompactionTranscriptOpen) + 1
+		proseStart += len(reorienttag.PreCompactionTranscriptClose) + 1
+	}
+
+	if outside && from < proseEnd {
+		out = append(out, inheritedTextPiece(from, proseEnd))
 	}
 
 	for _, piece := range decomposition.pieces {
@@ -306,7 +318,7 @@ func (resolver *legacyResolver) resolveRange(
 			continue
 		}
 
-		inherited, err := resolver.resolveRange(
+		inherited, err := decomposition.owner.resolveRange(
 			piece.prior,
 			decomposition.priorOffset(piece, start),
 			true,
@@ -331,10 +343,7 @@ func (resolver *legacyResolver) resolveRange(
 	}
 
 	if outside {
-		out = append(
-			out,
-			inheritedTextPiece(max(from, decomposition.bodyEnd), len(decomposition.content)),
-		)
+		out = append(out, inheritedTextPiece(max(from, proseStart), len(decomposition.content)))
 	}
 
 	return out, nil
@@ -400,6 +409,13 @@ func (resolver *legacyResolver) decomposeSummary(uuid string) (*legacyDecomposit
 	}
 
 	starts := legacyBodyStarts(content)
+	if framedStart := strings.Index(content, v2TranscriptOpen); framedStart >= 0 {
+		framed, frameErr := resolver.decomposeV2(uuid, content, framedStart)
+		if frameErr == nil || len(starts) == 0 {
+			return framed, frameErr
+		}
+	}
+
 	if len(starts) == 0 {
 		return nil, newResolutionError(subject, "the summary has no unframed transcript wrapper")
 	}
@@ -675,7 +691,10 @@ func (resolver *legacyResolver) buildDecomposition(
 
 		prior := ""
 		if piece.role == reorienttag.SegmentRoleUser && piece.kind == reorienttag.SegmentKindChat {
-			if candidate := resolver.summaryForText(piece.fullText); candidate != uuid {
+			candidate := resolver.summaryForText(piece.fullText)
+			if previous, ok := resolver.reader.index.summaries[candidate]; ok &&
+				previous.span.offset < resolver.reader.index.summaries[uuid].span.offset &&
+				reorienttag.ContainsTranscriptWrapper(piece.fullText) {
 				prior = candidate
 			}
 		}
@@ -697,6 +716,7 @@ func (resolver *legacyResolver) buildDecomposition(
 	}
 
 	return &legacyDecomposition{
+		owner:       resolver,
 		content:     content,
 		requestID:   "",
 		bodyStart:   match.bodyStart,

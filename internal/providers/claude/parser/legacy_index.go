@@ -52,15 +52,16 @@ type summaryProvenance struct {
 // reads lines again at these locations instead of retaining their content in
 // memory.
 type provenanceIndex struct {
-	blobs     map[string]lineSpan
-	records   map[string]provenanceRecord
-	order     []string
-	summaries map[string]summaryProvenance
-	refs      []string
-	replaying bool
-	latest    requestSnapshot
-	hasLatest bool
-	resets    []requestSnapshot
+	forkParents map[string]string
+	blobs       map[string]lineSpan
+	records     map[string]provenanceRecord
+	order       []string
+	summaries   map[string]summaryProvenance
+	refs        []string
+	replaying   bool
+	latest      requestSnapshot
+	hasLatest   bool
+	resets      []requestSnapshot
 }
 
 // provenanceLine stores the fields the index decodes from each transcript
@@ -129,15 +130,16 @@ func (content provenanceContentTypes) toolResultsOnly() bool {
 
 func newProvenanceIndex() *provenanceIndex {
 	return &provenanceIndex{
-		blobs:     make(map[string]lineSpan),
-		records:   make(map[string]provenanceRecord),
-		order:     make([]string, 0),
-		summaries: make(map[string]summaryProvenance),
-		refs:      nil,
-		replaying: false,
-		latest:    requestSnapshot{id: "", refs: nil},
-		hasLatest: false,
-		resets:    make([]requestSnapshot, 0, provenanceResetCandidates),
+		forkParents: nil,
+		blobs:       make(map[string]lineSpan),
+		records:     make(map[string]provenanceRecord),
+		order:       make([]string, 0),
+		summaries:   make(map[string]summaryProvenance),
+		refs:        nil,
+		replaying:   false,
+		latest:      requestSnapshot{id: "", refs: nil},
+		hasLatest:   false,
+		resets:      make([]requestSnapshot, 0, provenanceResetCandidates),
 	}
 }
 
@@ -152,6 +154,8 @@ func (index *provenanceIndex) observe(line []byte, offset int64) {
 
 	span := lineSpan{offset: offset, length: len(line)}
 	switch decoded.Type {
+	case "derived-from":
+		index.observeFork(line)
 	case provenanceTypeRequestBlob:
 		if decoded.Hash != "" {
 			if _, seen := index.blobs[decoded.Hash]; !seen {

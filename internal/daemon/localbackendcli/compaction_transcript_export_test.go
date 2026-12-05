@@ -100,7 +100,7 @@ type injectedProbeExport struct {
 }
 
 // TestExportAppliesContentKindsToInjectedClaudeTranscript exports a Claude
-// transcript through the CLI and MCP with four content selections. It checks
+// transcript through the CLI and MCP after Claude collapses blank lines. It checks
 // retained and excluded text, the exact user quotation, and the unchanged
 // source file.
 func TestExportAppliesContentKindsToInjectedClaudeTranscript(t *testing.T) {
@@ -133,6 +133,15 @@ func TestExportAppliesContentKindsToInjectedClaudeTranscript(t *testing.T) {
 			provider:  injectedProbeClaude,
 			session:   injectedProbeSession,
 			only:      injectedProbeChatOnly,
+			maxTokens: "",
+			output:    "",
+			lastN:     injectedProbeLastN,
+		},
+		{
+			name:      "chat with tool outputs",
+			provider:  injectedProbeClaude,
+			session:   injectedProbeSession,
+			only:      "chat,tool_outputs",
 			maxTokens: "",
 			output:    "",
 			lastN:     injectedProbeLastN,
@@ -175,6 +184,20 @@ func TestExportAppliesContentKindsToInjectedClaudeTranscript(t *testing.T) {
 			switch export.name {
 			case "chat":
 				assertInjectedProbeChat(t, label, body)
+			case "chat with tool outputs":
+				for _, want := range []string{
+					injectedProbeUserChat,
+					injectedProbeToolOutput,
+					injectedProbeLaterAnswer,
+				} {
+					if !strings.Contains(body, want) {
+						t.Errorf("%s export omitted %q", label, want)
+					}
+				}
+
+				if strings.Contains(body, injectedProbeReasoning) {
+					t.Errorf("%s export included thinking", label)
+				}
 			case "broad":
 				assertInjectedProbeBroad(t, label, body)
 			case "raw":
@@ -423,6 +446,7 @@ func injectedProbeTranscript(t *testing.T) string {
 	summary := injectedProbeSummaryPreface + injectedProbeSummaryProse + injectedProbeInjection(
 		t,
 	) + "\n" + injectedProbeSummaryTrailer
+	summary = strings.ReplaceAll(summary, "\n\n\n", "\n\n")
 
 	return injectedProbeSummaryTranscript(t, injectedProbeSession, summary)
 }
@@ -505,7 +529,7 @@ func injectedProbeInjection(t *testing.T) string {
 		`{"role":"user","content":[{"type":"text","text":"` + injectedProbeUserChat + `"}]}`,
 		`{"role":"system","content":"UserPromptSubmit hook additional context: ` + injectedProbeSystem + `"}`,
 		`{"role":"` + injectedProbeOtherRole + `","content":"` + injectedProbeOther + `"}`,
-		`{"role":"assistant","content":[{"type":"thinking","thinking":"` + injectedProbeReasoning + `","signature":"sig"},{"type":"text","text":"` + injectedProbeAssistantChat + `"},{"type":"tool_use","id":"toolu_probe","name":"Bash","input":{"command":"echo ` + injectedProbeToolCall + `"}}]}`,
+		`{"role":"assistant","content":[{"type":"thinking","thinking":"` + injectedProbeReasoning + `\n\n","signature":"sig"},{"type":"text","text":"` + injectedProbeAssistantChat + `"},{"type":"tool_use","id":"toolu_probe","name":"Bash","input":{"command":"echo ` + injectedProbeToolCall + `"}}]}`,
 		`{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_probe","content":"` + injectedProbeToolOutput + `"}]}`,
 		`{"role":"user","content":[{"type":"text","text":` + injectedProbeJSON(
 			t,

@@ -378,6 +378,10 @@ func stripUserText(text string, opts parseOptions) string {
 }
 
 func stripSummaryText(text string, opts parseOptions) string {
+	if opts.IncludeInjected && opts.PreserveSystemPrompts {
+		return text
+	}
+
 	spans := reorienttag.ParseTranscriptSpans(text)
 	if len(spans) == 0 {
 		return stripUserText(text, opts)

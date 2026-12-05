@@ -17,7 +17,10 @@ const (
 	// contains a transcript wrapper that export cannot resolve into typed content
 	// kinds because the wrapper appears outside every resolved span or the provider
 	// parser flagged a content item as unresolved.
-	unresolvedInjectedTranscriptError = `conversation %s: cannot filter the pre-compaction transcript in compact summary %s by content kind; export all content kinds with --only all or MCP only: ["all"]`
+	unresolvedInjectedTranscriptError = `conversation %s: cannot filter the pre-compaction transcript ` +
+		`in compact summary %s by content kind. ` +
+		`The recorded data does not identify all segment boundaries and kinds. ` +
+		`Export all content kinds with --only all or MCP only: ["all"]`
 	// A content filtered export returns this error when a selected live message
 	// contains an injected transcript part that does not have usable typed spans or
 	// contains a transcript wrapper outside those spans.

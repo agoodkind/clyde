@@ -1,7 +1,6 @@
 package parser
 
 import (
-	"fmt"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -12,44 +11,28 @@ import (
 	"goodkind.io/clyde/internal/transcript"
 )
 
-// resolveLegacyTranscripts opens the transcript again and attaches typed spans
-// to compact summary messages with unframed wrappers that the transcript's
-// provenance reproduces.
+// resolveLegacyTranscripts attaches typed spans to summaries that the recorded
+// source messages reproduce.
 func resolveLegacyTranscripts(
-	path string,
+	file *os.File,
 	index *provenanceIndex,
 	messages []transcript.Message,
 	opts parseOptions,
-) error {
+) {
 	if len(index.summaries) == 0 {
-		return nil
+		return
 	}
 
-	file, err := os.Open(filepath.Clean(path))
-	if err != nil {
-		slog.Warn(
-			"providers.claude.parser.legacy_transcript_open_failed",
-			"concern",
-			concern,
-			"component",
-			"claude",
-			"path",
-			path,
-			"err",
-			err,
-		)
-
-		return fmt.Errorf("open transcript for legacy transcript provenance: %w", err)
-	}
-
-	defer func() { _ = file.Close() }()
+	path := file.Name()
 	resolver := newLegacyResolver(newProvenanceReader(file, index))
+
+	family := forkSources{directory: filepath.Dir(path), seen: make(map[string]bool), files: nil}
+	defer family.close()
+	family.attach(resolver, strings.TrimSuffix(filepath.Base(path), filepath.Ext(path)))
 
 	for messageIndex := range messages {
 		resolver.applyToMessage(&messages[messageIndex], opts)
 	}
-
-	return nil
 }
 
 // applyToMessage resolves a summary message with an unframed wrapper and
