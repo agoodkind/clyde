@@ -48,10 +48,11 @@ func planCut(
 	// measures all retained text. At or over the budget, planning subtracts the
 	// overage and retries; a byte cap overage reduces the planning budget by
 	// the same fraction.
+	boundary := requestBoundary(request)
 	planningBudget := budget
 
 	for range planAttempts {
-		candidate, ok := planOnce(request, planningBudget, counter, include)
+		candidate, ok := planOnce(request, planningBudget, counter, include, boundary)
 		if !ok {
 			return noPlan(), false
 		}
@@ -59,6 +60,7 @@ func planCut(
 		tokens := counter.Estimate(candidate.Retained)
 		if tokens < budget && (maxBytes <= 0 || len(candidate.Retained) <= maxBytes) {
 			candidate.RetainedTokens = tokens
+
 			return candidate, true
 		}
 
@@ -92,15 +94,28 @@ func noPlan() plan {
 // measured overage, so the second pass fits in every observed case.
 const planAttempts = 4
 
+func requestBoundary(request ParsedRequest) reorienttag.Boundary {
+	var texts []string
+
+	for _, message := range request.Messages[request.RetainStart:request.InstructionStart] {
+		for _, segment := range message.Segments {
+			texts = append(texts, segment.Text)
+		}
+	}
+
+	return reorienttag.SelectBoundary(texts)
+}
+
 func planOnce(
 	request ParsedRequest,
 	budget int,
 	counter tokencount.Counter,
 	include func(SegmentKind) bool,
+	boundary reorienttag.Boundary,
 ) (plan, bool) {
 	// The count starts with the tokens in the format marker line, which begins
 	// every retained text.
-	used := counter.Estimate(reorienttag.TranscriptFormatMarker + "\n")
+	used := counter.Estimate(boundary.Header() + "\n")
 	cut := Cut{MessageIndex: -1, SegmentIndex: 0, HeadRunes: 0}
 
 	for messageIndex := request.InstructionStart - 1; messageIndex >= request.RetainStart; messageIndex-- {
@@ -111,10 +126,11 @@ func planOnce(
 			}
 
 			framed := frameSegment(message.Role, segment, segment.Text)
-			count := counter.Estimate(reorienttag.EncodeSegment(framed))
+			count := counter.Estimate(boundary.EncodeSegment(framed))
 			if used+count < budget {
 				used += count
 				cut = Cut{MessageIndex: messageIndex, SegmentIndex: segmentIndex, HeadRunes: 0}
+
 				continue
 			}
 
@@ -125,7 +141,7 @@ func planOnce(
 				// The boundary segment tail receives the remaining budget minus
 				// the token count of its empty frame.
 				overhead := counter.Estimate(
-					reorienttag.EncodeSegment(frameSegment(message.Role, segment, "")),
+					boundary.EncodeSegment(frameSegment(message.Role, segment, "")),
 				)
 				head = headRunesThatFit(segment.Text, budget-used-overhead, counter)
 			}
@@ -138,6 +154,7 @@ func planOnce(
 					HeadRunes:    head,
 				},
 				include,
+				boundary,
 			)
 		}
 	}
@@ -157,21 +174,24 @@ func planOnce(
 		cut = Cut{MessageIndex: request.RetainStart + 1, SegmentIndex: 0, HeadRunes: 0}
 	}
 
-	return finishPlan(request, cut, include)
+	return finishPlan(request, cut, include, boundary)
 }
 
 // headRunesThatFit returns how many leading runes of text the model summarizes.
 // The remaining runes are the largest tail the counter measures under budget.
 func headRunesThatFit(text string, budget int, counter tokencount.Counter) int {
+	const halves = 2
+
 	runes := []rune(text)
 	low, high := 0, len(runes)
 	tail := 0
 
 	for low <= high {
-		middle := (low + high) / 2
+		middle := low + (high-low)/halves
 		if counter.Estimate(string(runes[len(runes)-middle:])) < budget {
 			tail = middle
 			low = middle + 1
+
 			continue
 		}
 
@@ -187,8 +207,9 @@ func finishPlan(
 	request ParsedRequest,
 	cut Cut,
 	include func(SegmentKind) bool,
+	boundary reorienttag.Boundary,
 ) (plan, bool) {
-	retained := retainedText(request, cut, include)
+	retained := retainedText(request, cut, include, boundary)
 	if retained == "" {
 		return noPlan(), false
 	}
@@ -196,7 +217,12 @@ func finishPlan(
 	return plan{Cut: cut, Retained: retained, RetainedTokens: 0}, true
 }
 
-func retainedText(request ParsedRequest, cut Cut, include func(SegmentKind) bool) string {
+func retainedText(
+	request ParsedRequest,
+	cut Cut,
+	include func(SegmentKind) bool,
+	boundary reorienttag.Boundary,
+) string {
 	segments := make([]reorienttag.Segment, 0)
 
 	for messageIndex := cut.MessageIndex; messageIndex < request.InstructionStart; messageIndex++ {
@@ -223,7 +249,7 @@ func retainedText(request ParsedRequest, cut Cut, include func(SegmentKind) bool
 		}
 	}
 
-	return reorienttag.EncodeTranscript(segments)
+	return boundary.EncodeTranscript(segments)
 }
 
 func frameSegment(role Role, segment Segment, text string) reorienttag.Segment {
