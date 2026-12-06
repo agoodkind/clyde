@@ -241,6 +241,9 @@ Ground truth is the artifact, and each provider shapes it differently.
 - Cursor: two stores plus agent transcript files, none complete alone; see
   [Cursor stores](../cursor/stores.md). Subagent transcripts are written
   twice, and the top-level twin carries no marker.
+- Gemini: Antigravity SQLite trajectories, brain logs, annotations, and
+  standalone Gemini CLI sessions under `~/.gemini` (or `CLYDE_GEMINI_HOME`);
+  see [Gemini stores](../gemini/stores.md).
 - Zed: threads in an application-owned SQLite database, opened read-only.
 - Time bases differ per surface: transcript timestamps are UTC, log lines are
   local time with offsets, and the MITM capture store keeps nanoseconds.

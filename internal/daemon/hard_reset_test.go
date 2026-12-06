@@ -45,6 +45,7 @@ func resetTestRoots(t *testing.T) string {
 		"CODEX_HOME":             "codex",
 		"CLAUDE_CONFIG_DIR":      "claude",
 		"CLYDE_CURSOR_DATA_DIRS": "cursor",
+		"CLYDE_GEMINI_HOME":      "gemini",
 		"CLYDE_ZED_DATA_DIRS":    "zed",
 	} {
 		t.Setenv(key, filepath.Join(root, directory))

@@ -8,11 +8,11 @@ write, migrate, or checkpoint any Gemini or Antigravity store.
 ## Store roots and deduplication
 
 Antigravity stores conversations under three application directories beneath
-`~/.gemini`:
+`~/.gemini` (or `CLYDE_GEMINI_HOME` when set):
 
-1. `~/.gemini/antigravity-cli`
-2. `~/.gemini/antigravity`
-3. `~/.gemini/antigravity-ide`
+1. `antigravity-cli`
+2. `antigravity`
+3. `antigravity-ide`
 
 Migrations such as `.ide_migration` can copy the same conversation UUID into
 more than one root. Clyde deduplicates Antigravity conversations by UUID across
@@ -28,8 +28,8 @@ larger file stamp, then the newer modification time, then the higher-priority
 root (`antigravity-cli`, then `antigravity`, then `antigravity-ide`).
 
 Standalone `@google/gemini-cli` stores chats under
-`~/.gemini/tmp/<project>/chats/session-*.jsonl` and `session-*.json`, with a
-sibling `.project_root` file that records the workspace directory.
+`tmp/<project>/chats/session-*.jsonl` and `session-*.json`, with a sibling
+`.project_root` file that records the workspace directory.
 
 ## Antigravity SQLite trajectories
 
@@ -39,37 +39,38 @@ Modern Antigravity releases store each conversation in
 - `trajectory_meta` stores `trajectory_id` and `cascade_id`.
 - `trajectory_metadata_blob` stores workspace URIs, git branch metadata,
   creation time, and project metadata.
-- `parent_references` stores fork lineage (`ParentTrajectoryID`,
-  `BranchStepIndex`, and `ParentCascadeID`).
+- `parent_references` stores fork lineage (parent trajectory UUID, branch step
+  index, and parent cascade UUID).
 - `gen_metadata` stores model slugs, display names, token counts, Google
   response IDs, and key-value pairs including `request_id` (`<uuid>-<step>`).
 - `steps` stores ordered step rows (`USER_INPUT`, `PLANNER_RESPONSE`,
   `ERROR`, `CHECKPOINT`, `SYSTEM_MESSAGE`, and `GENERIC` tool results).
 
-Clyde opens every SQLite database read-only. When a database does not have a
-non-empty `-wal` file, Clyde passes `immutable=1` so SQLite does not create
-`-shm` or `-wal` files in `~/.gemini`. When an active `-wal` file is present,
-Clyde opens the database read-only without `immutable=1` so queries read
-uncheckpointed writes, and Clyde combines the main database and `-wal` file
-size and modification time into the discovery stamp.
+Clyde opens every SQLite database read-only. When a database does not have both
+a non-empty `-wal` file and a sibling `-shm` file, Clyde passes `immutable=1`
+so SQLite does not create `-shm` or `-wal` files in `~/.gemini`. When an active
+WAL pair is present, Clyde opens the database read-only without `immutable=1`
+so queries read uncheckpointed writes, and Clyde combines the main database and
+`-wal` file size and modification time into the discovery stamp.
 
 ## Companion logs, annotations, and legacy artifacts
 
-Antigravity writes companion logs under `brain/<uuid>/.system_generated/logs/`:
+Antigravity writes companion artifacts under `brain/<uuid>/.system_generated/`:
 
-- `transcript_full.jsonl` and `transcript.jsonl` provide companion text for
-  system messages, injected `<USER_REQUEST>` wrappers, and tool results.
-- `.system_generated/steps/<step-index>/output.txt` stores full stdout when
-  Antigravity truncates inline tool outputs.
-- `.system_generated/subagents/<child-uuid>.json` links spawned subagent
-  conversations to the parent UUID.
-- `overview.txt` provides readable turns for legacy April 2026 Antigravity
+- `logs/transcript_full.jsonl` and `logs/transcript.jsonl` provide companion
+  text for system messages, injected `<USER_REQUEST>` wrappers, and tool
+  results.
+- `steps/<step-index>/output.txt` stores full stdout when Antigravity truncates
+  inline tool outputs.
+- `subagents/<child-uuid>.json` links spawned subagent conversations to the
+  parent UUID.
+- `logs/overview.txt` provides readable turns for legacy Antigravity
   conversations when the sibling `.pb` file is opaque.
 
 Antigravity also stores user-edited titles and archive flags in
 `annotations/<uuid>.pbtxt` and `conversation_summaries.db`. Clyde checks both
-sources during discovery and marks a candidate with `MetadataChanged` when
-archive status, title, or parent lineage changes.
+sources during discovery and forces record re-derivation when archive status,
+annotation title, or subagent spawn parent changes.
 
 ## Provider ID, aliases, compaction, and request lookup
 
@@ -79,13 +80,13 @@ filters accept `gemini`, `gemini-cli`, `agy`, `antigravity`,
 `antigravity-cli`, and `antigravity-ide`.
 
 `CHECKPOINT` steps in Antigravity trajectories and brain transcripts map to
-Clyde `CompactionKindSummary` compaction checkpoints, enabling segment-aware
-`conversation info` and `conversation export` selectors.
+transcript-only compaction summaries. `conversation info` and
+`conversation export` use those checkpoints to build segment selectors.
 
 Request ID resolution supports Antigravity per-step request IDs
 (`<uuid>-<step>`), trajectory UUIDs, Google response IDs, and error request
 IDs. Bounded live lookups inspect the direct trajectory database inferred from
-a UUID prefix plus known forked descendants. Full scans (`AllowFullScan`)
-search every deduplicated Antigravity SQLite trajectory database. When more
-than one conversation stores the same pre-fork request ID, lookup reports
+a UUID prefix plus transitive forked descendants. Opt-in full scans search
+every deduplicated Antigravity SQLite trajectory database. When more than one
+conversation stores the same pre-fork request ID, lookup reports
 `ambiguous_conversation` rather than guessing.
