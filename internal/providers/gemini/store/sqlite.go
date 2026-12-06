@@ -96,12 +96,14 @@ func OpenReadOnlyDatabase(ctx context.Context, path string) (*sql.DB, error) {
 		return nil, fmt.Errorf("open gemini sqlite database %s: %w", path, errNilContext)
 	}
 
-	hasNonEmptyWAL := false
+	hasActiveWAL := false
 	if walInfo, err := os.Stat(path + "-wal"); err == nil && walInfo.Size() > 0 {
-		hasNonEmptyWAL = true
+		if _, shmErr := os.Stat(path + "-shm"); shmErr == nil {
+			hasActiveWAL = true
+		}
 	}
 
-	dsn := readOnlyDatabaseDSN(path, !hasNonEmptyWAL)
+	dsn := readOnlyDatabaseDSN(path, !hasActiveWAL)
 	database, err := sql.Open("sqlite3", dsn)
 	if err != nil {
 		slog.WarnContext(
@@ -128,7 +130,7 @@ func OpenReadOnlyDatabase(ctx context.Context, path string) (*sql.DB, error) {
 			"path",
 			path,
 			"has_wal",
-			hasNonEmptyWAL,
+			hasActiveWAL,
 			"err",
 			pingErr,
 		)

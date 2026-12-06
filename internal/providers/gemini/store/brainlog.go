@@ -376,7 +376,7 @@ func appendBrainCheckpoint(
 		newTranscriptMessage(
 			stepUUID,
 			"user",
-			transcript.MessageVisibilityVisible,
+			transcript.MessageVisibilityTranscriptOnly,
 			createdAt,
 			summary,
 			"",

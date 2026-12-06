@@ -60,8 +60,11 @@ var selectStepsQuery string
 //go:embed select_first_user_step.sql
 var selectFirstUserStepQuery string
 
-//go:embed select_request_id_candidates.sql
-var selectRequestIDCandidatesQuery string
+//go:embed select_gen_request_candidates.sql
+var selectGenRequestCandidatesQuery string
+
+//go:embed select_step_request_candidates.sql
+var selectStepRequestCandidatesQuery string
 
 // LoadOptions configures how Gemini and Antigravity readers filter non-chat
 // content.
@@ -104,11 +107,25 @@ func ReadTrajectoryHeader(ctx context.Context, dbPath string) (TrajectoryHeader,
 
 	defer func() { _ = database.Close() }()
 
-	readTrajectoryMetaRow(ctx, database, &header)
-	readTrajectoryBlobRow(ctx, database, &header)
-	readParentReferenceRow(ctx, database, &header)
-	readLatestGenMetadataRow(ctx, database, &header)
-	readFirstUserPromptRow(ctx, database, &header)
+	if err := readTrajectoryMetaRow(ctx, database, dbPath, &header); err != nil {
+		return header, err
+	}
+
+	if err := readTrajectoryBlobRow(ctx, database, dbPath, &header); err != nil {
+		return header, err
+	}
+
+	if err := readParentReferenceRow(ctx, database, dbPath, &header); err != nil {
+		return header, err
+	}
+
+	if err := readLatestGenMetadataRow(ctx, database, dbPath, &header); err != nil {
+		return header, err
+	}
+
+	if err := readFirstUserPromptRow(ctx, database, dbPath, &header); err != nil {
+		return header, err
+	}
 
 	return header, nil
 }
@@ -127,10 +144,19 @@ func emptyTrajectoryHeader() TrajectoryHeader {
 	}
 }
 
-func readTrajectoryMetaRow(ctx context.Context, database *sql.DB, header *TrajectoryHeader) {
+func readTrajectoryMetaRow(
+	ctx context.Context,
+	database *sql.DB,
+	dbPath string,
+	header *TrajectoryHeader,
+) error {
 	exists, err := TableExists(ctx, database, "trajectory_meta")
-	if err != nil || !exists {
-		return
+	if err != nil {
+		return err
+	}
+
+	if !exists {
+		return nil
 	}
 
 	var trajectoryID, cascadeID sql.NullString
@@ -138,24 +164,65 @@ func readTrajectoryMetaRow(ctx context.Context, database *sql.DB, header *Trajec
 		&trajectoryID,
 		&cascadeID,
 	); err != nil {
-		return
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+
+		slog.WarnContext(
+			ctx,
+			"providers.gemini.store.trajectory_meta_read_failed",
+			"concern",
+			concern,
+			"path",
+			dbPath,
+			"err",
+			err,
+		)
+
+		return fmt.Errorf("read trajectory_meta from %s: %w", dbPath, err)
 	}
 
 	header.TrajectoryID = strings.TrimSpace(trajectoryID.String)
 	header.CascadeID = strings.TrimSpace(cascadeID.String)
+
+	return nil
 }
 
-func readTrajectoryBlobRow(ctx context.Context, database *sql.DB, header *TrajectoryHeader) {
+func readTrajectoryBlobRow(
+	ctx context.Context,
+	database *sql.DB,
+	dbPath string,
+	header *TrajectoryHeader,
+) error {
 	exists, err := TableExists(ctx, database, "trajectory_metadata_blob")
-	if err != nil || !exists {
-		return
+	if err != nil {
+		return err
+	}
+
+	if !exists {
+		return nil
 	}
 
 	var blob []byte
 	if err := database.QueryRowContext(ctx, selectTrajectoryMetadataBlobQuery).Scan(
 		&blob,
 	); err != nil {
-		return
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+
+		slog.WarnContext(
+			ctx,
+			"providers.gemini.store.trajectory_blob_read_failed",
+			"concern",
+			concern,
+			"path",
+			dbPath,
+			"err",
+			err,
+		)
+
+		return fmt.Errorf("read trajectory_metadata_blob from %s: %w", dbPath, err)
 	}
 
 	meta := DecodeTrajectoryMetadataBlob(blob)
@@ -173,54 +240,134 @@ func readTrajectoryBlobRow(ctx context.Context, database *sql.DB, header *Trajec
 	)
 	header.GitBranch = strings.TrimSpace(meta.GitBranch)
 	header.CreatedAt = meta.CreatedAt
+
+	return nil
 }
 
-func readParentReferenceRow(ctx context.Context, database *sql.DB, header *TrajectoryHeader) {
+func readParentReferenceRow(
+	ctx context.Context,
+	database *sql.DB,
+	dbPath string,
+	header *TrajectoryHeader,
+) error {
 	exists, err := TableExists(ctx, database, "parent_references")
-	if err != nil || !exists {
-		return
+	if err != nil {
+		return err
+	}
+
+	if !exists {
+		return nil
 	}
 
 	var blob []byte
 	if err := database.QueryRowContext(ctx, selectParentReferencesQuery).Scan(&blob); err != nil {
-		return
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+
+		slog.WarnContext(
+			ctx,
+			"providers.gemini.store.parent_reference_read_failed",
+			"concern",
+			concern,
+			"path",
+			dbPath,
+			"err",
+			err,
+		)
+
+		return fmt.Errorf("read parent_references from %s: %w", dbPath, err)
 	}
 
 	ref := DecodeParentReference(blob)
 	if ref.ParentCascadeID != "" && ref.ParentCascadeID != header.CascadeID {
 		header.ForkParentID = ref.ParentCascadeID
 	}
+
+	return nil
 }
 
-func readLatestGenMetadataRow(ctx context.Context, database *sql.DB, header *TrajectoryHeader) {
+func readLatestGenMetadataRow(
+	ctx context.Context,
+	database *sql.DB,
+	dbPath string,
+	header *TrajectoryHeader,
+) error {
 	exists, err := TableExists(ctx, database, "gen_metadata")
-	if err != nil || !exists {
-		return
+	if err != nil {
+		return err
+	}
+
+	if !exists {
+		return nil
 	}
 
 	var blob []byte
 	if err := database.QueryRowContext(ctx, selectLatestGenMetadataQuery).Scan(&blob); err != nil {
-		return
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+
+		slog.WarnContext(
+			ctx,
+			"providers.gemini.store.gen_metadata_read_failed",
+			"concern",
+			concern,
+			"path",
+			dbPath,
+			"err",
+			err,
+		)
+
+		return fmt.Errorf("read gen_metadata from %s: %w", dbPath, err)
 	}
 
 	gen := DecodeGenerationMetadata(blob)
 	header.Model = firstNonEmpty(gen.ModelSlug, gen.ModelDisplayName)
 	header.LatestRequestID = firstNonEmpty(gen.RequestID, gen.ResponseID)
+
+	return nil
 }
 
-func readFirstUserPromptRow(ctx context.Context, database *sql.DB, header *TrajectoryHeader) {
+func readFirstUserPromptRow(
+	ctx context.Context,
+	database *sql.DB,
+	dbPath string,
+	header *TrajectoryHeader,
+) error {
 	exists, err := TableExists(ctx, database, "steps")
-	if err != nil || !exists {
-		return
+	if err != nil {
+		return err
+	}
+
+	if !exists {
+		return nil
 	}
 
 	var blob []byte
 	if err := database.QueryRowContext(ctx, selectFirstUserStepQuery).Scan(&blob); err != nil {
-		return
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+
+		slog.WarnContext(
+			ctx,
+			"providers.gemini.store.first_user_step_read_failed",
+			"concern",
+			concern,
+			"path",
+			dbPath,
+			"err",
+			err,
+		)
+
+		return fmt.Errorf("read first user step from %s: %w", dbPath, err)
 	}
 
 	payload := DecodeStepPayload(StepTypeUserInput, blob)
-	header.FirstUserPrompt = strings.TrimSpace(payload.UserText)
+	header.FirstUserPrompt = SplitUserPromptContent(payload.UserText, false, nil)
+
+	return nil
 }
 
 type toolCallLocation struct {
@@ -431,6 +578,7 @@ func (acc *trajectoryStepAccumulator) applyPlannerResponse(
 		newTranscriptMessage(
 			firstNonEmpty(
 				stepMeta.ResponseID,
+				payload.ResponseID,
 				stepMeta.StepUUID,
 				fmt.Sprintf("step-%d", stepIndex),
 			),
@@ -524,7 +672,7 @@ func (acc *trajectoryStepAccumulator) applyCheckpoint(
 		newTranscriptMessage(
 			firstNonEmpty(stepMeta.StepUUID, fmt.Sprintf("step-%d", stepIndex)),
 			"user",
-			transcript.MessageVisibilityVisible,
+			transcript.MessageVisibilityTranscriptOnly,
 			stepMeta.CreatedAt,
 			summaryText,
 			"",
@@ -626,7 +774,10 @@ func MatchRequestIDInTrajectoryDB(
 	defer func() { _ = database.Close() }()
 
 	header := emptyTrajectoryHeader()
-	readTrajectoryMetaRow(ctx, database, &header)
+	if err := readTrajectoryMetaRow(ctx, database, dbPath, &header); err != nil {
+		return false, err
+	}
+
 	if header.TrajectoryID == trimmed {
 		return true, nil
 	}
@@ -636,37 +787,68 @@ func MatchRequestIDInTrajectoryDB(
 		return false, err
 	}
 
+	if hasGen {
+		rows, queryErr := database.QueryContext(ctx, selectGenRequestCandidatesQuery, trimmed)
+		if queryErr != nil {
+			slog.WarnContext(
+				ctx,
+				"providers.gemini.store.request_id_query_failed",
+				"concern",
+				concern,
+				"path",
+				dbPath,
+				"err",
+				queryErr,
+			)
+
+			return false, fmt.Errorf("query request id candidates in %s: %w", dbPath, queryErr)
+		}
+
+		matched, scanErr := scanRequestIDCandidates(ctx, rows, dbPath, trimmed)
+		if scanErr != nil || matched {
+			return matched, scanErr
+		}
+	}
+
 	hasSteps, err := TableExists(ctx, database, "steps")
 	if err != nil {
 		return false, err
 	}
 
-	if !hasGen || !hasSteps {
-		return false, nil
-	}
-
-	rows, err := database.QueryContext(
-		ctx,
-		selectRequestIDCandidatesQuery,
-		trimmed,
-		trimmed,
-		trimmed,
-	)
-	if err != nil {
-		slog.WarnContext(
+	if hasSteps {
+		rows, queryErr := database.QueryContext(
 			ctx,
-			"providers.gemini.store.request_id_query_failed",
-			"concern",
-			concern,
-			"path",
-			dbPath,
-			"err",
-			err,
+			selectStepRequestCandidatesQuery,
+			trimmed,
+			trimmed,
 		)
+		if queryErr != nil {
+			slog.WarnContext(
+				ctx,
+				"providers.gemini.store.request_id_query_failed",
+				"concern",
+				concern,
+				"path",
+				dbPath,
+				"err",
+				queryErr,
+			)
 
-		return false, fmt.Errorf("query request id candidates in %s: %w", dbPath, err)
+			return false, fmt.Errorf("query request id candidates in %s: %w", dbPath, queryErr)
+		}
+
+		return scanRequestIDCandidates(ctx, rows, dbPath, trimmed)
 	}
 
+	return false, nil
+}
+
+func scanRequestIDCandidates(
+	ctx context.Context,
+	rows *sql.Rows,
+	dbPath string,
+	target string,
+) (bool, error) {
 	defer func() { _ = rows.Close() }()
 
 	for rows.Next() {
@@ -687,7 +869,7 @@ func MatchRequestIDInTrajectoryDB(
 			return false, fmt.Errorf("scan request id candidate in %s: %w", dbPath, scanErr)
 		}
 
-		if matchRequestCandidate(requestCandidateKind(kind), blob, trimmed) {
+		if matchRequestCandidate(requestCandidateKind(kind), blob, target) {
 			return true, nil
 		}
 	}
@@ -740,7 +922,7 @@ func resolveUserStepText(
 		return SplitUserPromptContent(companion.Content, opts.IncludeInjected, opts.HarnessTally)
 	}
 
-	return strings.TrimSpace(protoText)
+	return SplitUserPromptContent(protoText, opts.IncludeInjected, opts.HarnessTally)
 }
 
 func resolveToolOutputText(

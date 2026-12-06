@@ -60,13 +60,13 @@ type cliThought struct {
 }
 
 type cliToolCall struct {
-	ID          string              `json:"id"`
-	Name        string              `json:"name"`
-	Args        json.RawMessage     `json:"args"`
-	Status      string              `json:"status"`
-	Timestamp   string              `json:"timestamp"`
-	Description string              `json:"description"`
-	Result      []cliToolResultItem `json:"result"`
+	ID          string          `json:"id"`
+	Name        string          `json:"name"`
+	Args        json.RawMessage `json:"args"`
+	Status      string          `json:"status"`
+	Timestamp   string          `json:"timestamp"`
+	Description string          `json:"description"`
+	Result      json.RawMessage `json:"result"`
 }
 
 type cliToolResultItem struct {
@@ -77,8 +77,8 @@ type cliFunctionResponse struct {
 	ID       string `json:"id"`
 	Name     string `json:"name"`
 	Response struct {
-		Output string `json:"output"`
-		Error  string `json:"error"`
+		Output json.RawMessage `json:"output"`
+		Error  string          `json:"error"`
 	} `json:"response"`
 }
 
@@ -558,7 +558,24 @@ func buildCLIToolCalls(calls []cliToolCall, includeOutputs bool) []transcript.To
 	return out
 }
 
-func extractCLIToolOutput(results []cliToolResultItem, defaultIsError bool) (string, bool) {
+func extractCLIToolOutput(rawResult json.RawMessage, defaultIsError bool) (string, bool) {
+	trimmed := bytes.TrimSpace(rawResult)
+	if len(trimmed) == 0 {
+		return "", defaultIsError
+	}
+
+	if trimmed[0] == '"' {
+		var text string
+		if json.Unmarshal(trimmed, &text) == nil {
+			return strings.TrimSpace(text), defaultIsError
+		}
+	}
+
+	var results []cliToolResultItem
+	if json.Unmarshal(trimmed, &results) != nil {
+		return string(trimmed), defaultIsError
+	}
+
 	isError := defaultIsError
 	parts := make([]string, 0, len(results))
 
@@ -572,12 +589,29 @@ func extractCLIToolOutput(results []cliToolResultItem, defaultIsError bool) (str
 			isError = true
 		}
 
-		if outText := strings.TrimSpace(item.FunctionResponse.Response.Output); outText != "" {
+		outText := decodeRawJSONStringOrText(item.FunctionResponse.Response.Output)
+		if outText != "" {
 			parts = append(parts, outText)
 		}
 	}
 
 	return strings.TrimSpace(strings.Join(parts, "\n")), isError
+}
+
+func decodeRawJSONStringOrText(raw json.RawMessage) string {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 {
+		return ""
+	}
+
+	if trimmed[0] == '"' {
+		var text string
+		if json.Unmarshal(trimmed, &text) == nil {
+			return strings.TrimSpace(text)
+		}
+	}
+
+	return string(trimmed)
 }
 
 func readProjectRootForChat(chatPath string) string {
