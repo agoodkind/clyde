@@ -33,14 +33,12 @@ capture_ingress = false
 # The default is an exact configured alias. Exact aliases take precedence over
 # wildcard routes.
 default_model = "clyde-fable-5-high-thinking"
-# Optional second adapter listener for Cursor BYOK. When set, requests arriving
-# on this port are tagged ingress=cursor while the primary port (default 11434)
-# is tagged ingress=openai, separating Cursor traffic from generic
-# OpenAI-compatible clients and keeping Cursor on the dual-surface streaming
-# reasoning path. The primary listener stays generic and emits
-# reasoning_content-only streaming reasoning. Omit to bind only the primary
-# port.
+# Set a second adapter port for Cursor BYOK. Omit it to bind only the primary
+# port (default 11434) for generic OpenAI-compatible clients.
 cursor_ingress_port = 11435
+# Set this to false to omit Markdown thinking blockquotes from Cursor BYOK
+# chat streams. Clyde still sends reasoning_content.
+# render_synthetic_thinking = true
 # Select one inbound bearer token source. Relative paths use this config directory.
 # require_token_env = "CLYDE_INBOUND_TOKEN"
 # require_token_file = "secrets/adapter-token"

@@ -98,7 +98,7 @@ func newProviderStreamWriterWithOptions(
 	}
 
 	flusher, _ := w.(http.Flusher)
-	renderOptions.ReasoningRenderMode = streamReasoningRenderMode(ctx)
+	renderOptions.ReasoningRenderMode = s.streamReasoningRenderMode(ctx)
 
 	writer := &providerStreamWriter{
 		reply:             nil,
