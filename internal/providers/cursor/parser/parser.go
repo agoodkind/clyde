@@ -67,6 +67,7 @@ type discoveredArtifact struct {
 	LegacyTab        cursorstore.LegacyChatTab
 	WorkspaceRoot    string
 	TranscriptHeader *cursorjsonl.TranscriptHeader
+	LatestRequestID  string
 }
 
 func (artifact discoveredArtifact) readTranscriptHeader() (cursorjsonl.TranscriptHeader, error) {
@@ -158,6 +159,7 @@ func (p *Parser) discover(
 	candidates := make([]conversation.ScanCandidate, 0)
 	discovered := make(map[string]discoveredArtifact)
 	seenConversationIDs := make(map[string]bool)
+	jsonlPathsByConversationID := make(map[string][]string)
 
 	jsonlCandidates, err := p.discoverJSONL(
 		ctx,
@@ -165,6 +167,7 @@ func (p *Parser) discover(
 		priorStamps,
 		discovered,
 		seenConversationIDs,
+		jsonlPathsByConversationID,
 	)
 	if err != nil {
 		return nil, err
@@ -177,6 +180,7 @@ func (p *Parser) discover(
 			ctx,
 			prior,
 			priorStamps,
+			discovered,
 			seenConversationIDs,
 		); ok {
 			candidates = append(candidates, cachedCandidates...)
@@ -195,6 +199,7 @@ func (p *Parser) discover(
 		prior,
 		discovered,
 		seenConversationIDs,
+		jsonlPathsByConversationID,
 	)
 	if err != nil {
 		return nil, err
@@ -311,8 +316,9 @@ func (p *Parser) ScanRecord(path string, stamp conversation.FileStamp) (conversa
 			UpdatedAt:      stamp.Mtime,
 			SizeBytes:      stamp.Size,
 			Archived:       false,
-			// Cursor's agent transcripts carry no request id.
-			LatestRequestID: "",
+			// Agent transcripts do not store request ids in JSONL, so discovery copies
+			// latestChatGenerationUUID from the matching global composer header.
+			LatestRequestID: discovered.LatestRequestID,
 		}, true
 	case discoveredKindComposer:
 		if !discovered.MetadataComplete && discovered.HasPriorRecord {
@@ -444,6 +450,7 @@ func (p *Parser) discoverJSONL(
 	priorStamps map[string]conversation.FileStamp,
 	discovered map[string]discoveredArtifact,
 	seenConversationIDs map[string]bool,
+	jsonlPathsByConversationID map[string][]string,
 ) ([]conversation.ScanCandidate, error) {
 	roots, err := cursorjsonl.ResolveProjectRoots()
 	if err != nil {
@@ -545,6 +552,10 @@ func (p *Parser) discoverJSONL(
 		p.mu.Unlock()
 		discovered[file.Path] = artifact
 		seenConversationIDs[file.ConversationID] = true
+		jsonlPathsByConversationID[file.ConversationID] = append(
+			jsonlPathsByConversationID[file.ConversationID],
+			file.Path,
+		)
 	}
 
 	if unexpectedResumeLinks > 0 {
@@ -586,6 +597,7 @@ func discoverSQLite(
 	prior map[string]conversation.Record,
 	discovered map[string]discoveredArtifact,
 	seenConversationIDs map[string]bool,
+	jsonlPathsByConversationID map[string][]string,
 ) ([]conversation.ScanCandidate, error) {
 	roots, err := cursorstore.ResolveDataRootsFromEnv(ctx)
 	if err != nil {
@@ -602,22 +614,30 @@ func discoverSQLite(
 	}
 
 	candidates := make([]conversation.ScanCandidate, 0)
+	anyGlobalErr := false
 
 	for _, root := range roots {
 		inventory := cursorstore.ReadWorkspaceInventory(ctx, root)
-		candidates = append(
-			candidates,
-			discoverComposersForRoot(
-				ctx,
-				root,
-				inventory,
-				priorStamps,
-				prior,
-				discovered,
-				seenConversationIDs,
-			)...,
+		composerCandidates, rootGlobalErr := discoverComposersForRoot(
+			ctx,
+			root,
+			inventory,
+			priorStamps,
+			prior,
+			discovered,
+			seenConversationIDs,
+			jsonlPathsByConversationID,
 		)
+		if rootGlobalErr != nil {
+			anyGlobalErr = true
+		}
+
+		candidates = append(candidates, composerCandidates...)
 		candidates = append(candidates, discoverLegacyForRoot(root, inventory, discovered)...)
+	}
+
+	if anyGlobalErr {
+		preservePriorJSONLRequestIDs(discovered, prior, jsonlPathsByConversationID)
 	}
 
 	return candidates, nil
@@ -631,8 +651,10 @@ func discoverComposersForRoot(
 	prior map[string]conversation.Record,
 	discovered map[string]discoveredArtifact,
 	seenConversationIDs map[string]bool,
-) []conversation.ScanCandidate {
+	jsonlPathsByConversationID map[string][]string,
+) ([]conversation.ScanCandidate, error) {
 	global := cursorstore.ReadGlobalDiscovery(ctx, root.GlobalDBPath)
+	enrichJSONLRequestIDs(discovered, jsonlPathsByConversationID, global.Headers)
 
 	composerIDs := make([]string, 0, len(global.Headers))
 	for id := range global.Headers {
@@ -741,7 +763,53 @@ func discoverComposersForRoot(
 		warnGlobalComposerDiscoveryFailure(ctx, root.GlobalDBPath, global.Err, preserved, omitted)
 	}
 
-	return candidates
+	return candidates, global.Err
+}
+
+func enrichJSONLRequestIDs(
+	discovered map[string]discoveredArtifact,
+	jsonlPathsByConversationID map[string][]string,
+	headers map[string]cursorstore.ComposerHeader,
+) {
+	for conversationID, paths := range jsonlPathsByConversationID {
+		header, ok := headers[conversationID]
+		if !ok || header.LatestChatGenerationUUID == "" {
+			continue
+		}
+
+		for _, path := range paths {
+			artifact, exists := discovered[path]
+			if !exists || artifact.Kind != discoveredKindJSONL || artifact.LatestRequestID != "" {
+				continue
+			}
+
+			artifact.LatestRequestID = header.LatestChatGenerationUUID
+			discovered[path] = artifact
+		}
+	}
+}
+
+func preservePriorJSONLRequestIDs(
+	discovered map[string]discoveredArtifact,
+	prior map[string]conversation.Record,
+	jsonlPathsByConversationID map[string][]string,
+) {
+	for _, paths := range jsonlPathsByConversationID {
+		for _, path := range paths {
+			artifact, exists := discovered[path]
+			if !exists || artifact.Kind != discoveredKindJSONL || artifact.LatestRequestID != "" {
+				continue
+			}
+
+			previous, ok := prior[path]
+			if !ok || previous.LatestRequestID == "" {
+				continue
+			}
+
+			artifact.LatestRequestID = previous.LatestRequestID
+			discovered[path] = artifact
+		}
+	}
 }
 
 func discoverLegacyForRoot(

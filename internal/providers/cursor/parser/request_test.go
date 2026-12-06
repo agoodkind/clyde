@@ -1715,3 +1715,123 @@ func TestResolveRequestIDReportsAmbiguityWhenTwoComposerHeadersMatchID(t *testin
 		t.Fatalf("match = %+v, want ambiguous_conversation miss", match)
 	}
 }
+
+func TestResolveRequestIDForJSONLConversationWithHeaderOnlyRequestID(t *testing.T) {
+	rootDir := t.TempDir()
+	projectsDir := t.TempDir()
+	t.Setenv("CLYDE_CURSOR_DATA_DIRS", rootDir)
+	t.Setenv("CLYDE_CURSOR_PROJECTS_DIRS", projectsDir)
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+
+	chatID := "a1c1b004-e8ed-40fe-ba21-b9fe049b32fb"
+	req1 := "174a2844-95e6-4172-8124-8dee93c58b48"
+	req2 := "274a2844-95e6-4172-8124-8dee93c58b48"
+
+	writeCursorJSONLTranscript(
+		t,
+		projectsDir,
+		"Users-alice-source-configs",
+		chatID,
+		[]string{
+			`{"role":"user","message":{"content":[{"type":"text","text":"auto apply work status"}]}}`,
+			`{"role":"assistant","message":{"content":[{"type":"text","text":"status checked"}]}}`,
+		},
+	)
+
+	dbPath := filepath.Join(rootDir, "globalStorage", "state.vscdb")
+	writeCursorRequestGlobalDB(t, dbPath)
+	appendCursorRequestStatements(
+		t,
+		dbPath,
+		[]string{
+			composerDataStatement(chatID, "Auto apply work status", req1, []string{"b-1"}),
+			bubbleStatement(chatID, "b-1", 1, "earlier turn", ""),
+			composerHeaderStatement(chatID),
+		},
+	)
+	ringPath := writeCursorRequestWorkspaceRing(
+		t,
+		rootDir,
+		"workspace-hash",
+		req1,
+		generationUnixMs,
+	)
+
+	registry := conversation.NewRegistry()
+	registry.Register(New())
+	index := conversation.NewIndex(registry, config.NewConfigWithDefaults().Conversation)
+	if err := index.Refresh(context.Background()); err != nil {
+		t.Fatalf("Refresh returned error: %v", err)
+	}
+
+	// Fresh index resolves req1 directly from the JSONL record's LatestRequestID.
+	indexed, err := index.ResolveRequest(
+		context.Background(),
+		req1,
+		conversation.RequestLookupOptions{AllowFullScan: false},
+	)
+	if err != nil {
+		t.Fatalf("ResolveRequest req1 returned error: %v", err)
+	}
+
+	if !indexed.Found ||
+		indexed.Origin != conversation.RequestOriginIndex ||
+		indexed.Record.NativeID != chatID ||
+		indexed.Record.ArtifactKind != artifactKindCursorAgent {
+		t.Fatalf("indexed resolution = %+v, want index hit on JSONL record %q", indexed, chatID)
+	}
+
+	exportRecord, err := index.ResolveForExport(context.Background(), req1)
+	if err != nil {
+		t.Fatalf("ResolveForExport req1 returned error: %v", err)
+	}
+
+	if exportRecord.NativeID != chatID {
+		t.Fatalf("exportRecord native id = %q, want %q", exportRecord.NativeID, chatID)
+	}
+
+	// Advance composerData and workspace ring to req2 without refreshing the index first.
+	appendCursorRequestStatements(
+		t,
+		dbPath,
+		[]string{
+			composerDataStatement(chatID, "Auto apply work status", req2, []string{"b-1"}),
+		},
+	)
+	writtenAt(t, dbPath, time.Now().Add(2*time.Second))
+	appendCursorRequestStatements(
+		t,
+		ringPath,
+		[]string{
+			`UPDATE ItemTable SET value = '[` +
+				generationEntryAt(req2, generationUnixMs) +
+				`]' WHERE key = 'aiService.generations'`,
+		},
+	)
+	writtenAt(t, ringPath, time.Now().Add(2*time.Second))
+
+	live, err := index.ResolveRequest(
+		context.Background(),
+		req2,
+		conversation.RequestLookupOptions{AllowFullScan: false},
+	)
+	if err != nil {
+		t.Fatalf("ResolveRequest req2 returned error: %v", err)
+	}
+
+	if !live.Found ||
+		live.Origin != conversation.RequestOriginLive ||
+		live.Record.NativeID != chatID {
+		t.Fatalf("live resolution = %+v, want live hit on %q", live, chatID)
+	}
+
+	exportLiveRecord, err := index.ResolveForExport(context.Background(), req2)
+	if err != nil {
+		t.Fatalf("ResolveForExport req2 returned error: %v", err)
+	}
+
+	if exportLiveRecord.NativeID != chatID {
+		t.Fatalf("exportLiveRecord native id = %q, want %q", exportLiveRecord.NativeID, chatID)
+	}
+}

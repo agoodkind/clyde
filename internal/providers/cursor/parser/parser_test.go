@@ -1355,3 +1355,212 @@ func TestComposerStampMovesWhenTheLatestRequestIDChanges(t *testing.T) {
 		t.Fatalf("stamp %+v then %+v for an unchanged chat, want the same stamp", after, again)
 	}
 }
+
+func TestJSONLTranscriptInheritsLatestRequestIDFromComposerHeader(t *testing.T) {
+	rootDir := t.TempDir()
+	projectsDir := t.TempDir()
+	t.Setenv("CLYDE_CURSOR_DATA_DIRS", rootDir)
+	t.Setenv("CLYDE_CURSOR_PROJECTS_DIRS", projectsDir)
+
+	chatID := "a1c1b004-e8ed-40fe-ba21-b9fe049b32fb"
+	req1 := "11111111-95e6-4172-8124-8dee93c58b48"
+	req2 := "174a2844-95e6-4172-8124-8dee93c58b48"
+	jsonlPath := writeCursorJSONLTranscript(
+		t,
+		projectsDir,
+		"Users-alice-source-configs",
+		chatID,
+		[]string{
+			`{"role":"user","message":{"content":[{"type":"text","text":"auto apply work status"}]}}`,
+			`{"role":"assistant","message":{"content":[{"type":"text","text":"checking status"}]}}`,
+		},
+	)
+
+	globalDBPath := filepath.Join(rootDir, "globalStorage", "state.vscdb")
+	writeComposerLatestGenerationDB(t, globalDBPath, chatID, req1)
+
+	parser := New()
+	candidates, err := parser.DiscoverCached(context.Background(), nil, nil)
+	if err != nil {
+		t.Fatalf("initial DiscoverCached returned error: %v", err)
+	}
+
+	prior := make(map[string]conversation.Record, len(candidates))
+	priorStamps := make(map[string]conversation.FileStamp, len(candidates))
+
+	for _, candidate := range candidates {
+		priorStamps[candidate.Path] = candidate.Stamp
+		if record, ok := parser.ScanRecord(candidate.Path, candidate.Stamp); ok {
+			prior[candidate.Path] = record
+		}
+	}
+
+	firstRecord, ok := prior[jsonlPath]
+	if !ok {
+		t.Fatalf("missing scanned JSONL record for %s", jsonlPath)
+	}
+
+	if firstRecord.ArtifactKind != artifactKindCursorAgent {
+		t.Fatalf("artifact kind = %q, want %q", firstRecord.ArtifactKind, artifactKindCursorAgent)
+	}
+
+	if firstRecord.LatestRequestID != req1 {
+		t.Fatalf("LatestRequestID = %q, want %q", firstRecord.LatestRequestID, req1)
+	}
+
+	writeComposerLatestGenerationDB(t, globalDBPath, chatID, req2)
+	writtenAt(t, globalDBPath, time.Now().Add(2*time.Second))
+
+	updatedCandidates, err := parser.DiscoverCached(context.Background(), prior, priorStamps)
+	if err != nil {
+		t.Fatalf("second DiscoverCached returned error: %v", err)
+	}
+
+	var matchedCandidate *conversation.ScanCandidate
+
+	for i := range updatedCandidates {
+		if updatedCandidates[i].Path == jsonlPath {
+			matchedCandidate = &updatedCandidates[i]
+
+			break
+		}
+	}
+
+	if matchedCandidate == nil {
+		t.Fatalf("missing JSONL candidate for %s on incremental refresh", jsonlPath)
+	}
+
+	if !matchedCandidate.MetadataChanged {
+		t.Fatal("MetadataChanged = false after latestChatGenerationUUID changed, want true")
+	}
+
+	updatedRecord, ok := parser.ScanRecord(matchedCandidate.Path, matchedCandidate.Stamp)
+	if !ok {
+		t.Fatalf("ScanRecord failed for updated JSONL %s", jsonlPath)
+	}
+
+	if updatedRecord.LatestRequestID != req2 {
+		t.Fatalf("updated LatestRequestID = %q, want %q", updatedRecord.LatestRequestID, req2)
+	}
+}
+
+func TestJSONLTranscriptPreservesLatestRequestIDAcrossCachedSQLiteAndReadFailure(t *testing.T) {
+	rootDir := t.TempDir()
+	projectsDir := t.TempDir()
+	t.Setenv("CLYDE_CURSOR_DATA_DIRS", rootDir)
+	t.Setenv("CLYDE_CURSOR_PROJECTS_DIRS", projectsDir)
+
+	chatID := "b2c2b004-e8ed-40fe-ba21-b9fe049b32fb"
+	reqID := "474a2844-95e6-4172-8124-8dee93c58b48"
+	jsonlPath := writeCursorJSONLTranscript(
+		t,
+		projectsDir,
+		"Users-alice-source-configs",
+		chatID,
+		[]string{
+			`{"role":"user","message":{"content":[{"type":"text","text":"cached check"}]}}`,
+		},
+	)
+
+	globalDBPath := filepath.Join(rootDir, "globalStorage", "state.vscdb")
+	writeComposerLatestGenerationDB(t, globalDBPath, chatID, reqID)
+
+	parser := New()
+	candidates, err := parser.DiscoverCached(context.Background(), nil, nil)
+	if err != nil {
+		t.Fatalf("initial DiscoverCached returned error: %v", err)
+	}
+
+	prior := make(map[string]conversation.Record, len(candidates))
+	priorStamps := make(map[string]conversation.FileStamp, len(candidates))
+
+	for _, candidate := range candidates {
+		priorStamps[candidate.Path] = candidate.Stamp
+		if record, ok := parser.ScanRecord(candidate.Path, candidate.Stamp); ok {
+			prior[candidate.Path] = record
+		}
+	}
+
+	// Unchanged SQLite takes the discoverCachedSQLite fast path and must keep LatestRequestID.
+	cachedCandidates, err := parser.DiscoverCached(context.Background(), prior, priorStamps)
+	if err != nil {
+		t.Fatalf("cached DiscoverCached returned error: %v", err)
+	}
+
+	for _, candidate := range cachedCandidates {
+		if candidate.Path != jsonlPath {
+			continue
+		}
+
+		if candidate.MetadataChanged {
+			t.Fatal("MetadataChanged = true on unchanged cached SQLite pass, want false")
+		}
+
+		record, ok := parser.ScanRecord(candidate.Path, candidate.Stamp)
+		if !ok || record.LatestRequestID != reqID {
+			t.Fatalf("cached ScanRecord = (%+v, %v), want LatestRequestID %q", record, ok, reqID)
+		}
+	}
+
+	// An unreadable global DB on a cold parser must preserve prior LatestRequestID.
+	if err := os.Chmod(globalDBPath, 0o000); err != nil {
+		t.Fatalf("chmod 0000 global db: %v", err)
+	}
+
+	t.Cleanup(func() { _ = os.Chmod(globalDBPath, 0o600) })
+
+	coldParser := New()
+	recoveredCandidates, err := coldParser.Discover(context.Background(), prior)
+	if err != nil {
+		t.Fatalf("Discover with unreadable global db returned error: %v", err)
+	}
+
+	for _, candidate := range recoveredCandidates {
+		if candidate.Path != jsonlPath {
+			continue
+		}
+
+		record, ok := coldParser.ScanRecord(candidate.Path, candidate.Stamp)
+		if !ok || record.LatestRequestID != reqID {
+			t.Fatalf(
+				"unreadable-db ScanRecord = (%+v, %v), want preserved LatestRequestID %q",
+				record,
+				ok,
+				reqID,
+			)
+		}
+	}
+}
+
+func writeComposerLatestGenerationDB(
+	t *testing.T,
+	dbPath string,
+	composerID string,
+	latestRequestID string,
+) {
+	t.Helper()
+
+	if err := os.MkdirAll(filepath.Dir(dbPath), 0o755); err != nil {
+		t.Fatalf("MkdirAll global db dir: %v", err)
+	}
+
+	db, err := sql.Open("sqlite3", "file:"+dbPath+"?_busy_timeout=5000")
+	if err != nil {
+		t.Fatalf("sql.Open global db: %v", err)
+	}
+
+	defer func() { _ = db.Close() }()
+
+	composerValue := `{"composerId":"` + composerID + `","name":"Auto apply work status",` +
+		`"createdAt":1789410497331,"lastUpdatedAt":1796521797342,` +
+		`"latestChatGenerationUUID":"` + latestRequestID + `","fullConversationHeadersOnly":[]}`
+	for _, statement := range []string{
+		"CREATE TABLE IF NOT EXISTS ItemTable(key TEXT UNIQUE, value BLOB)",
+		"CREATE TABLE IF NOT EXISTS cursorDiskKV(key TEXT UNIQUE ON CONFLICT REPLACE, value BLOB)",
+		`INSERT INTO cursorDiskKV(key, value) VALUES ('composerData:` + composerID + `', '` + composerValue + `')`,
+	} {
+		if _, err := db.Exec(statement); err != nil {
+			t.Fatalf("exec %q: %v", statement, err)
+		}
+	}
+}

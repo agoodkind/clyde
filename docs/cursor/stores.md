@@ -14,7 +14,10 @@ routing see [Cursor](../cursor.md).
 projects directory. Clyde indexes a file whose name matches its containing
 directory, which is how a conversation is told apart from the subagent
 transcripts stored beside it. The artifact kind is `cursor_agent_transcript` and
-the native id is the conversation uuid.
+the native id is the conversation uuid. When Cursor also stores a matching
+composer record in the global database, Clyde copies `latestChatGenerationUUID`
+onto the agent transcript record so request-id lookup can resolve the
+conversation from the index.
 
 **Composers** live in Cursor's global storage database. A composer record holds
 the conversation's metadata, and its messages are separate rows keyed by
