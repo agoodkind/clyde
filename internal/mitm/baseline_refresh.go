@@ -137,47 +137,75 @@ func RefreshBaseline(
 			return outcome, fmt.Errorf("baseline refresh: decode current baseline: %w", err)
 		}
 
-		report := DiffSnapshots(existing, candidate)
-		outcome.Report = &report
-		outcome.Diverged = report.HasDiverged()
-		outcome.Summary = report.SummaryString()
-		if !outcome.Diverged {
-			// No drift: the per-request refresher records no steady-state check
-			// row, so its ~2s ticks do not accumulate. The periodic sweep keeps
-			// recording cadence.
-			return outcome, nil
-		}
-
-		store.RecordCheck(capture.DriftCheck{
-			Timestamp: startedAt,
-			Upstream:  upstream,
-			Diverged:  true,
-			Summary:   outcome.Summary,
-		})
-		outcome.Updated = true
-		if err := putBaseline(ctx, store, upstream, candidate, report, startedAt); err != nil {
-			return outcome, err
-		}
-
-		return outcome, nil
+		return updateBaselineIfDiverged(ctx, store, existing, candidate, outcome)
 	}
 
+	return initializeBaseline(ctx, store, candidate, outcome)
+}
+
+func initializeBaseline(
+	ctx context.Context,
+	store *capture.Store,
+	candidate Snapshot,
+	outcome BaselineRefreshOutcome,
+) (BaselineRefreshOutcome, error) {
 	outcome.Created = true
 	outcome.Updated = true
-	outcome.Summary = "initialized baseline for upstream=" + upstream
+	outcome.Summary = "initialized baseline for upstream=" + outcome.Upstream
 	store.RecordCheck(capture.DriftCheck{
-		Timestamp: startedAt,
-		Upstream:  upstream,
+		Timestamp: outcome.StartedAt,
+		Upstream:  outcome.Upstream,
 		Diverged:  false,
 		Summary:   outcome.Summary,
 	})
+	report := DiffReport{
+		Upstream:       outcome.Upstream,
+		MissingFlavors: nil,
+		ExtraFlavors:   nil,
+		FlavorReports:  nil,
+	}
 	if err := putBaseline(
 		ctx,
 		store,
-		upstream,
+		outcome.Upstream,
 		candidate,
-		DiffReport{Upstream: upstream, MissingFlavors: nil, ExtraFlavors: nil, FlavorReports: nil},
-		startedAt,
+		report,
+		outcome.StartedAt,
+	); err != nil {
+		return outcome, err
+	}
+
+	return outcome, nil
+}
+
+func updateBaselineIfDiverged(
+	ctx context.Context,
+	store *capture.Store,
+	existing Snapshot,
+	candidate Snapshot,
+	outcome BaselineRefreshOutcome,
+) (BaselineRefreshOutcome, error) {
+	report := DiffSnapshots(existing, candidate)
+	outcome.setReport(report)
+	if !outcome.Diverged {
+		// The periodic sweep records checks when the baseline stays the same.
+		return outcome, nil
+	}
+
+	store.RecordCheck(capture.DriftCheck{
+		Timestamp: outcome.StartedAt,
+		Upstream:  outcome.Upstream,
+		Diverged:  true,
+		Summary:   outcome.Summary,
+	})
+	outcome.Updated = true
+	if err := putBaseline(
+		ctx,
+		store,
+		outcome.Upstream,
+		candidate,
+		report,
+		outcome.StartedAt,
 	); err != nil {
 		return outcome, err
 	}

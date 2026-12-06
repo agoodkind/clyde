@@ -15,3 +15,9 @@ type DriftOutcome struct {
 	Summary   string      `json:"summary"`
 	Report    *DiffReport `json:"report,omitempty"`
 }
+
+func (outcome *DriftOutcome) setReport(report DiffReport) {
+	outcome.Report = &report
+	outcome.Diverged = report.HasDiverged()
+	outcome.Summary = report.SummaryString()
+}

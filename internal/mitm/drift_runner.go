@@ -119,10 +119,7 @@ func RunDriftCheck(
 		return outcome, fmt.Errorf("drift check: decode current baseline: %w", err)
 	}
 
-	report := DiffSnapshots(existing, candidate)
-	outcome.Report = &report
-	outcome.Diverged = report.HasDiverged()
-	outcome.Summary = report.SummaryString()
+	outcome.setReport(DiffSnapshots(existing, candidate))
 	store.RecordCheck(capture.DriftCheck{
 		Timestamp: startedAt,
 		Upstream:  upstream,
