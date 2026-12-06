@@ -91,17 +91,17 @@ type claudeHeader struct {
 	// conversation record in the file, so any header line settles the origin. The
 	// separate agent-<id>.jsonl filename is a naming convention rather than a
 	// documented contract, so it is not consulted.
-	IsSidechain bool        `json:"isSidechain"`
-	CustomTitle string      `json:"customTitle"`
-	ForkedFrom  *ForkedFrom `json:"forkedFrom"`
+	IsSidechain bool            `json:"isSidechain"`
+	CustomTitle string          `json:"customTitle"`
+	ForkedFrom  *ForkedFrom     `json:"forkedFrom"`
+	Message     json.RawMessage `json:"message"`
 }
 
 // Discover walks ~/.claude/projects and returns every transcript file as a scan
-// candidate. The scan driver consults the stamps to skip unchanged files. prior
-// is unused here because the walk restats every file.
+// candidate. The scan driver consults the stamps to skip unchanged files.
 func (Parser) Discover(
 	ctx context.Context,
-	_ map[string]conversation.Record,
+	prior map[string]conversation.Record,
 ) ([]conversation.ScanCandidate, error) {
 	home, err := os.UserHomeDir()
 	if err != nil {
@@ -195,7 +195,7 @@ func (Parser) Discover(
 			out = append(
 				out,
 				conversation.ScanCandidate{
-					MetadataChanged: false,
+					MetadataChanged: needsModelRescan(prior, path),
 					Path:            path,
 					Selector:        "",
 					Stamp: conversation.FileStamp{
@@ -232,6 +232,15 @@ func (Parser) Discover(
 	return out, nil
 }
 
+func needsModelRescan(prior map[string]conversation.Record, path string) bool {
+	record, found := prior[path]
+	if !found {
+		return false
+	}
+
+	return record.Model == ""
+}
+
 // ScanRecord reads only the top of a transcript and stops the moment it has the
 // session id, a title, and a created time. It never reads to EOF and is bounded
 // by headerLineCap so a late custom title cannot force a full read.
@@ -243,39 +252,46 @@ func (Parser) ScanRecord(path string, stamp conversation.FileStamp) (conversatio
 
 	defer func() { _ = file.Close() }()
 
-	return scanHeader(file, path, stamp)
+	record, ok := scanHeader(file, path, stamp)
+	if !ok {
+		return record, false
+	}
+
+	if latest := tailModel(file, stamp.Size); latest != "" {
+		record.Model = latest
+	}
+
+	return record, true
 }
 
-// headerFields holds the record-shaping fields gathered from a transcript
+// headerFields stores the record fields that scanHeader reads from a transcript
 // header. providerID is required; the rest are best-effort.
 type headerFields struct {
 	providerID            string
 	title                 string
 	workspaceRoot         string
+	model                 string
 	createdAt             time.Time
 	isSidechain           bool
 	forkedFromSessionID   string
 	forkedFromMessageUUID string
 }
 
+func (fields headerFields) complete() bool {
+	return fields.providerID != "" && fields.title != "" && !fields.createdAt.IsZero() &&
+		fields.model != ""
+}
+
 // scanHeader reads transcript lines from r and stops the moment it has the
-// session id, a title, and a created time, or after headerLineCap lines. It is
-// the reader-based core of [Parser.ScanRecord] so a test can wrap r to assert
-// the read stays bounded and never reaches EOF.
+// session id, a title, a created time, and a model, or after headerLineCap
+// lines. It is the reader-based core of [Parser.ScanRecord] so a test can wrap
+// r to assert the read stays bounded and never hits EOF.
 func scanHeader(
 	r io.Reader,
 	path string,
 	stamp conversation.FileStamp,
 ) (conversation.Record, bool) {
-	fields := headerFields{
-		providerID:            "",
-		title:                 "",
-		workspaceRoot:         "",
-		createdAt:             time.Time{},
-		isSidechain:           false,
-		forkedFromSessionID:   "",
-		forkedFromMessageUUID: "",
-	}
+	var fields headerFields
 	scanner := bufio.NewScanner(r)
 	scanner.Buffer(make([]byte, 0, 64*1024), scanBufferMax)
 	lines := 0
@@ -297,10 +313,7 @@ func scanHeader(
 		}
 
 		applyHeaderLine(&fields, header)
-		// Stop early once the id, a title, and a created time are filled. The
-		// first user message supplies a good title, so reading further is
-		// wasteful for the common case.
-		if fields.providerID != "" && fields.title != "" && !fields.createdAt.IsZero() {
+		if fields.complete() {
 			break
 		}
 	}
@@ -378,7 +391,7 @@ func scanHeader(
 		WorkspaceRoot:  fields.workspaceRoot,
 		ArtifactPath:   path,
 		ArtifactKind:   artifactKindTranscript,
-		Model:          "",
+		Model:          fields.model,
 		CreatedAt:      fields.createdAt,
 		UpdatedAt:      stamp.Mtime,
 		SizeBytes:      stamp.Size,
@@ -409,6 +422,10 @@ func applyHeaderLine(fields *headerFields, header claudeHeader) {
 
 	if header.CWD != "" && fields.workspaceRoot == "" {
 		fields.workspaceRoot = header.CWD
+	}
+
+	if fields.model == "" {
+		fields.model = assistantModel(header.Type, header.Message)
 	}
 
 	if header.CustomTitle != "" {
