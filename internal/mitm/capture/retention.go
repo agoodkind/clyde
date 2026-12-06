@@ -413,14 +413,9 @@ func (s *Store) deleteRetentionHistory(
 
 	var deleted int64
 
-	for _, table := range []struct {
-		name         string
-		column       string
-		pruneForSize bool
-	}{
-		{name: "drift_shapes", column: lastSeenColumn, pruneForSize: false},
-		{name: "drift_checks", column: "ts", pruneForSize: sizeExceeded},
-		{name: "baseline_diffs", column: lastSeenColumn, pruneForSize: sizeExceeded},
+	for _, table := range []struct{ name, column string }{
+		{name: "drift_checks", column: "ts"},
+		{name: "baseline_diffs", column: lastSeenColumn},
 	} {
 		query := strings.NewReplacer("{{table}}", table.name, "{{column}}", table.column).Replace(
 			retentionHistorySQL,
@@ -431,10 +426,10 @@ func (s *Store) deleteRetentionHistory(
 			initial,
 			cutoffTime,
 			initial,
-			table.pruneForSize,
+			sizeExceeded,
 			oldestBefore,
 			oldestBefore,
-			table.pruneForSize,
+			sizeExceeded,
 			initial,
 		)
 		if err != nil {
