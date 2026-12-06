@@ -57,8 +57,7 @@ func RunDriftCheck(
 		Report:    nil,
 	}
 
-	since := startedAt.Add(-baselineShapeWindow)
-	shapes, err := store.ShapesForUpstream(ctx, upstream, since)
+	shapes, err := store.ShapesForUpstream(ctx, upstream)
 	if err != nil {
 		return outcome, fmt.Errorf("drift check: read shapes: %w", err)
 	}

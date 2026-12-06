@@ -173,7 +173,7 @@ func TestInitialRetentionResumesCutoffAndPreservesBaselineData(t *testing.T) {
 		t.Fatalf("baseline missing: found=%v err=%v", found, err)
 	}
 
-	shapes, err := resumed.ShapesForUpstream(t.Context(), upstream, time.Time{})
+	shapes, err := resumed.ShapesForUpstream(t.Context(), upstream)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -249,7 +249,7 @@ func TestSizeRetentionWithoutAgePreservesNewestExchangeAndDriftShape(t *testing.
 	waitRetention(t, store, testCountOldRequestsSQL, 0)
 	waitRetention(t, store, testCountNewRequestsSQL, 1)
 
-	shapes, err := store.ShapesForUpstream(t.Context(), upstream, now.Add(-time.Hour))
+	shapes, err := store.ShapesForUpstream(t.Context(), upstream)
 	if err != nil {
 		t.Fatal(err)
 	}

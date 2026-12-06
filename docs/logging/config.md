@@ -17,6 +17,8 @@ The recording deadline applies to MITM HTTP and websocket exchanges, adapter egr
 
 At least one retention limit must stay enabled. Limits cannot be negative, and the maintenance interval must be positive. Maintenance deletes exchanges with their raw bodies, decoded bodies, and decoded tool events in one transaction. The age and size limits apply to exchanges, drift checks, and baseline differences. Capture retention preserves drift shapes and current baselines.
 
+Clyde keeps the first sample of each distinct drift shape. Later observations update its count and last-seen time. Baseline seeding and refresh read every stored shape for the upstream before applying caller filters.
+
 The first daemon maintenance run deletes captures that existed when the store opened. SQLite stores the cutoff and completion state for restart recovery. This cleanup preserves captures that the daemon records after opening the store.
 
 Maintenance checkpoints the WAL and reclaims free pages before deleting more retained history. Active readers can delay reclamation. Existing databases that require a full vacuum defer that conversion. Maintenance reports excess bytes, pinned readers, and stalled reclamation in structured logs.

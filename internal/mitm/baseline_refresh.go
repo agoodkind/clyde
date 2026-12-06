@@ -11,13 +11,6 @@ import (
 	"goodkind.io/clyde/internal/mitm/capture"
 )
 
-// baselineShapeWindow bounds how far back the refresh reads deduped shapes when
-// building a candidate snapshot. Shapes last seen before now-window are
-// excluded so a long-stale shape does not keep a retired wire flavor alive in
-// the baseline. The corpus itself is held forever; this only scopes one
-// refresh's input.
-const baselineShapeWindow = 7 * 24 * time.Hour
-
 // baselineDiffCategory is the typed bucket one flattened baseline difference
 // belongs to. Every [capture.BaselineDiff] row carries one of these, so the
 // difference matrix stays a closed, queryable set rather than free-form text.
@@ -94,8 +87,7 @@ func RefreshBaseline(
 		Updated: false,
 	}
 
-	since := startedAt.Add(-baselineShapeWindow)
-	shapes, err := store.ShapesForUpstream(ctx, upstream, since)
+	shapes, err := store.ShapesForUpstream(ctx, upstream)
 	if err != nil {
 		return outcome, fmt.Errorf("baseline refresh: read shapes: %w", err)
 	}

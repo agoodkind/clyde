@@ -12,9 +12,10 @@ import (
 
 // DriftShape is one deduped native-request shape captured for baseline learning.
 // The proxy derives the fingerprint and masks the headers before handing the
-// shape to the store; identical fingerprints collapse to one row whose
-// seen_count and last_seen advance. RequestBody is the field-set summary
-// (no prompt text); RequestFeatures is the prompt-free feature vector JSON.
+// shape to the store. The store keeps the first sample for each fingerprint
+// and updates its observation count and last-seen time.
+// RequestBody summarizes the fields without prompt text. RequestFeatures
+// stores the prompt-free feature vector as JSON.
 type DriftShape struct {
 	Timestamp          time.Time
 	Provider           string
@@ -173,11 +174,8 @@ func (s *Store) insertShape(ctx context.Context, shape DriftShape) {
 		).
 		Suffix(
 			`ON CONFLICT(upstream, fingerprint) DO UPDATE SET
-			last_seen=excluded.last_seen,
-			seen_count=drift_shapes.seen_count+1,
-			method=excluded.method, path=excluded.path, url=excluded.url,
-			request_headers=excluded.request_headers, request_body=excluded.request_body,
-			billing_attestation=excluded.billing_attestation, request_features=excluded.request_features`,
+			last_seen=MAX(drift_shapes.last_seen, excluded.last_seen),
+			seen_count=drift_shapes.seen_count+1`,
 		).
 		ToSql()
 	if err != nil {
@@ -338,13 +336,11 @@ func (s *Store) PutBaseline(ctx context.Context, change BaselineChange) error {
 	return nil
 }
 
-// ShapesForUpstream returns the deduped native-request shapes for an upstream
-// last seen at or after since, each carrying its seen_count weight. A zero
-// `since` returns all retained shapes.
+// ShapesForUpstream returns every stored native-request shape for an upstream,
+// ordered by last-seen time. Each shape includes its observation count.
 func (s *Store) ShapesForUpstream(
 	ctx context.Context,
 	upstream string,
-	since time.Time,
 ) ([]DriftShape, error) {
 	if s == nil || s.rdb == nil {
 		return nil, nil
@@ -354,10 +350,6 @@ func (s *Store) ShapesForUpstream(
 		Where(
 			"upstream = ?",
 			upstream,
-		).
-		Where(
-			"last_seen >= ?",
-			since.UnixNano(),
 		).
 		OrderBy(
 			"last_seen ASC",
