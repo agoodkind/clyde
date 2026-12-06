@@ -55,7 +55,7 @@ func TestExtractSyntheticPartsSingleThinking(t *testing.T) {
 }
 
 func TestExtractSyntheticPartsParsesStreamedThinkingStyles(t *testing.T) {
-	const reasoning = "less < more & </details>\nsecond line"
+	const reasoning = "**Checking candidate**\nless < more & </details>\nsecond line"
 	const answer = "answer"
 
 	for _, mode := range []ReasoningRenderMode{
@@ -88,6 +88,11 @@ func TestExtractSyntheticPartsParsesStreamedThinkingStyles(t *testing.T) {
 					}
 				}
 
+				if mode == ReasoningRenderModeDetails &&
+					!strings.Contains(content.String(), "</summary>\n\n**Checking candidate**\n") {
+					t.Fatalf("details body needs its own Markdown block: %q", content.String())
+				}
+
 				parts := ExtractSyntheticParts(content.String())
 				if mode == ReasoningRenderModeReasoningContentOnly {
 					if len(parts) != 1 || parts[0].Kind != SyntheticKindText ||
@@ -107,6 +112,15 @@ func TestExtractSyntheticPartsParsesStreamedThinkingStyles(t *testing.T) {
 				}
 			},
 		)
+	}
+}
+
+func TestExtractSyntheticPartsReadsLegacyDetails(t *testing.T) {
+	const legacy = "<!--clyde-thinking-->\n\n<details><summary>Thinking...</summary>less &lt; more<br>second line</details>\n<!--/clyde-thinking-->\n\nanswer"
+	parts := ExtractSyntheticParts(legacy)
+	if len(parts) != 2 || parts[0].Kind != SyntheticReasoning ||
+		parts[0].Body != "less < more\nsecond line" || parts[1].Body != "answer" {
+		t.Fatalf("legacy details parsed as %+v", parts)
 	}
 }
 

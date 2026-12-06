@@ -192,7 +192,7 @@ func (r *EventRenderer) reasoningDetailsHeader(kind SyntheticContentKind) string
 		specFor(kind).Header,
 	)
 
-	return prefix + marker + "\n" + syntheticDetailsHeader
+	return prefix + marker + "\n" + syntheticDetailsHeader + "\n\n"
 }
 
 // backendOrigin maps the renderer's backend string to the typed origin
@@ -337,7 +337,7 @@ func (r *EventRenderer) renderReasoningClose() *adapteropenai.StreamChunk {
 	}
 
 	if r.reasoningRenderMode == ReasoningRenderModeDetails && closeText != "" {
-		closeText = syntheticDetailsClose + closeText
+		closeText = "\n\n" + syntheticDetailsClose + closeText
 	}
 
 	chunk := r.baseChunk(adapteropenai.StreamDelta{

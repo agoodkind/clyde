@@ -153,7 +153,7 @@ profile = "haiku"
 		{
 			name:    "details",
 			setting: "synthetic_thinking_style = \"details\"\n",
-			visible: "</summary>thinking</details>",
+			visible: "</summary>\n\nthinking\n\n</details>",
 		},
 		{name: "off", setting: "synthetic_thinking_style = \"off\"\n"},
 		{name: "enabled", setting: "render_synthetic_thinking = true\n", visible: "> thinking"},
@@ -168,7 +168,7 @@ profile = "haiku"
 			name:         "model details",
 			setting:      "synthetic_thinking_style = \"off\"\n",
 			modelSetting: "synthetic_thinking_style = \"details\"\nrender_synthetic_thinking = false\n",
-			visible:      "</summary>thinking</details>",
+			visible:      "</summary>\n\nthinking\n\n</details>",
 		},
 		{
 			name:         "model disables",
