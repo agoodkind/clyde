@@ -78,6 +78,10 @@ classified".
   the skip counters in the daemon log say how many were withheld and why.
 - Duplicate-artifact id collisions resolve to one record; a conversation you
   cannot find may be hiding behind another artifact with the same derived id.
+- Antigravity stores can exist in `antigravity-cli`, `antigravity`, and
+  `antigravity-ide` at the same time after `.ide_migration`, and active SQLite
+  `-wal` files can store uncheckpointed rows; see
+  [Gemini stores](../gemini/stores.md) for deduplication and WAL rules.
 
 ### Rendering and projection
 
