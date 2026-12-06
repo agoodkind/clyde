@@ -107,7 +107,8 @@ func waitRetention(t *testing.T, store *retentionTestStore, query string, want i
 	}
 }
 
-func TestInitialRetentionResumesCutoffAndPreservesBaseline(t *testing.T) {
+func TestInitialRetentionResumesCutoffAndPreservesBaselineData(t *testing.T) {
+	const upstream = "test"
 	seed := openRetentionStore(t, capture.Config{QueueDepth: 1024})
 	path := seed.path
 
@@ -123,11 +124,16 @@ func TestInitialRetentionResumesCutoffAndPreservesBaseline(t *testing.T) {
 		})
 	}
 
+	seed.RecordShape(capture.DriftShape{
+		Timestamp:   time.Now(),
+		Upstream:    upstream,
+		Fingerprint: "existing-shape",
+	})
 	if err := seed.PutBaseline(
 		context.Background(),
 		capture.BaselineChange{
 			Timestamp: time.Now(),
-			Upstream:  "test",
+			Upstream:  upstream,
 			Snapshot:  json.RawMessage(`{"baseline":true}`),
 		},
 	); err != nil {
@@ -162,9 +168,18 @@ func TestInitialRetentionResumesCutoffAndPreservesBaseline(t *testing.T) {
 	waitRetention(t, resumed, testCountRequestsSQL, 1)
 	waitRetention(t, resumed, testCountDecodedBodiesSQL, 0)
 	waitRetention(t, resumed, testCountDecodedToolEventsSQL, 0)
-	_, found, err := resumed.CurrentBaseline(context.Background(), "test")
+	_, found, err := resumed.CurrentBaseline(t.Context(), upstream)
 	if err != nil || !found {
 		t.Fatalf("baseline missing: found=%v err=%v", found, err)
+	}
+
+	shapes, err := resumed.ShapesForUpstream(t.Context(), upstream)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if len(shapes) != 1 || shapes[0].Fingerprint != "existing-shape" {
+		t.Fatalf("retained shapes = %+v, want the existing shape", shapes)
 	}
 }
 
@@ -199,7 +214,8 @@ func TestRetentionReclaimsActualDatabaseFiles(t *testing.T) {
 	t.Logf("actual database+WAL+SHM bytes: before=%d after=%d", before, after)
 }
 
-func TestSizeRetentionWithoutAgePreservesNewestExchange(t *testing.T) {
+func TestSizeRetentionWithoutAgePreservesNewestExchangeAndDriftShape(t *testing.T) {
+	const upstream = "claude-code"
 	store := openRetentionStore(
 		t,
 		capture.Config{
@@ -211,20 +227,36 @@ func TestSizeRetentionWithoutAgePreservesNewestExchange(t *testing.T) {
 	stop := runTestRetention(t, store)
 	waitRetention(t, store, testInitialCompleteSQL, 1)
 	stop()
+	now := time.Now()
+	store.RecordShape(capture.DriftShape{
+		Timestamp:   now,
+		Upstream:    upstream,
+		Fingerprint: "fresh",
+	})
 	store.Record(capture.Record{
-		Timestamp:   time.Now().Add(-time.Hour),
+		Timestamp:   now.Add(-time.Hour),
 		RequestID:   "old",
 		RequestBody: []byte(strings.Repeat("a", 512*1024)),
 	})
 	store.Record(capture.Record{
-		Timestamp:   time.Now(),
+		Timestamp:   now,
 		RequestID:   "new",
 		RequestBody: []byte(strings.Repeat("b", 128*1024)),
 	})
 	waitRetentionRows(t, store, 2)
+	waitRetention(t, store, testCountDriftShapesSQL, 1)
 	runTestRetention(t, store)
 	waitRetention(t, store, testCountOldRequestsSQL, 0)
 	waitRetention(t, store, testCountNewRequestsSQL, 1)
+
+	shapes, err := store.ShapesForUpstream(t.Context(), upstream)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if len(shapes) != 1 || shapes[0].Fingerprint != "fresh" {
+		t.Fatalf("retained shapes = %+v, want only the fresh shape", shapes)
+	}
 }
 
 func TestRetentionRepairsExistingDecodedOrphans(t *testing.T) {
@@ -421,7 +453,7 @@ func TestRetentionDefersPinnedReaderWithoutBlockingAndResumes(t *testing.T) {
 	t.Logf("maintenance reported reader pin after %s", pinDuration)
 }
 
-func TestPruneExpiresDriftHistoryAndPreservesBaseline(t *testing.T) {
+func TestAgeRetentionPreservesDriftShapesAndBaseline(t *testing.T) {
 	store := openRetentionStore(t, capture.Config{RetentionMaxAge: time.Hour})
 	ctx := context.Background()
 	old := time.Now().Add(-48 * time.Hour)
@@ -462,7 +494,7 @@ func TestPruneExpiresDriftHistoryAndPreservesBaseline(t *testing.T) {
 
 	waitRetention(t, store, testCountDriftChecksSQL, 1)
 	runTestRetention(t, store)
-	waitRetention(t, store, testCountDriftShapesSQL, 0)
+	waitRetention(t, store, testCountDriftChecksSQL, 0)
 
 	db := openRetentionVerifier(t, store.path)
 
@@ -475,7 +507,7 @@ func TestPruneExpiresDriftHistoryAndPreservesBaseline(t *testing.T) {
 		}
 
 		want := 0
-		if table == "baselines" {
+		if table == "baselines" || table == "drift_shapes" {
 			want = 1
 		}
 

@@ -42,8 +42,7 @@ func SeedBaseline(
 	}
 
 	startedAt := clock.Now().UTC()
-	since := startedAt.Add(-baselineShapeWindow)
-	shapes, err := store.ShapesForUpstream(ctx, upstream, since)
+	shapes, err := store.ShapesForUpstream(ctx, upstream)
 	if err != nil {
 		slog.WarnContext(
 			ctx,

@@ -145,17 +145,27 @@ func TestRecordShapeDistinctFingerprintAddsRow(t *testing.T) {
 	}
 }
 
-func TestShapesForUpstreamReturnsSeenCount(t *testing.T) {
+func TestShapesForUpstreamPreservesFirstSample(t *testing.T) {
+	const upstream = "claude-code"
+	const fingerprint = "fp-1"
 	store := openRetentionStore(t, capture.Config{})
 	ts := time.Unix(1700000000, 0)
-	store.RecordShape(sampleShape("claude-code", "fp-1", ts))
-	store.RecordShape(sampleShape("claude-code", "fp-1", ts.Add(time.Minute)))
-	// Wait for the dedup count rather than the row: both upserts share one
-	// fingerprint, so the row exists once the first commits and the assertion
-	// below would race the second.
-	waitForShapeSeenCount(t, store, "claude-code", "fp-1", 2)
+	lastSeen := ts.Add(time.Minute)
+	first := sampleShape(upstream, fingerprint, ts)
+	first.RequestHeaders["content-length"] = "100"
+	repeat := sampleShape(upstream, fingerprint, lastSeen)
+	repeat.RequestHeaders["content-length"] = "200"
+	repeat.BillingAttestation = "later-attestation"
+	delayed := sampleShape(upstream, fingerprint, ts.Add(time.Second))
+	delayed.RequestHeaders["content-length"] = "300"
+	delayed.BillingAttestation = "delayed-attestation"
+	store.RecordShape(first)
+	store.RecordShape(repeat)
+	store.RecordShape(delayed)
+	// Wait for all three observations before reading the shared row.
+	waitForShapeSeenCount(t, store, upstream, fingerprint, 3)
 
-	shapes, err := store.ShapesForUpstream(context.Background(), "claude-code", time.Unix(0, 0))
+	shapes, err := store.ShapesForUpstream(t.Context(), upstream)
 	if err != nil {
 		t.Fatalf("ShapesForUpstream: %v", err)
 	}
@@ -164,12 +174,28 @@ func TestShapesForUpstreamReturnsSeenCount(t *testing.T) {
 		t.Fatalf("shapes=%d want 1", len(shapes))
 	}
 
-	if shapes[0].SeenCount != 2 {
-		t.Fatalf("SeenCount=%d want 2", shapes[0].SeenCount)
+	if shapes[0].SeenCount != 3 {
+		t.Fatalf("SeenCount=%d want 3", shapes[0].SeenCount)
 	}
 
-	if shapes[0].BillingAttestation != "cch-token" {
-		t.Fatalf("BillingAttestation=%q want cch-token", shapes[0].BillingAttestation)
+	if !shapes[0].Timestamp.Equal(lastSeen) {
+		t.Fatalf("last seen=%v want %v", shapes[0].Timestamp, lastSeen)
+	}
+
+	if shapes[0].RequestHeaders["content-length"] != first.RequestHeaders["content-length"] {
+		t.Fatalf(
+			"stored headers=%v want first sample headers %v",
+			shapes[0].RequestHeaders,
+			first.RequestHeaders,
+		)
+	}
+
+	if shapes[0].BillingAttestation != first.BillingAttestation {
+		t.Fatalf(
+			"BillingAttestation=%q want %q",
+			shapes[0].BillingAttestation,
+			first.BillingAttestation,
+		)
 	}
 }
 

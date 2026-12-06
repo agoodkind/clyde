@@ -372,15 +372,55 @@ func (s *Store) deleteBatch(
 		}
 	}
 
+	historyDeleted, err := s.deleteRetentionHistory(
+		ctx,
+		tx,
+		initial,
+		cutoffTime,
+		oldestBefore,
+		sizeExceeded,
+	)
+	if err != nil {
+		return 0, err
+	}
+
+	deleted += historyDeleted
+
+	if initial && deleted == 0 {
+		if _, err := tx.ExecContext(ctx, retentionCompleteSQL); err != nil {
+			s.log.WarnContext(ctx, "mitm.capture.retention_operation_failed", "err", err)
+			return 0, fmt.Errorf("delete capture retention batch: %w", err)
+		}
+	}
+
+	if err := tx.Commit(); err != nil {
+		s.log.WarnContext(ctx, "mitm.capture.retention_operation_failed", "err", err)
+		return 0, fmt.Errorf("delete capture retention batch: %w", err)
+	}
+
+	return deleted, nil
+}
+
+func (s *Store) deleteRetentionHistory(
+	ctx context.Context,
+	transaction *sql.Tx,
+	initial bool,
+	cutoffTime int64,
+	oldestBefore int64,
+	sizeExceeded bool,
+) (int64, error) {
+	const lastSeenColumn = "last_seen"
+
+	var deleted int64
+
 	for _, table := range []struct{ name, column string }{
-		{"drift_shapes", "last_seen"},
-		{"drift_checks", "ts"},
-		{"baseline_diffs", "last_seen"},
+		{name: "drift_checks", column: "ts"},
+		{name: "baseline_diffs", column: lastSeenColumn},
 	} {
 		query := strings.NewReplacer("{{table}}", table.name, "{{column}}", table.column).Replace(
 			retentionHistorySQL,
 		)
-		result, err := tx.ExecContext(
+		result, err := transaction.ExecContext(
 			ctx,
 			query,
 			initial,
@@ -394,28 +434,18 @@ func (s *Store) deleteBatch(
 		)
 		if err != nil {
 			s.log.WarnContext(ctx, "mitm.capture.retention_operation_failed", "err", err)
-			return 0, fmt.Errorf("delete capture retention batch: %w", err)
+
+			return 0, fmt.Errorf("delete capture retention rows from %s: %w", table.name, err)
 		}
 
 		count, err := result.RowsAffected()
 		if err != nil {
 			s.log.WarnContext(ctx, "mitm.capture.retention_operation_failed", "err", err)
-			return 0, fmt.Errorf("delete capture retention batch: %w", err)
+
+			return 0, fmt.Errorf("count pruned rows from %s: %w", table.name, err)
 		}
 
 		deleted += count
-	}
-
-	if initial && deleted == 0 {
-		if _, err := tx.ExecContext(ctx, retentionCompleteSQL); err != nil {
-			s.log.WarnContext(ctx, "mitm.capture.retention_operation_failed", "err", err)
-			return 0, fmt.Errorf("delete capture retention batch: %w", err)
-		}
-	}
-
-	if err := tx.Commit(); err != nil {
-		s.log.WarnContext(ctx, "mitm.capture.retention_operation_failed", "err", err)
-		return 0, fmt.Errorf("delete capture retention batch: %w", err)
 	}
 
 	return deleted, nil

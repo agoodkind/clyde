@@ -45,7 +45,7 @@ func waitForUpstreamShapes(
 	deadline := time.Now().Add(2 * time.Second)
 
 	for {
-		shapes, err := store.ShapesForUpstream(context.Background(), upstream, time.Unix(0, 0))
+		shapes, err := store.ShapesForUpstream(context.Background(), upstream)
 		if err == nil && len(shapes) >= want {
 			return shapes
 		}
@@ -67,7 +67,7 @@ func waitForUpstreamShapes(
 // fresh read connection.
 func upstreamShapeRowCount(t *testing.T, store *capture.Store, upstream string) int {
 	t.Helper()
-	shapes, err := store.ShapesForUpstream(context.Background(), upstream, time.Unix(0, 0))
+	shapes, err := store.ShapesForUpstream(context.Background(), upstream)
 	if err != nil {
 		t.Fatalf("ShapesForUpstream: %v", err)
 	}
