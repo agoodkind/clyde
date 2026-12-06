@@ -34,6 +34,20 @@ func (s *scriptedExact) Count(context.Context, string, string) (int, error) {
 	return s.counts[len(s.counts)-1], nil
 }
 
+type scaledExact struct {
+	local  Counter
+	factor int
+	calls  int
+}
+
+func (*scaledExact) Tokenizer() string { return "scaled" }
+
+func (s *scaledExact) Count(_ context.Context, text, _ string) (int, error) {
+	s.calls++
+
+	return s.local.Estimate(text) * s.factor, nil
+}
+
 func lineBody(lines int) string {
 	var b strings.Builder
 
@@ -91,8 +105,7 @@ func TestCapToLastTokensExactErrorFallsBackToLocal(t *testing.T) {
 func TestCapToLastTokensExactShrinksOnOvershoot(t *testing.T) {
 	c := heuristicCounter{charsPerToken: 1}
 	body := lineBody(10)
-	// First authoritative count overshoots, second is within budget.
-	exact := &scriptedExact{counts: []int{12, 2}, errAt: -1}
+	exact := &scaledExact{local: c, factor: 2, calls: 0}
 	got := CapToLastTokensExact(context.Background(), body, 6, c, exact, "m").Body
 	local, _, _ := CapToLastTokens(body, 6, c)
 	if len(got) >= len(local) {
@@ -107,6 +120,26 @@ func TestCapToLastTokensExactShrinksOnOvershoot(t *testing.T) {
 
 	if exact.calls != 2 {
 		t.Fatalf("overshoot: exact called %d times, want 2", exact.calls)
+	}
+}
+
+func TestCapToLastTokensExactGrowsWhenLocalOverestimates(t *testing.T) {
+	c := heuristicCounter{charsPerToken: 1}
+	body := lineBody(10)
+	exact := &scriptedExact{counts: []int{8, 12}, errAt: -1}
+	result := CapToLastTokensExact(context.Background(), body, 12, c, exact, "m")
+	if result.Body != lineBody(6) || result.ExactTokens != 12 {
+		t.Fatalf("grow: body %q, exact tokens %d", result.Body, result.ExactTokens)
+	}
+}
+
+func TestCapToLastTokensExactKeepsVerifiedBodyWhenGrowthOvershoots(t *testing.T) {
+	c := heuristicCounter{charsPerToken: 1}
+	body := lineBody(10)
+	exact := &scriptedExact{counts: []int{8, 20}, errAt: -1}
+	result := CapToLastTokensExact(context.Background(), body, 12, c, exact, "m")
+	if result.Body != lineBody(4) || result.ExactTokens != 8 {
+		t.Fatalf("overshoot: body %q, exact tokens %d", result.Body, result.ExactTokens)
 	}
 }
 
