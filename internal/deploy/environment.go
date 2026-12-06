@@ -40,6 +40,7 @@ func rootEnvironment(lookup func(string) (string, bool)) []field {
 		"CODEX_SQLITE_HOME",
 		"CLAUDE_CONFIG_DIR",
 		"CLYDE_CURSOR_DATA_DIRS",
+		"CLYDE_GEMINI_HOME",
 		"CLYDE_ZED_DATA_DIRS",
 		"CLYDE_ANTHROPIC_LOG_PATH",
 		"CLYDE_CODEX_LOG_PATH",

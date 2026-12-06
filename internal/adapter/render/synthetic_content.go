@@ -1,6 +1,7 @@
 package render
 
 import (
+	"html"
 	"regexp"
 	"strings"
 
@@ -322,6 +323,17 @@ func FormatSyntheticContentDeltaWithRef(
 	return decorated
 }
 
+const (
+	syntheticDetailsHeader = "<details><summary>Thinking...</summary>"
+	syntheticDetailsClose  = "</details>"
+)
+
+var syntheticDetailsEscaper = strings.NewReplacer("&", "&amp;", "<", "&lt;")
+
+func formatSyntheticDetailsBody(body string) string {
+	return syntheticDetailsEscaper.Replace(body)
+}
+
 func formatSyntheticBody(spec *syntheticContentSpec, body string, leadingPrefix bool) string {
 	if !spec.QuotePrefix {
 		return body
@@ -348,6 +360,15 @@ func stripDecoration(spec *syntheticContentSpec, decorated string) string {
 	// SyntheticContentOpen ends with "\n" before the header. Drop one
 	// leading newline if present so the header match aligns.
 	body = strings.TrimPrefix(body, "\n")
+	if detailed, ok := strings.CutPrefix(body, "\n"+syntheticDetailsHeader); ok {
+		if detailed, closed := strings.CutSuffix(
+			strings.TrimSuffix(detailed, "\n"),
+			syntheticDetailsClose,
+		); closed {
+			return decodeSyntheticDetailsBody(detailed)
+		}
+	}
+
 	if spec.Header != "" {
 		body = strings.TrimPrefix(body, spec.Header)
 	}
@@ -366,6 +387,16 @@ func stripDecoration(spec *syntheticContentSpec, decorated string) string {
 	}
 
 	return body
+}
+
+func decodeSyntheticDetailsBody(body string) string {
+	const blankLine = "\n\n"
+	if len(body) >= 2*len(blankLine) &&
+		strings.HasPrefix(body, blankLine) && strings.HasSuffix(body, blankLine) {
+		return html.UnescapeString(body[len(blankLine) : len(body)-len(blankLine)])
+	}
+
+	return html.UnescapeString(strings.ReplaceAll(body, "<br>", "\n"))
 }
 
 // syntheticMatch is one envelope match found inside an assistant content

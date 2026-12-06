@@ -5,8 +5,9 @@ inspect, search, and export provider-owned transcripts without changing those
 provider files.
 
 Providers store conversations in transcript files or SQLite databases. Clyde
-opens provider databases read-only, and Cursor uses more than one store. See
-[Cursor stores](cursor/stores.md).
+opens provider databases read-only, and both Cursor and Gemini use more than
+one store. See [Cursor stores](cursor/stores.md) and
+[Gemini stores](gemini/stores.md).
 
 ## Model
 

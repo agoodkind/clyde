@@ -69,6 +69,8 @@ func TestScaledCounterRoundsUp(t *testing.T) {
 func TestFamilyFromModel(t *testing.T) {
 	cases := map[string]Family{
 		"claude-opus-4-8": FamilyClaude,
+		"gemini-4-neon":   FamilyGemini,
+		"gemini-2.5-pro":  FamilyGemini,
 		"gpt-4o":          FamilyGPT,
 		"gpt-5-codex":     FamilyGPT,
 		"o3-mini":         FamilyGPT,

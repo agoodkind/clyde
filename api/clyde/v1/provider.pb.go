@@ -35,6 +35,7 @@ const (
 	Provider_PROVIDER_CONDUCTOR     Provider = 8
 	Provider_PROVIDER_ZED           Provider = 9
 	Provider_PROVIDER_COPILOT       Provider = 10
+	Provider_PROVIDER_GEMINI        Provider = 11
 )
 
 // Enum value maps for Provider.
@@ -51,6 +52,7 @@ var (
 		8:  "PROVIDER_CONDUCTOR",
 		9:  "PROVIDER_ZED",
 		10: "PROVIDER_COPILOT",
+		11: "PROVIDER_GEMINI",
 	}
 	Provider_value = map[string]int32{
 		"PROVIDER_UNSPECIFIED":   0,
@@ -64,6 +66,7 @@ var (
 		"PROVIDER_CONDUCTOR":     8,
 		"PROVIDER_ZED":           9,
 		"PROVIDER_COPILOT":       10,
+		"PROVIDER_GEMINI":        11,
 	}
 )
 
@@ -547,7 +550,7 @@ const file_clyde_v1_daemon_provider_proto_rawDesc = "" +
 	"\x14ReloadDaemonResponse\x12'\n" +
 	"\x0fbinary_reloaded\x18\x01 \x01(\bR\x0ebinaryReloaded\x12'\n" +
 	"\x0factive_surfaces\x18\x02 \x01(\x03R\x0eactiveSurfaces\x12\x17\n" +
-	"\anew_pid\x18\x03 \x01(\x03R\x06newPid*\x80\x02\n" +
+	"\anew_pid\x18\x03 \x01(\x03R\x06newPid*\x95\x02\n" +
 	"\bProvider\x12\x18\n" +
 	"\x14PROVIDER_UNSPECIFIED\x10\x00\x12\x13\n" +
 	"\x0fPROVIDER_CLAUDE\x10\x01\x12\x12\n" +
@@ -560,7 +563,8 @@ const file_clyde_v1_daemon_provider_proto_rawDesc = "" +
 	"\x12PROVIDER_CONDUCTOR\x10\b\x12\x10\n" +
 	"\fPROVIDER_ZED\x10\t\x12\x14\n" +
 	"\x10PROVIDER_COPILOT\x10\n" +
-	"B(Z&goodkind.io/clyde/api/clyde/v1;clydev1b\x06proto3"
+	"\x12\x13\n" +
+	"\x0fPROVIDER_GEMINI\x10\vB(Z&goodkind.io/clyde/api/clyde/v1;clydev1b\x06proto3"
 
 var (
 	file_clyde_v1_daemon_provider_proto_rawDescOnce sync.Once

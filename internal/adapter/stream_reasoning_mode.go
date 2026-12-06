@@ -4,20 +4,29 @@ import (
 	"context"
 
 	adapterrender "goodkind.io/clyde/internal/adapter/render"
+	"goodkind.io/clyde/internal/config"
 )
 
 func (s *Server) streamReasoningRenderMode(
 	ctx context.Context,
-	modelOverride *bool,
+	modelOverride config.SyntheticThinkingStyle,
 ) adapterrender.ReasoningRenderMode {
-	blockquotes := modelOverride
-	if blockquotes == nil {
-		blockquotes = s.cfg.RenderSyntheticThinking
+	if ingressLabelFromContext(ctx) != "cursor" {
+		return adapterrender.ReasoningRenderModeReasoningContentOnly
 	}
 
-	if ingressLabelFromContext(ctx) == "cursor" && (blockquotes == nil || *blockquotes) {
-		return adapterrender.ReasoningRenderModeDualSurface
+	style := modelOverride
+	if style == "" {
+		style = s.cfg.SyntheticThinkingStyle.Resolve(s.cfg.RenderSyntheticThinking)
 	}
 
-	return adapterrender.ReasoningRenderModeReasoningContentOnly
+	if style == config.SyntheticThinkingDetails {
+		return adapterrender.ReasoningRenderModeDetails
+	}
+
+	if style == config.SyntheticThinkingOff {
+		return adapterrender.ReasoningRenderModeReasoningContentOnly
+	}
+
+	return adapterrender.ReasoningRenderModeDualSurface
 }

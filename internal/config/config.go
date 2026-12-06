@@ -88,8 +88,10 @@ type AdapterConfig struct {
 	// ingress=cursor while the primary Port is tagged ingress=openai.
 	// Zero (default) binds only the primary listener.
 	CursorIngressPort int `json:"cursorIngressPort,omitempty" toml:"cursor_ingress_port,omitempty"`
-	// RenderSyntheticThinking adds Markdown thinking blockquotes to streamed
-	// chat content on the Cursor BYOK listener. Omit it to enable blockquotes.
+	// SyntheticThinkingStyle selects the Cursor BYOK thinking display.
+	SyntheticThinkingStyle SyntheticThinkingStyle `json:"syntheticThinkingStyle,omitempty" toml:"synthetic_thinking_style,omitempty"`
+
+	// RenderSyntheticThinking controls blockquotes when the config omits SyntheticThinkingStyle.
 	RenderSyntheticThinking *bool `json:"renderSyntheticThinking,omitempty" toml:"render_synthetic_thinking,omitempty"`
 	// DefaultModel is the fallback when a request does not name one.
 	DefaultModel string `json:"defaultModel,omitempty" toml:"default_model,omitempty"`

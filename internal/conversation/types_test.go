@@ -47,6 +47,12 @@ func TestCopilotProviderAliasMatchesProviderIdentity(t *testing.T) {
 	}
 }
 
+func TestGeminiProviderAliasMatchesProviderIdentity(t *testing.T) {
+	if ProviderGemini.String() != "gemini" {
+		t.Fatalf("ProviderGemini = %q, want gemini", ProviderGemini.String())
+	}
+}
+
 func TestRecordJSONParsesLegacyProviderEnumValue(t *testing.T) {
 	var record Record
 	if err := json.Unmarshal([]byte(`{"provider":1}`), &record); err != nil {

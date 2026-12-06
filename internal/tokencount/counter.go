@@ -30,6 +30,8 @@ const (
 	FamilyClaude
 	// FamilyGPT counts with the exact o200k tokenizer.
 	FamilyGPT
+	// FamilyGemini counts Gemini transcripts with the o200k proxy tokenizer.
+	FamilyGemini
 )
 
 // FamilyFromModel infers a tokenizer family from a model identifier. It is a
@@ -39,6 +41,8 @@ func FamilyFromModel(model string) Family {
 	switch {
 	case strings.Contains(lower, "claude"):
 		return FamilyClaude
+	case strings.Contains(lower, "gemini"):
+		return FamilyGemini
 	case strings.Contains(lower, "gpt"),
 		strings.Contains(lower, "codex"),
 		strings.Contains(lower, "o1"),

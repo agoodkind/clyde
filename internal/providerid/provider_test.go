@@ -75,3 +75,31 @@ func TestProviderParseAndStringIncludeCopilot(t *testing.T) {
 		t.Fatalf("Copilot provider = %q, valid %v", provider.String(), provider.Valid())
 	}
 }
+
+func TestProviderParseAndStringIncludeGeminiAliases(t *testing.T) {
+	t.Parallel()
+
+	aliases := []string{
+		"gemini",
+		"gemini-cli",
+		"agy",
+		"antigravity",
+		"antigravity-cli",
+		"antigravity-ide",
+	}
+	for _, label := range aliases {
+		provider, ok := Parse(label)
+		if !ok || provider != ProviderGemini {
+			t.Fatalf("Parse(%q) = (%v, %v), want (%v, true)", label, provider, ok, ProviderGemini)
+		}
+
+		if provider.String() != "gemini" || !provider.Valid() {
+			t.Fatalf(
+				"Gemini provider for %q = %q, valid %v",
+				label,
+				provider.String(),
+				provider.Valid(),
+			)
+		}
+	}
+}

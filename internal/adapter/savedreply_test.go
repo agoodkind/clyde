@@ -35,27 +35,55 @@ func TestCursorChatReplaysCodexReasoningOutsideReplyText(t *testing.T) {
 		_, _ = w.Write([]byte(body))
 	}
 
-	listeners := startConformanceServer(t, upstream)
-	url := listeners.cursor + "/v1/chat/completions"
-
-	for _, stream := range []bool{true, false} {
+	for _, test := range []struct {
+		style   config.SyntheticThinkingStyle
+		stream  bool
+		visible string
+	}{
+		{style: config.SyntheticThinkingBlockquote, stream: true, visible: "> Checked constraints."},
+		{
+			style:   config.SyntheticThinkingBlockquote,
+			stream:  false,
+			visible: "> Checked constraints.",
+		},
+		{
+			style:   config.SyntheticThinkingDetails,
+			stream:  true,
+			visible: "</summary>\n\nChecked constraints.\n\n</details>",
+		},
+		{
+			style:   config.SyntheticThinkingDetails,
+			stream:  false,
+			visible: "</summary>\n\nChecked constraints.\n\n</details>",
+		},
+		{style: config.SyntheticThinkingOff, stream: true, visible: ""},
+		{style: config.SyntheticThinkingOff, stream: false, visible: ""},
+	} {
 		t.Run(
-			"stream="+strconv.FormatBool(stream),
+			string(test.style)+"/stream="+strconv.FormatBool(test.stream),
 			func(t *testing.T) {
+				cfg := baseConfig()
+				cfg.SyntheticThinkingStyle = test.style
+				listeners := startConformanceServerWithConfig(t, upstream, cfg)
+				url := listeners.cursor + "/v1/chat/completions"
 				const user = `{"role":"user","content":"inspect"}`
 				first := postConformance(
 					t,
 					url,
-					fmt.Sprintf(`{"model":"gpt-future","stream":%t,"messages":[%s]}`, stream, user),
+					fmt.Sprintf(
+						`{"model":"gpt-future","stream":%t,"messages":[%s]}`,
+						test.stream,
+						user,
+					),
 				)
 				if first.status != http.StatusOK {
 					t.Fatalf("initial request returned %d: %s", first.status, first.body)
 				}
 
 				drainConformanceRequest(t, upstream)
-				text := cursorReplyText(t, first.body, stream)
+				text := cursorReplyText(t, first.body, test.stream)
 				visible, _, found := replay.StripReference(text)
-				if !found || !strings.Contains(visible, "> Checked constraints.") ||
+				if !found || !strings.Contains(visible, test.visible) ||
 					!strings.HasSuffix(visible, "ok") {
 					t.Fatalf(
 						"reply did not include visible thinking, the answer and a reference: %q",
@@ -63,11 +91,14 @@ func TestCursorChatReplaysCodexReasoningOutsideReplyText(t *testing.T) {
 					)
 				}
 
-				for _, hidden := range []string{
-					"opaque-test-payload",
-					"rs_private",
-					"clyde-thinking",
-				} {
+				if test.visible == "" && visible != "ok" {
+					t.Fatalf(
+						"off mode returned assistant content %q, want only the answer",
+						visible,
+					)
+				}
+
+				for _, hidden := range []string{"opaque-test-payload", "rs_private"} {
 					if strings.Contains(text, hidden) {
 						t.Fatalf("reply contains hidden provider metadata %q", hidden)
 					}
@@ -308,6 +339,7 @@ func TestCollectedReplySavesSignedBlocksAndGeneratedNotices(t *testing.T) {
 		&response,
 		events,
 		[]runtime.UsageNotice{{Text: "quota warning"}},
+		render.ReasoningRenderModeDualSurface,
 	); err != nil {
 		t.Fatal(err)
 	}
