@@ -205,8 +205,8 @@ func (parser *Parser) scanTrajectoryRecord(
 		return emptyConversationRecord(), false
 	}
 
-	if header.ForkParentID != "" {
-		parser.recordForkParent(item.ArtifactPath, header.ForkParentID)
+	if header.ForkParentID != "" || header.TrajectoryID != "" {
+		parser.recordTrajectoryLinks(item.ArtifactPath, header.TrajectoryID, header.ForkParentID)
 	}
 
 	workspace := firstNonEmpty(header.WorkspaceRoot, firstSliceValue(item.Summary.WorkspaceRoots))
@@ -378,12 +378,23 @@ func (parser *Parser) lookupOrInferArtifact(
 	return inferArtifactFromPath(path, stamp)
 }
 
-func (parser *Parser) recordForkParent(path string, forkParentID string) {
+func (parser *Parser) recordTrajectoryLinks(
+	path string,
+	trajectoryID string,
+	forkParentID string,
+) {
 	parser.mu.Lock()
 	defer parser.mu.Unlock()
 
 	if item, exists := parser.discovered[path]; exists {
-		item.ForkParentID = forkParentID
+		if trajectoryID != "" {
+			item.TrajectoryID = trajectoryID
+		}
+
+		if forkParentID != "" {
+			item.ForkParentID = forkParentID
+		}
+
 		parser.discovered[path] = item
 	}
 }
@@ -400,6 +411,7 @@ func inferArtifactFromPath(path string, stamp conversation.FileStamp) discovered
 
 		return discoveredArtifact{
 			NativeID:          uuid,
+			TrajectoryID:      "",
 			Kind:              artifactKindTrajectoryDB,
 			ArtifactPath:      cleanPath,
 			BrainDir:          brainDir,
@@ -418,6 +430,7 @@ func inferArtifactFromPath(path string, stamp conversation.FileStamp) discovered
 
 		return discoveredArtifact{
 			NativeID:          filepath.Base(brainDir),
+			TrajectoryID:      "",
 			Kind:              artifactKindOverview,
 			ArtifactPath:      cleanPath,
 			BrainDir:          brainDir,
@@ -436,6 +449,7 @@ func inferArtifactFromPath(path string, stamp conversation.FileStamp) discovered
 
 		return discoveredArtifact{
 			NativeID:          filepath.Base(brainDir),
+			TrajectoryID:      "",
 			Kind:              artifactKindTranscript,
 			ArtifactPath:      cleanPath,
 			BrainDir:          brainDir,
@@ -453,6 +467,7 @@ func inferArtifactFromPath(path string, stamp conversation.FileStamp) discovered
 		(strings.HasSuffix(base, ".jsonl") || strings.HasSuffix(base, ".json")):
 		return discoveredArtifact{
 			NativeID:          "",
+			TrajectoryID:      "",
 			Kind:              artifactKindCLISession,
 			ArtifactPath:      cleanPath,
 			BrainDir:          "",
@@ -527,11 +542,12 @@ func normalizeTitleCandidate(raw string) string {
 		return ""
 	}
 
-	if len(collapsed) <= maxDerivedTitle {
+	runes := []rune(collapsed)
+	if len(runes) <= maxDerivedTitle {
 		return collapsed
 	}
 
-	return strings.TrimSpace(collapsed[:ellipsisCutoffLen]) + ellipsisSuffix
+	return strings.TrimSpace(string(runes[:ellipsisCutoffLen])) + ellipsisSuffix
 }
 
 func isArtifactArchived(item discoveredArtifact) bool {

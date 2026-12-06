@@ -96,6 +96,7 @@ func collectDeduplicatedTrajectoryDBs(roots []geministore.AntigravityRoot) map[s
 
 			candidate := discoveredArtifact{
 				NativeID:          uuid,
+				TrajectoryID:      "",
 				Kind:              artifactKindTrajectoryDB,
 				ArtifactPath:      dbPath,
 				BrainDir:          "",
@@ -137,24 +138,65 @@ func (parser *Parser) selectBoundedRequestCandidates(
 	}
 
 	candidates := make(map[string]string)
+	queue := make([]string, 0, maxMatchesBeforeAmbiguous)
+
 	if dbPath, ok := dbByUUID[baseUUID]; ok {
 		candidates[baseUUID] = dbPath
+		queue = append(queue, baseUUID)
 	}
 
+	forkChildren := parser.collectTrajectorySeedsAndForks(baseUUID, dbByUUID, candidates, &queue)
+
+	for len(queue) > 0 {
+		parent := queue[0]
+		queue = queue[1:]
+
+		for _, childID := range forkChildren[parent] {
+			if _, seen := candidates[childID]; seen {
+				continue
+			}
+
+			if dbPath, ok := dbByUUID[childID]; ok {
+				candidates[childID] = dbPath
+				queue = append(queue, childID)
+			}
+		}
+	}
+
+	return candidates
+}
+
+func (parser *Parser) collectTrajectorySeedsAndForks(
+	baseUUID string,
+	dbByUUID map[string]string,
+	candidates map[string]string,
+	queue *[]string,
+) map[string][]string {
 	parser.mu.Lock()
+	defer parser.mu.Unlock()
+
+	forkChildren := make(map[string][]string)
+
 	for _, item := range parser.discovered {
-		if item.Kind != artifactKindTrajectoryDB || item.ForkParentID != baseUUID {
+		if item.Kind != artifactKindTrajectoryDB {
 			continue
 		}
 
-		if dbPath, ok := dbByUUID[item.NativeID]; ok {
-			candidates[item.NativeID] = dbPath
+		if item.TrajectoryID == baseUUID {
+			if dbPath, ok := dbByUUID[item.NativeID]; ok {
+				if _, seen := candidates[item.NativeID]; !seen {
+					candidates[item.NativeID] = dbPath
+					*queue = append(*queue, item.NativeID)
+				}
+			}
+		}
+
+		if item.ForkParentID != "" {
+			forkChildren[item.ForkParentID] = append(forkChildren[item.ForkParentID], item.NativeID)
 		}
 	}
 
-	parser.mu.Unlock()
-
-	return candidates
+	return forkChildren
 }
 
 func scanTrajectoryDBsForRequest(
@@ -189,6 +231,10 @@ func scanTrajectoryDBsForRequest(
 		}
 	}
 
+	if hadError {
+		return noRequestMatch(conversation.RequestNotFoundReasonInconclusive)
+	}
+
 	if len(matches) == 1 {
 		return conversation.RequestMatch{
 			Found:                true,
@@ -197,10 +243,6 @@ func scanTrajectoryDBsForRequest(
 			Origin:               origin,
 			Reason:               conversation.RequestNotFoundReasonUnspecified,
 		}
-	}
-
-	if hadError {
-		return noRequestMatch(conversation.RequestNotFoundReasonInconclusive)
 	}
 
 	return noRequestMatch(conversation.RequestNotFoundReasonNoMatchingConversation)

@@ -103,6 +103,14 @@ func TestDiscoverDeduplicatesAcrossRoots(t *testing.T) {
 	if record.LatestRequestID != sharedUUID+"-0" {
 		t.Fatalf("record.LatestRequestID = %q, want %q", record.LatestRequestID, sharedUUID+"-0")
 	}
+
+	if record.WorkspaceRoot != "/Users/demo/repo" {
+		t.Fatalf("record.WorkspaceRoot = %q, want /Users/demo/repo", record.WorkspaceRoot)
+	}
+
+	if record.CreatedAt.IsZero() {
+		t.Fatal("record.CreatedAt is zero, want decoded timestamp")
+	}
 }
 
 func TestDiscoverAndScanLineageMetadataAndGeminiCLI(t *testing.T) {
