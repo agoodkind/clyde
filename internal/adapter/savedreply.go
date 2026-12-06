@@ -59,6 +59,7 @@ func (s *Server) saveCollectedReply(
 	response *openai.ChatResponse,
 	events []render.Event,
 	notices []adapterruntime.UsageNotice,
+	mode render.ReasoningRenderMode,
 ) error {
 	if len(response.Choices) != 1 {
 		return errReplyChoiceCount
@@ -81,12 +82,13 @@ func (s *Server) saveCollectedReply(
 		}
 	}
 
-	renderer := render.NewEventRendererWithContext(
+	renderer := render.NewEventRendererWithContextAndOptions(
 		ctx,
 		response.ID,
 		response.Model,
 		provider,
 		s.log,
+		render.EventRendererOptions{ReasoningRenderMode: mode, NativePatchRepresentation: ""},
 	)
 	content := renderer.CollectReply(events)
 	content.SetCollectedText(answer)

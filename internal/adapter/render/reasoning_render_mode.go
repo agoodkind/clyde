@@ -9,6 +9,8 @@ const (
 	// behavior: reasoning is emitted in both the synthetic content stream
 	// and the reasoning_content field.
 	ReasoningRenderModeDualSurface ReasoningRenderMode = "dual_surface"
+	// ReasoningRenderModeDetails renders collapsed HTML thinking.
+	ReasoningRenderModeDetails ReasoningRenderMode = "details"
 	// ReasoningRenderModeReasoningContentOnly emits reasoning through the
 	// reasoning_content field only and suppresses synthetic thinking
 	// marker chunks.
@@ -42,8 +44,8 @@ func normalizeNativePatchRepresentation(value NativePatchRepresentation) NativeP
 
 func normalizeReasoningRenderMode(mode ReasoningRenderMode) ReasoningRenderMode {
 	switch mode {
-	case ReasoningRenderModeReasoningContentOnly:
-		return ReasoningRenderModeReasoningContentOnly
+	case ReasoningRenderModeReasoningContentOnly, ReasoningRenderModeDetails:
+		return mode
 	case ReasoningRenderModeDualSurface, "":
 		return ReasoningRenderModeDualSurface
 	default:

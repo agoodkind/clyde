@@ -84,8 +84,8 @@ type ResolvedAlias struct {
 	WireModel    string
 	Profile      string
 	Instructions string
-	// RenderSyntheticThinking overrides the adapter setting for Cursor BYOK chat.
-	RenderSyntheticThinking *bool
+	// SyntheticThinkingStyle overrides the adapter setting for Cursor BYOK chat.
+	SyntheticThinkingStyle  config.SyntheticThinkingStyle
 	Context                 int
 	TransportLimits         map[config.AdapterModelTransport]int
 	Efforts                 []string
@@ -342,28 +342,30 @@ func resolvedFromDeclaration(
 	vision := cloneBool(profile.SupportsVision)
 
 	return ResolvedAlias{
-		Alias:                   strings.TrimSpace(alias),
-		Backend:                 backendForProvider(declaration.Provider),
-		WireModel:               declaration.WireModel + contextProfile.WireSuffix,
-		Profile:                 declaration.Profile,
-		Instructions:            declaration.Instructions,
-		RenderSyntheticThinking: cloneBool(declaration.RenderSyntheticThinking),
-		Context:                 contextProfile.Tokens,
-		TransportLimits:         transportLimits,
-		Efforts:                 efforts,
-		EffortWireValues:        effortWireValues,
-		DefaultEffort:           string(profile.DefaultEffort),
-		Effort:                  string(binding.ReasoningEffort),
-		WireEffort:              "",
-		ThinkingModes:           thinkingModes,
-		Thinking:                thinking,
-		ThinkingBudgetTokens:    thinkingBudgetTokens,
-		MaxOutputTokens:         profile.MaxOutputTokens,
-		ToolsCapability:         tools,
-		VisionCapability:        vision,
-		SupportsTools:           tools != nil && *tools,
-		SupportsVision:          vision != nil && *vision,
-		PassthroughOverride:     declaration.PassthroughOverride,
+		Alias:        strings.TrimSpace(alias),
+		Backend:      backendForProvider(declaration.Provider),
+		WireModel:    declaration.WireModel + contextProfile.WireSuffix,
+		Profile:      declaration.Profile,
+		Instructions: declaration.Instructions,
+		SyntheticThinkingStyle: declaration.SyntheticThinkingStyle.Resolve(
+			declaration.RenderSyntheticThinking,
+		),
+		Context:              contextProfile.Tokens,
+		TransportLimits:      transportLimits,
+		Efforts:              efforts,
+		EffortWireValues:     effortWireValues,
+		DefaultEffort:        string(profile.DefaultEffort),
+		Effort:               string(binding.ReasoningEffort),
+		WireEffort:           "",
+		ThinkingModes:        thinkingModes,
+		Thinking:             thinking,
+		ThinkingBudgetTokens: thinkingBudgetTokens,
+		MaxOutputTokens:      profile.MaxOutputTokens,
+		ToolsCapability:      tools,
+		VisionCapability:     vision,
+		SupportsTools:        tools != nil && *tools,
+		SupportsVision:       vision != nil && *vision,
+		PassthroughOverride:  declaration.PassthroughOverride,
 		PassthroughConfig: config.AdapterPassthroughOverride{
 			BaseURL:    "",
 			APIKey:     "",

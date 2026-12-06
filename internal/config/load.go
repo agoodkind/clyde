@@ -781,6 +781,10 @@ func applyAdapterReasoningDefaultsAndValidate(adapter *AdapterConfig) error {
 		return nil
 	}
 
+	if err := adapter.SyntheticThinkingStyle.validate("adapter"); err != nil {
+		return err
+	}
+
 	if err := adapter.Anthropic.Reasoning.InboundThinking.Validate(); err != nil {
 		return fmt.Errorf(
 			"adapter.anthropic.reasoning.inbound_thinking must be one of native_thinking_block|drop|plain_text_concat|passthrough (got %q)",

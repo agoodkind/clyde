@@ -63,8 +63,8 @@ type ResolvedModelView struct {
 	// instruction fields unchanged unless the caller supplied its own
 	// system or developer content.
 	Instructions string
-	// RenderSyntheticThinking overrides the adapter setting for Cursor BYOK chat.
-	RenderSyntheticThinking *bool
+	// SyntheticThinkingStyle overrides the adapter setting for Cursor BYOK chat.
+	SyntheticThinkingStyle config.SyntheticThinkingStyle
 	// Efforts is the list of allowed effort tiers an exact profile declared.
 	// Wildcard routes leave it empty because their capabilities are unknown.
 	Efforts []string
@@ -184,7 +184,7 @@ func Resolve(
 		Thinking:                view.Thinking,
 		ThinkingBudgetTokens:    view.ThinkingBudgetTokens,
 		Instructions:            view.Instructions,
-		RenderSyntheticThinking: view.RenderSyntheticThinking,
+		SyntheticThinkingStyle:  view.SyntheticThinkingStyle,
 		Efforts:                 view.Efforts,
 		Alias:                   view.Alias,
 		SupportsTools:           view.SupportsTools,

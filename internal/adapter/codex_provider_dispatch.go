@@ -214,7 +214,7 @@ func (s *Server) dispatchCodexProviderStream(
 		adapterrender.EventRendererOptions{
 			ReasoningRenderMode: s.streamReasoningRenderMode(
 				ctx,
-				resolvedReq.RenderSyntheticThinking,
+				resolvedReq.SyntheticThinkingStyle,
 			),
 			NativePatchRepresentation: nativePatchRepresentationForResolvedCursorRoute(resolvedReq),
 		},
@@ -386,6 +386,7 @@ func (s *Server) dispatchCodexProviderCollect(
 			&merged,
 			collector.events,
 			notices,
+			s.streamReasoningRenderMode(ctx, resolvedReq.SyntheticThinkingStyle),
 		); err != nil {
 			s.respondAdapterError(w, r, adapterErrInternal("could not save Cursor reply", err))
 

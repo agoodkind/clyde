@@ -85,6 +85,7 @@ func (s *Server) dispatchAnthropicProviderCollect(
 			&finalResponse,
 			collector.events,
 			notices,
+			s.streamReasoningRenderMode(ctx, resolvedReq.SyntheticThinkingStyle),
 		); err != nil {
 			return adapterErrInternal("could not save Cursor reply", err)
 		}
@@ -125,7 +126,7 @@ func (s *Server) dispatchAnthropicProviderStream(
 		reqID,
 		alias,
 		"anthropic",
-		resolvedReq.RenderSyntheticThinking,
+		resolvedReq.SyntheticThinkingStyle,
 	)
 	if err != nil {
 		return adapterErrInternal(err.Error(), err)
