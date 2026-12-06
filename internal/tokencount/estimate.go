@@ -31,7 +31,7 @@ func describe(family Family, model string, settings Settings) (string, Counter) 
 			model,
 			settings,
 		)
-	case FamilyGPT:
+	case FamilyGPT, FamilyGemini:
 		return "o200k", LocalCounter(family, model, settings)
 	case FamilyUnknown:
 		inferred := FamilyFromModel(model)

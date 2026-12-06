@@ -29,7 +29,7 @@ func LocalCounter(family Family, model string, s Settings) Counter {
 	switch family {
 	case FamilyClaude:
 		return scaledCounter{base: tik, factor: s.safetyFactor()}
-	case FamilyGPT:
+	case FamilyGPT, FamilyGemini:
 		return tik
 	case FamilyUnknown:
 		inferred := FamilyFromModel(model)

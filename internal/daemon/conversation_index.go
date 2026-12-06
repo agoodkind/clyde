@@ -15,6 +15,7 @@ import (
 	codexparser "goodkind.io/clyde/internal/providers/codex/parser"
 	copilotparser "goodkind.io/clyde/internal/providers/copilot/parser"
 	cursorparser "goodkind.io/clyde/internal/providers/cursor/parser"
+	geminiparser "goodkind.io/clyde/internal/providers/gemini/parser"
 	zedparser "goodkind.io/clyde/internal/providers/zed/parser"
 )
 
@@ -113,6 +114,7 @@ func newConversationRegistry() *conversation.Registry {
 	registry.Register(codexparser.New())
 	registry.Register(copilotparser.New())
 	registry.Register(cursorparser.New())
+	registry.Register(geminiparser.New())
 	registry.Register(zedparser.New())
 
 	return registry

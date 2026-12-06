@@ -251,12 +251,47 @@ const requestIDLength = 36
 // request id. Resolve consults it before reaching for a provider's live store,
 // so an ordinary missing title never triggers a store lookup. It is a check on
 // the input's shape, not on any failure the lookup produced.
+//
+// Supported shapes are a standard 36-character UUID and a UUID followed by a
+// dash-separated decimal step suffix (for example "<uuid>-0").
 func looksLikeRequestID(selector string) bool {
-	if len(selector) != requestIDLength {
+	if len(selector) < requestIDLength {
 		return false
 	}
 
-	for index, char := range selector {
+	uuidPart := selector[:requestIDLength]
+	if !isUUIDString(uuidPart) {
+		return false
+	}
+
+	if len(selector) == requestIDLength {
+		return true
+	}
+
+	if selector[requestIDLength] != '-' {
+		return false
+	}
+
+	suffix := selector[requestIDLength+1:]
+	if suffix == "" {
+		return false
+	}
+
+	for _, char := range suffix {
+		if char < '0' || char > '9' {
+			return false
+		}
+	}
+
+	return true
+}
+
+func isUUIDString(value string) bool {
+	if len(value) != requestIDLength {
+		return false
+	}
+
+	for index, char := range value {
 		switch index {
 		case 8, 13, 18, 23:
 			if char != '-' {

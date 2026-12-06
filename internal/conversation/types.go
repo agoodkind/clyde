@@ -26,6 +26,8 @@ const (
 	ProviderZed Provider = providerid.ProviderZed
 	// ProviderCopilot identifies standalone GitHub Copilot CLI event logs.
 	ProviderCopilot Provider = providerid.ProviderCopilot
+	// ProviderGemini identifies Gemini and Antigravity conversation artifacts.
+	ProviderGemini Provider = providerid.ProviderGemini
 )
 
 // Record is a derived index row for one raw provider conversation.

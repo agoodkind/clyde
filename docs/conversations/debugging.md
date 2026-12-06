@@ -78,6 +78,10 @@ classified".
   the skip counters in the daemon log say how many were withheld and why.
 - Duplicate-artifact id collisions resolve to one record; a conversation you
   cannot find may be hiding behind another artifact with the same derived id.
+- Antigravity stores can exist in `antigravity-cli`, `antigravity`, and
+  `antigravity-ide` at the same time after `.ide_migration`, and active SQLite
+  `-wal` files can store uncheckpointed rows; see
+  [Gemini stores](../gemini/stores.md) for deduplication and WAL rules.
 
 ### Rendering and projection
 
@@ -237,6 +241,9 @@ Ground truth is the artifact, and each provider shapes it differently.
 - Cursor: two stores plus agent transcript files, none complete alone; see
   [Cursor stores](../cursor/stores.md). Subagent transcripts are written
   twice, and the top-level twin carries no marker.
+- Gemini: Antigravity SQLite trajectories, brain logs, annotations, and
+  standalone Gemini CLI sessions under `~/.gemini` (or `CLYDE_GEMINI_HOME`);
+  see [Gemini stores](../gemini/stores.md).
 - Zed: threads in an application-owned SQLite database, opened read-only.
 - Time bases differ per surface: transcript timestamps are UTC, log lines are
   local time with offsets, and the MITM capture store keeps nanoseconds.
