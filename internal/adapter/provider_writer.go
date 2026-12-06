@@ -58,6 +58,7 @@ func newProviderStreamWriter(
 	reqID string,
 	modelAlias string,
 	backend string,
+	modelOverride *bool,
 ) (*providerStreamWriter, error) {
 	return newProviderStreamWriterWithOptions(
 		ctx,
@@ -66,7 +67,10 @@ func newProviderStreamWriter(
 		reqID,
 		modelAlias,
 		backend,
-		adapterrender.EventRendererOptions{ReasoningRenderMode: "", NativePatchRepresentation: ""},
+		adapterrender.EventRendererOptions{
+			ReasoningRenderMode:       s.streamReasoningRenderMode(ctx, modelOverride),
+			NativePatchRepresentation: "",
+		},
 	)
 }
 
@@ -98,7 +102,6 @@ func newProviderStreamWriterWithOptions(
 	}
 
 	flusher, _ := w.(http.Flusher)
-	renderOptions.ReasoningRenderMode = s.streamReasoningRenderMode(ctx)
 
 	writer := &providerStreamWriter{
 		reply:             nil,

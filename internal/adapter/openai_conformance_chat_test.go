@@ -119,27 +119,57 @@ func loadChatAdapterConfig(t *testing.T, setting string) (*config.Config, error)
 }
 
 func TestCursorChatStreamThinkingBlockquotes(t *testing.T) {
-	const request = `{"model":"gpt-future","stream":true,"messages":[{"role":"user","content":"hi"}]}`
+	const request = `{"model":"gpt-thinking-test","stream":true,"messages":[{"role":"user","content":"hi"}]}`
+	const model = `
+[adapter.codex]
+enabled = true
+
+[adapter.model_profiles.haiku]
+contexts = [{ name = "standard", tokens = 200000 }]
+max_output_tokens = 16000
+reasoning_efforts = ["medium"]
+default_effort = "medium"
+supports_tools = true
+supports_vision = true
+
+[adapter.models.gpt-thinking-test]
+provider = "codex"
+wire_model = "gpt-future"
+profile = "haiku"
+`
 
 	for _, test := range []struct {
-		name       string
-		setting    string
-		blockquote bool
+		name         string
+		setting      string
+		modelSetting string
+		blockquote   bool
 	}{
 		{name: "omitted", blockquote: true},
 		{name: "enabled", setting: "render_synthetic_thinking = true\n", blockquote: true},
 		{name: "disabled", setting: "render_synthetic_thinking = false\n", blockquote: false},
+		{
+			name:         "model enables",
+			setting:      "render_synthetic_thinking = false\n",
+			modelSetting: "render_synthetic_thinking = true\n",
+			blockquote:   true,
+		},
+		{
+			name:         "model disables",
+			setting:      "render_synthetic_thinking = true\n",
+			modelSetting: "render_synthetic_thinking = false\n",
+		},
 	} {
 		t.Run(
 			test.name,
 			func(t *testing.T) {
-				loaded, err := loadChatAdapterConfig(t, test.setting)
+				loaded, err := loadChatAdapterConfig(t, test.setting+model+test.modelSetting)
 				if err != nil {
 					t.Fatalf("load global config: %v", err)
 				}
 
 				cfg := baseConfig()
 				cfg.RenderSyntheticThinking = loaded.Adapter.RenderSyntheticThinking
+				cfg.Models["gpt-thinking-test"] = loaded.Adapter.Models["gpt-thinking-test"]
 				upstream := &conformanceUpstream{
 					requests: make(chan adaptercodex.HTTPTransportRequest, 1),
 					reply: func(writer http.ResponseWriter) {

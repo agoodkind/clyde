@@ -144,6 +144,9 @@ type AdapterModelDeclaration struct {
 	GeneratedAliases    AdapterModelGeneratedAliases `json:"generatedAliases,omitzero" toml:"generated_aliases,omitempty"`
 	PassthroughOverride string                       `json:"passthroughOverride,omitempty" toml:"passthrough_override,omitempty"`
 	WireProfile         string                       `json:"wireProfile,omitempty" toml:"wire_profile,omitempty"`
+
+	// RenderSyntheticThinking overrides the adapter setting for Cursor BYOK chat.
+	RenderSyntheticThinking *bool `json:"renderSyntheticThinking,omitempty" toml:"render_synthetic_thinking,omitempty"`
 }
 
 // AdapterModelAlias declares one exact alias and optional profile bindings.

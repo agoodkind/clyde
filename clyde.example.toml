@@ -397,6 +397,8 @@ advertise = true
 generated_aliases = { prefix = "clyde-gpt-5.4", advertise = true, dimensions = ["context", "reasoning_effort"] }
 
 [adapter.models."gpt-5.5"]
+# Override the adapter setting for this model and its aliases on Cursor BYOK.
+# render_synthetic_thinking = false
 provider = "codex"
 wire_model = "gpt-5.5"
 profile = "codex-272k"

@@ -212,7 +212,10 @@ func (s *Server) dispatchCodexProviderStream(
 		alias,
 		"codex",
 		adapterrender.EventRendererOptions{
-			ReasoningRenderMode:       "",
+			ReasoningRenderMode: s.streamReasoningRenderMode(
+				ctx,
+				resolvedReq.RenderSyntheticThinking,
+			),
 			NativePatchRepresentation: nativePatchRepresentationForResolvedCursorRoute(resolvedReq),
 		},
 	)

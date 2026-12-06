@@ -118,7 +118,15 @@ func (s *Server) dispatchAnthropicProviderStream(
 	resolvedReq adapterresolver.ResolvedRequest,
 ) error {
 	alias := anthropicRequestAlias(resolvedReq)
-	streamWriter, err := newProviderStreamWriter(ctx, s, w, reqID, alias, "anthropic")
+	streamWriter, err := newProviderStreamWriter(
+		ctx,
+		s,
+		w,
+		reqID,
+		alias,
+		"anthropic",
+		resolvedReq.RenderSyntheticThinking,
+	)
 	if err != nil {
 		return adapterErrInternal(err.Error(), err)
 	}
