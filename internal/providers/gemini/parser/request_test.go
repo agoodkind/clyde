@@ -122,9 +122,6 @@ func TestResolveRequestID(t *testing.T) {
 
 	if inconclusive.Found ||
 		inconclusive.Reason != conversation.RequestNotFoundReasonInconclusive {
-		t.Fatalf(
-			"inconclusive = %+v, want Found=false Reason=inconclusive",
-			inconclusive,
-		)
+		t.Fatalf("inconclusive = %+v, want Found=false Reason=inconclusive", inconclusive)
 	}
 }
