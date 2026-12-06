@@ -1523,3 +1523,195 @@ func stampedBubbleStatement(
 
 	return `INSERT INTO cursorDiskKV(key, value) VALUES ('bubbleId:` + composerID + `:` + bubbleID + `', '` + value + `')`
 }
+
+func TestResolveRequestIDLiveLookupMatchesComposerHeaderWithoutBubbles(t *testing.T) {
+	rootDir := t.TempDir()
+	t.Setenv("CLYDE_CURSOR_DATA_DIRS", rootDir)
+	t.Setenv("CLYDE_CURSOR_PROJECTS_DIRS", t.TempDir())
+
+	dbPath := filepath.Join(rootDir, "globalStorage", "state.vscdb")
+	writeCursorRequestGlobalDB(t, dbPath)
+
+	headerOnlyChatID := "aaaa2222-3333-4333-8333-aaaa22223333"
+	headerOnlyRequestID := "174a2844-95e6-4172-8124-8dee93c58b48"
+	appendCursorRequestStatements(
+		t,
+		dbPath,
+		[]string{
+			composerDataStatement(
+				headerOnlyChatID,
+				"Header Only Chat",
+				headerOnlyRequestID,
+				[]string{"b-1"},
+			),
+			bubbleStatement(headerOnlyChatID, "b-1", 1, "earlier prompt", ""),
+			composerHeaderStatement(headerOnlyChatID),
+		},
+	)
+	writeCursorRequestWorkspaceRing(
+		t,
+		rootDir,
+		"workspace-hash",
+		headerOnlyRequestID,
+		generationUnixMs,
+	)
+
+	match, err := (&Parser{}).ResolveRequestID(
+		context.Background(),
+		headerOnlyRequestID,
+		conversation.RequestLookupOptions{AllowFullScan: false},
+	)
+	if err != nil {
+		t.Fatalf("ResolveRequestID returned error: %v", err)
+	}
+
+	if !match.Found {
+		t.Fatalf("match found = false (reason %s), want live hit", match.Reason)
+	}
+
+	if match.Origin != conversation.RequestOriginLive {
+		t.Fatalf("origin = %s, want live", match.Origin)
+	}
+
+	if match.NativeConversationID != headerOnlyChatID {
+		t.Fatalf(
+			"native conversation id = %q, want %q",
+			match.NativeConversationID,
+			headerOnlyChatID,
+		)
+	}
+}
+
+func TestResolveRequestIDFullScanMatchesComposerHeaderOutsideRing(t *testing.T) {
+	rootDir := t.TempDir()
+	t.Setenv("CLYDE_CURSOR_DATA_DIRS", rootDir)
+	t.Setenv("CLYDE_CURSOR_PROJECTS_DIRS", t.TempDir())
+
+	dbPath := filepath.Join(rootDir, "globalStorage", "state.vscdb")
+	writeCursorRequestGlobalDB(t, dbPath)
+	writeCursorRequestWorkspaceDB(t, rootDir, "workspace-hash")
+
+	headerOnlyChatID := "bbbb3333-4444-4444-8444-bbbb33334444"
+	outsideRingRequestID := "274a2844-95e6-4172-8124-8dee93c58b48"
+	appendCursorRequestStatements(
+		t,
+		dbPath,
+		[]string{
+			composerDataStatement(
+				headerOnlyChatID,
+				"Header Outside Ring",
+				outsideRingRequestID,
+				[]string{"b-1"},
+			),
+			bubbleStatement(headerOnlyChatID, "b-1", 1, "earlier prompt", ""),
+			composerHeaderStatement(headerOnlyChatID),
+		},
+	)
+
+	bounded, err := (&Parser{}).ResolveRequestID(
+		context.Background(),
+		outsideRingRequestID,
+		conversation.RequestLookupOptions{AllowFullScan: false},
+	)
+	if err != nil {
+		t.Fatalf("bounded ResolveRequestID returned error: %v", err)
+	}
+
+	if bounded.Found || bounded.Reason != conversation.RequestNotFoundReasonNotRetained {
+		t.Fatalf("bounded match = %+v, want not_retained miss", bounded)
+	}
+
+	scanned, err := (&Parser{}).ResolveRequestID(
+		context.Background(),
+		outsideRingRequestID,
+		conversation.RequestLookupOptions{AllowFullScan: true},
+	)
+	if err != nil {
+		t.Fatalf("full-scan ResolveRequestID returned error: %v", err)
+	}
+
+	if !scanned.Found ||
+		scanned.Origin != conversation.RequestOriginFullScan ||
+		scanned.NativeConversationID != headerOnlyChatID {
+		t.Fatalf("full-scan match = %+v, want full_scan hit for %q", scanned, headerOnlyChatID)
+	}
+}
+
+func TestResolveRequestIDReportsInconclusiveForUndecodableComposerHeaderWithID(t *testing.T) {
+	rootDir := t.TempDir()
+	t.Setenv("CLYDE_CURSOR_DATA_DIRS", rootDir)
+	t.Setenv("CLYDE_CURSOR_PROJECTS_DIRS", t.TempDir())
+
+	dbPath := filepath.Join(rootDir, "globalStorage", "state.vscdb")
+	writeCursorRequestGlobalDB(t, dbPath)
+	writeCursorRequestWorkspaceDB(t, rootDir, "workspace-hash")
+
+	brokenChatID := "cccc4444-5555-4555-8555-cccc44445555"
+	appendCursorRequestStatements(
+		t,
+		dbPath,
+		[]string{
+			`INSERT INTO cursorDiskKV(key, value) VALUES ('composerData:` + brokenChatID +
+				`', 'not json with ` + quotedRequestID + ` inside')`,
+			composerHeaderStatement(brokenChatID),
+		},
+	)
+
+	match, err := (&Parser{}).ResolveRequestID(
+		context.Background(),
+		quotedRequestID,
+		conversation.RequestLookupOptions{AllowFullScan: false},
+	)
+	if err != nil {
+		t.Fatalf("ResolveRequestID returned error: %v", err)
+	}
+
+	if match.Found || match.Reason != conversation.RequestNotFoundReasonInconclusive {
+		t.Fatalf("match = %+v, want inconclusive miss", match)
+	}
+}
+
+func TestResolveRequestIDReportsAmbiguityWhenTwoComposerHeadersMatchID(t *testing.T) {
+	rootDir := t.TempDir()
+	t.Setenv("CLYDE_CURSOR_DATA_DIRS", rootDir)
+	t.Setenv("CLYDE_CURSOR_PROJECTS_DIRS", t.TempDir())
+
+	dbPath := filepath.Join(rootDir, "globalStorage", "state.vscdb")
+	writeCursorRequestGlobalDB(t, dbPath)
+
+	sharedRequestID := "374a2844-95e6-4172-8124-8dee93c58b48"
+	firstChatID := "dddd5555-6666-4666-8666-dddd55556666"
+	secondChatID := "eeee6666-7777-4777-8777-eeee66667777"
+	appendCursorRequestStatements(
+		t,
+		dbPath,
+		[]string{
+			composerDataStatement(firstChatID, "First", sharedRequestID, []string{"b-1"}),
+			bubbleStatement(firstChatID, "b-1", 1, "first", ""),
+			composerHeaderStatement(firstChatID),
+			composerDataStatement(secondChatID, "Second", sharedRequestID, []string{"b-2"}),
+			bubbleStatement(secondChatID, "b-2", 1, "second", ""),
+			composerHeaderStatement(secondChatID),
+		},
+	)
+	writeCursorRequestWorkspaceRing(
+		t,
+		rootDir,
+		"workspace-hash",
+		sharedRequestID,
+		generationUnixMs,
+	)
+
+	match, err := (&Parser{}).ResolveRequestID(
+		context.Background(),
+		sharedRequestID,
+		conversation.RequestLookupOptions{AllowFullScan: false},
+	)
+	if err != nil {
+		t.Fatalf("ResolveRequestID returned error: %v", err)
+	}
+
+	if match.Found || match.Reason != conversation.RequestNotFoundReasonAmbiguousConversation {
+		t.Fatalf("match = %+v, want ambiguous_conversation miss", match)
+	}
+}
