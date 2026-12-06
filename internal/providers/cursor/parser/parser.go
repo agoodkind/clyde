@@ -47,7 +47,7 @@ type discoveredArtifact struct {
 	// parent transcript is complete, so a record's origin never depends on the
 	// order candidates are scanned in.
 	Origin conversation.Origin
-	// ParentConversationID names the conversation that owns a subagent
+	// ParentConversationID is the id of the conversation that owns a subagent
 	// transcript: the id the provider stated in a resume link when there is one,
 	// otherwise the containing directory.
 	ParentConversationID string
@@ -104,8 +104,8 @@ type Parser struct {
 	resumeLinks map[string]resumeLinkCacheEntry
 	// composerStamps remembers the stamp each composer was last given, so a pass
 	// that cannot read a chat's bubbles can hand back the same stamp instead of
-	// dropping the chat. The scan's prior records cannot serve: a composer record
-	// carries no size, so rebuilding a stamp from one invents a value the chat
+	// dropping the chat. The scan's prior records cannot serve. A composer record
+	// stores no size, and rebuilding a stamp from one would invent a size the chat
 	// never had.
 	composerStamps map[string]conversation.FileStamp
 }
@@ -216,20 +216,20 @@ func (p *Parser) discover(
 // ScanRecord turns one discovered Cursor artifact into a derived Clyde record
 // without streaming the full transcript.
 //
-// A modern JSONL record carries the origin and parent that Discover resolved,
-// because classification needs the resume-link index over every parent transcript
-// and that is only complete once Discover returns.
+// A modern JSONL record takes its origin and parent from the values that Discover
+// resolved. Classification needs the resume-link index over every parent
+// transcript, and that index is complete only after Discover returns.
 //
-// Cursor writes no origin marker inside a transcript: a subagent transcript
-// carries the same top-level keys as its parent and names neither an agent nor a
+// Cursor writes no origin marker inside a transcript. A subagent transcript has
+// the same top-level keys as its parent, and it does not name an agent or a
 // parent. Classification therefore rests on path shape, corroborated by the
 // resume link where one exists. Cursor also writes a dispatched conversation's
-// transcript twice, once under the dispatching conversation's subagents/
-// directory and once as a top-level twin named by the same uuid, so a top-level
-// transcript whose uuid has a subagents/ twin in the same project is the
+// transcript twice: once under the dispatching conversation's subagents/
+// directory, and once as a top-level twin named by the same uuid. A top-level
+// transcript with a subagents/ twin of the same uuid in the same project is the
 // dispatched conversation itself and classifies as a subagent. A future Cursor
-// layout change would silently reclassify these as user conversations, which is
-// why an unexpected resume link is logged during Discover.
+// layout change would silently reclassify these as user conversations. Discover
+// logs any unexpected resume link as a warning.
 //
 // IsBackground is deliberately not read as an origin: a background composer is an
 // agent the person started, not one a conversation dispatched.
@@ -277,10 +277,10 @@ func (p *Parser) ScanRecord(path string, stamp conversation.FileStamp) (conversa
 
 		if header.FirstUserTextUncertain {
 			// The scan skipped a record it could not decode before settling on this
-			// text, so the title is the earliest user message Clyde could read rather
-			// than the conversation's first. The record carries that, but the daemon's
-			// wire record has no such field, so it does not currently reach CLI or MCP
-			// listings: inside the daemon and in this warning is where it is visible.
+			// text. The title is the earliest user message Clyde could read, not the
+			// conversation's first. The record stores that flag, but the daemon's wire
+			// record has no such field, and the CLI and MCP listings do not show it.
+			// The flag is visible inside the daemon and in this warning.
 			slog.Warn(
 				"providers.cursor.parser.title_from_incomplete_header",
 				"concern",
@@ -325,8 +325,8 @@ func (p *Parser) ScanRecord(path string, stamp conversation.FileStamp) (conversa
 			// A store that could not be read established nothing, and the record
 			// built below would state an empty workspace, no archive, and no origin
 			// as though it had. The scan rebuilds its whole record set from this
-			// pass, so that record would replace a good one and, because the chat's
-			// own artifact has not changed, nothing would ever prompt a correction.
+			// pass. That record would replace a good one, and because the chat's
+			// own artifact has not changed, no later event would prompt a correction.
 			// The record already held is the better answer until the store reads.
 			return discovered.PriorRecord, true
 		}
@@ -368,8 +368,8 @@ func (p *Parser) ScanRecord(path string, stamp conversation.FileStamp) (conversa
 			UpdatedAt:      composerUpdatedAt(header),
 			SizeBytes:      0,
 			Archived:       archived,
-			// The chat header the scan already read carries the request id of the
-			// chat's latest turn, so recording it here costs no extra read. Earlier
+			// The chat header the scan already read stores the request id of the
+			// chat's latest turn. Recording it here costs no extra read. Earlier
 			// requests are not in the header and resolve through the live lookup.
 			LatestRequestID: header.LatestChatGenerationUUID,
 		}, true
@@ -533,8 +533,8 @@ func (p *Parser) discoverJSONL(
 		// A resumed conversation that is not under a subagents/ directory means the
 		// path rule no longer describes where Cursor puts these, which would
 		// otherwise go unnoticed until subagent conversations quietly returned to
-		// the index. These conversations stay user origin, so this is an early
-		// warning rather than a reclassification.
+		// the index. These conversations keep user origin. This check is an early
+		// warning, not a reclassification.
 		slog.InfoContext(
 			ctx,
 			"providers.cursor.parser.resume_link_outside_subagents_dir",
@@ -595,8 +595,9 @@ func (p *Parser) buildJSONLDiscoveredArtifact(
 
 // originFromParentConversationID reads the origin off the path shape, which is
 // the one classifier both the Discover pass and the direct resolve can apply.
-// A transcript nested under another conversation's subagents/ directory carries
-// that conversation's id here; a conversation's own transcript carries none.
+// A transcript nested under another conversation's subagents/ directory has
+// that conversation's id as its parent id. A conversation's own transcript has
+// no parent id.
 func originFromParentConversationID(parentConversationID string) conversation.Origin {
 	if parentConversationID == "" {
 		return conversation.OriginUser
@@ -1002,8 +1003,8 @@ func streamComposer(
 }
 
 // readWorkspaceRoot reads the folder a workspace is open on. A workspace stored
-// without a descriptor is a window opened on no folder, so it has no root rather
-// than an unreadable one, and saying so is not a failure worth a log line.
+// without a descriptor is a window opened on no folder. It has no root rather
+// than an unreadable one, and that state is not a failure worth a log line.
 func readWorkspaceRoot(entry cursorstore.WorkspaceEntry) string {
 	if entry.WorkspaceJSONPath == "" {
 		return ""
@@ -1118,9 +1119,9 @@ func msToTime(ms int64) time.Time {
 }
 
 // cursorSpawnLineage records the conversation that dispatched a subagent
-// transcript. Cursor names its parent either through the containing directory or
-// through a resume link, so unlike Claude the relationship is real data rather
-// than an inference, and it lands in the same typed lineage Codex and Zed use.
+// transcript. Cursor states its parent either through the containing directory or
+// through a resume link. Unlike Claude, the relationship is recorded data rather
+// than an inference, and it uses the same typed lineage that Codex and Zed use.
 func cursorSpawnLineage(parentConversationID string) *conversation.Lineage {
 	parentConversationID = strings.TrimSpace(parentConversationID)
 	if parentConversationID == "" {
