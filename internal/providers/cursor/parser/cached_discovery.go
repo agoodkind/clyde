@@ -18,11 +18,22 @@ func (p *Parser) discoverCachedSQLite(
 	ctx context.Context,
 	prior map[string]conversation.Record,
 	priorStamps map[string]conversation.FileStamp,
+	discovered map[string]discoveredArtifact,
 	seenConversationIDs map[string]bool,
 ) ([]conversation.ScanCandidate, []conversation.ScanCandidate, bool) {
 	sources, err := cursorSourceStamps(ctx)
 	if err != nil || !sameCursorSourceStamps(sources, priorStamps) {
 		return nil, nil, false
+	}
+
+	for path, artifact := range discovered {
+		if artifact.Kind != discoveredKindJSONL {
+			continue
+		}
+
+		if _, ok := prior[path]; !ok {
+			return nil, nil, false
+		}
 	}
 
 	candidates := make([]conversation.ScanCandidate, 0, len(prior))
@@ -47,6 +58,15 @@ func (p *Parser) discoverCachedSQLite(
 			},
 		)
 		seenConversationIDs[record.NativeID] = true
+	}
+
+	for path, artifact := range discovered {
+		if artifact.Kind != discoveredKindJSONL {
+			continue
+		}
+
+		artifact.LatestRequestID = prior[path].LatestRequestID
+		discovered[path] = artifact
 	}
 
 	return candidates, cursorSourceCandidates(sources), true
@@ -195,7 +215,8 @@ func (p *Parser) finishDiscovery(
 		}
 
 		candidates[i].MetadataChanged = previous.Origin != artifact.Origin ||
-			previousParent != artifact.ParentConversationID
+			previousParent != artifact.ParentConversationID ||
+			previous.LatestRequestID != artifact.LatestRequestID
 		if artifact.TranscriptHeader != nil {
 			header := artifact.TranscriptHeader
 			title := firstNonEmptyString(

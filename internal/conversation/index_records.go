@@ -106,12 +106,13 @@ func (idx *Index) recordsSnapshot() []Record {
 }
 
 // recordByLatestRequestID finds the conversation with the given latest request
-// id and reports how many conversations have that id. The comparison uses the
-// whole string. A record with the id in another field does not match.
+// id and reports how many distinct conversations have that id. The comparison
+// uses the whole string. A record with the id in another field does not match.
 //
 // Duplicated conversations can share the latest request id. In one Cursor
 // store, 43 of 1,836 conversations with a latest request id shared it with
-// another conversation. The caller needs the count to detect ambiguity.
+// another conversation. The caller needs the count to detect ambiguity, while
+// twin artifact records sharing one conversation id count as one conversation.
 func recordByLatestRequestID(records []Record, requestID string) (Record, int) {
 	if requestID == "" {
 		return emptyRecord(), 0
@@ -119,6 +120,7 @@ func recordByLatestRequestID(records []Record, requestID string) (Record, int) {
 
 	first := emptyRecord()
 	carriers := 0
+	var seenIDs map[string]bool
 
 	for _, record := range records {
 		if record.LatestRequestID != requestID {
@@ -127,6 +129,25 @@ func recordByLatestRequestID(records []Record, requestID string) (Record, int) {
 
 		if carriers == 0 {
 			first = record
+			carriers = 1
+
+			continue
+		}
+
+		if record.ID != "" && record.ID == first.ID {
+			continue
+		}
+
+		if record.ID != "" {
+			if seenIDs == nil {
+				seenIDs = make(map[string]bool)
+			}
+
+			if seenIDs[record.ID] {
+				continue
+			}
+
+			seenIDs[record.ID] = true
 		}
 
 		carriers++

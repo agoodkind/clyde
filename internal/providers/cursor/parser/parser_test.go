@@ -267,7 +267,7 @@ func TestParserDiscoversScansAndStreamsCursorSources(t *testing.T) {
 // The list alone cannot decide the empty case, because it is not a complete index
 // of a chat's bubbles. Measured on a real store, 631 of 2,470 chats list no
 // references, 9 of those hold stored bubbles anyway, and one is a 2,189-message
-// agent run that never reached `conversation list` while the list decided this.
+// agent run that did not appear in `conversation list` when the list used the header alone.
 // The other 622 hold no bubble row at all and stay out.
 func TestParserAdmitsComposersByWhatTheyStoreNotByTheirHeaderList(t *testing.T) {
 	rootDir := t.TempDir()
@@ -349,9 +349,9 @@ func TestParserAdmitsComposersByWhatTheyStoreNotByTheirHeaderList(t *testing.T) 
 		t.Fatal("unlisted composer stamp has no bubble-range revision")
 	}
 
-	// The stamp is the change key rather than a byte count, and this chat has no
-	// `lastUpdatedAt` for the stamp's time to track, so the key is the only thing
-	// that moves when the chat does. Retrying a turn is the case the revision alone
+	// The stamp is the change key rather than a byte count. This chat has no
+	// `lastUpdatedAt` for the stamp's time to track. Only the change key moves when
+	// the chat does. Retrying a turn is the case the revision alone
 	// cannot catch: it gives the chat a new request id while the stored bubbles and
 	// the time stay exactly as they were.
 	issued := cursorstore.ComposerHeader{
@@ -555,8 +555,7 @@ func TestDiscoverKeepsAChatWhoseStoredBubblesCannotBeRead(t *testing.T) {
 	path := BuildVirtualPath(RootHash(rootDir), VirtualKindComposer, unreadableComposerID)
 	parser := New()
 
-	// One pass that can read the chat, which is what gives the parser a stamp to
-	// fall back on.
+	// One pass reads the chat and gives the parser a stamp to fall back on.
 	writeRows(t, `'{"_v":3,"type":1,"bubbleId":"u-1","text":"the question"}'`)
 	firstPass, err := parser.Discover(context.Background(), nil)
 	if err != nil {
@@ -575,8 +574,8 @@ func TestDiscoverKeepsAChatWhoseStoredBubblesCannotBeRead(t *testing.T) {
 		t.Fatalf("the readable pass did not admit the chat: %#v", candidatePaths(firstPass))
 	}
 
-	// Then the row becomes one no pass can read, which is what a busy database or
-	// a NULL value looks like from here.
+	// Then the row becomes one that no pass can read. A busy database or a NULL
+	// value looks like this from the parser's side.
 	writeRows(t, "NULL")
 	candidates, err := parser.Discover(context.Background(), nil)
 	if err != nil {
@@ -585,7 +584,7 @@ func TestDiscoverKeepsAChatWhoseStoredBubblesCannotBeRead(t *testing.T) {
 
 	if !slices.Contains(candidatePaths(candidates), path) {
 		t.Fatalf(
-			"a chat whose bubbles could not be read was dropped from Discover: %#v",
+			"a chat with bubbles that could not be read was dropped from Discover: %#v",
 			candidatePaths(candidates),
 		)
 	}
@@ -600,7 +599,7 @@ func TestDiscoverKeepsAChatWhoseStoredBubblesCannotBeRead(t *testing.T) {
 		}
 	}
 
-	// A cold parser still knows the chat's key range holds a row. The read cannot
+	// A cold parser still finds a row in the chat's key range. The read cannot
 	// classify the row as empty, so discovery must keep the candidate and let the
 	// stream report that the stored conversation cannot be read.
 	coldCandidates, err := New().Discover(context.Background(), nil)
@@ -610,7 +609,7 @@ func TestDiscoverKeepsAChatWhoseStoredBubblesCannotBeRead(t *testing.T) {
 
 	if !slices.Contains(candidatePaths(coldCandidates), path) {
 		t.Fatalf(
-			"a cold chat whose stored row could not be classified was dropped from Discover: %#v",
+			"a cold chat with a stored row that could not be classified was dropped from Discover: %#v",
 			candidatePaths(coldCandidates),
 		)
 	}
@@ -676,7 +675,7 @@ func TestComposerRecordCarriesACreationTimeWhenCursorNeverStampedAnUpdate(t *tes
 	}
 
 	if record.UpdatedAt.IsZero() {
-		t.Fatal("UpdatedAt is the zero time, so the chat sorts below every dated conversation")
+		t.Fatal("UpdatedAt is the zero time. The chat then sorts below every dated conversation")
 	}
 
 	if !record.UpdatedAt.Equal(time.UnixMilli(1710000000400).UTC()) {
@@ -738,7 +737,7 @@ func TestComposerStampMovesWhenAnUnreferencedBubbleArrives(t *testing.T) {
 		return conversation.FileStamp{Size: 0, Mtime: time.Time{}}
 	}
 
-	// A chat whose header references one bubble, with a fixed lastUpdatedAt.
+	// A chat with a header that references one bubble and a fixed lastUpdatedAt.
 	exec(
 		t,
 		[]string{
@@ -751,7 +750,7 @@ func TestComposerStampMovesWhenAnUnreferencedBubbleArrives(t *testing.T) {
 	parser := New()
 	before := stampFor(t, parser)
 
-	// Cursor adds a bubble the header does not reference and touches neither the
+	// Cursor adds a bubble the header does not reference, and it changes neither the
 	// reference list nor lastUpdatedAt.
 	exec(
 		t,
@@ -763,7 +762,7 @@ func TestComposerStampMovesWhenAnUnreferencedBubbleArrives(t *testing.T) {
 
 	if before.Equal(after) {
 		t.Fatalf(
-			"stamp %+v is unchanged after the chat gained an unreferenced bubble, so the scan keeps the old transcript",
+			"stamp %+v is unchanged after the chat gained an unreferenced bubble, and the scan keeps the old transcript",
 			before,
 		)
 	}
@@ -828,8 +827,8 @@ func TestParserStampFollowsGlobalMetadataTimestamp(t *testing.T) {
 	renamedID := "99999999-9999-4999-8999-999999999999"
 	globalDBPath := filepath.Join(rootDir, "globalStorage", "state.vscdb")
 	// The record's own lastUpdatedAt stays at 1710000000100 while the global
-	// table has moved on to 1710000999000, which is what a rename or an archive
-	// looks like on disk.
+	// table has moved on to 1710000999000. A rename or an archive looks like this on
+	// disk.
 	createCursorParserGlobalDBWithStatements(
 		t,
 		globalDBPath,
@@ -1108,8 +1107,7 @@ func TestParserKeepsDiscoveringWhenGlobalMetadataIsUnreadable(t *testing.T) {
 		t,
 		filepath.Join(rootDir, "globalStorage", "state.vscdb"),
 		[]string{
-			// The table is present but carries none of the columns Clyde reads, which
-			// is what a Cursor schema change looks like.
+			// The table is present but has none of the columns Clyde reads. A Cursor schema change looks like this.
 			"CREATE TABLE composerHeaders(composerId TEXT PRIMARY KEY, somethingElse TEXT)",
 			`INSERT INTO composerHeaders VALUES ('` + brokenID + `', 'x')`,
 			`INSERT INTO cursorDiskKV(key, value) VALUES ('composerData:` + brokenID + `', '{"composerId":"` + brokenID + `","name":"Still Named","createdAt":1710000000000,"lastUpdatedAt":1710000000100,"fullConversationHeadersOnly":[{"bubbleId":"b1","type":1}]}')`,
@@ -1268,13 +1266,13 @@ func TestParserKeepsThePriorRecordWhenMetadataCannotBeRead(t *testing.T) {
 // TestComposerStampMovesWhenTheLatestRequestIDChanges covers an incremental
 // refresh that would otherwise reuse a stale record. Retrying a turn gives the
 // chat a new latest request id while the stored row count stays put, and
-// `lastUpdatedAt` is null on 52.5% of chats so the stamp's time is frozen for
+// `lastUpdatedAt` is null on 52.5% of chats, and the stamp's time is frozen for
 // exactly those. The record would then keep a request id the chat no longer has,
 // and resolving the new one would miss the index and fall through to the
 // provider's live store.
 //
-// It runs the scan rather than the helper, because a change key nothing reaches
-// is a change key that does not exist.
+// It runs the scan rather than the helper, because a change key that the scan
+// never reads has no effect.
 func TestComposerStampMovesWhenTheLatestRequestIDChanges(t *testing.T) {
 	rootDir := t.TempDir()
 	t.Setenv("CLYDE_CURSOR_DATA_DIRS", rootDir)
@@ -1288,8 +1286,8 @@ func TestComposerStampMovesWhenTheLatestRequestIDChanges(t *testing.T) {
 			`"fullConversationHeadersOnly":[{"bubbleId":"b-1","type":1},{"bubbleId":"b-2","type":2}]}`
 	}
 
-	// A chat whose turn count and (absent) lastUpdatedAt do not move while its
-	// latest request id does, which is what retrying a turn leaves behind.
+	// A chat with a turn count and an absent lastUpdatedAt that do not move while its
+	// latest request id does. Retrying a turn leaves this combination behind.
 	stampFor := func(t *testing.T, latestRequest string) conversation.FileStamp {
 		t.Helper()
 
@@ -1346,12 +1344,359 @@ func TestComposerStampMovesWhenTheLatestRequestIDChanges(t *testing.T) {
 	after := stampFor(t, "request-b")
 	if before.Equal(after) {
 		t.Fatalf(
-			"stamp %+v is unchanged after the chat's latest request id changed, so the scan would reuse the stale record",
+			"stamp %+v is unchanged after the chat's latest request id changed, and the scan would reuse the stale record",
 			before,
 		)
 	}
 
 	if again := stampFor(t, "request-b"); !again.Equal(after) {
 		t.Fatalf("stamp %+v then %+v for an unchanged chat, want the same stamp", after, again)
+	}
+}
+
+func TestJSONLTranscriptInheritsLatestRequestIDFromComposerHeader(t *testing.T) {
+	rootDir := t.TempDir()
+	projectsDir := t.TempDir()
+	t.Setenv("CLYDE_CURSOR_DATA_DIRS", rootDir)
+	t.Setenv("CLYDE_CURSOR_PROJECTS_DIRS", projectsDir)
+
+	chatID := "a1c1b004-e8ed-40fe-ba21-b9fe049b32fb"
+	req1 := "11111111-95e6-4172-8124-8dee93c58b48"
+	req2 := "174a2844-95e6-4172-8124-8dee93c58b48"
+	jsonlPath := writeCursorJSONLTranscript(
+		t,
+		projectsDir,
+		"Users-alice-source-configs",
+		chatID,
+		[]string{
+			`{"role":"user","message":{"content":[{"type":"text","text":"auto apply work status"}]}}`,
+			`{"role":"assistant","message":{"content":[{"type":"text","text":"checking status"}]}}`,
+		},
+	)
+
+	globalDBPath := filepath.Join(rootDir, "globalStorage", "state.vscdb")
+	writeComposerLatestGenerationDB(t, globalDBPath, chatID, req1)
+
+	parser := New()
+	candidates, err := parser.DiscoverCached(context.Background(), nil, nil)
+	if err != nil {
+		t.Fatalf("initial DiscoverCached returned error: %v", err)
+	}
+
+	prior := make(map[string]conversation.Record, len(candidates))
+	priorStamps := make(map[string]conversation.FileStamp, len(candidates))
+
+	for _, candidate := range candidates {
+		priorStamps[candidate.Path] = candidate.Stamp
+		if record, ok := parser.ScanRecord(candidate.Path, candidate.Stamp); ok {
+			prior[candidate.Path] = record
+		}
+	}
+
+	firstRecord, ok := prior[jsonlPath]
+	if !ok {
+		t.Fatalf("missing scanned JSONL record for %s", jsonlPath)
+	}
+
+	if firstRecord.ArtifactKind != artifactKindCursorAgent {
+		t.Fatalf("artifact kind = %q, want %q", firstRecord.ArtifactKind, artifactKindCursorAgent)
+	}
+
+	if firstRecord.LatestRequestID != req1 {
+		t.Fatalf("LatestRequestID = %q, want %q", firstRecord.LatestRequestID, req1)
+	}
+
+	writeComposerLatestGenerationDB(t, globalDBPath, chatID, req2)
+	writtenAt(t, globalDBPath, time.Now().Add(2*time.Second))
+
+	updatedCandidates, err := parser.DiscoverCached(context.Background(), prior, priorStamps)
+	if err != nil {
+		t.Fatalf("second DiscoverCached returned error: %v", err)
+	}
+
+	var matchedCandidate *conversation.ScanCandidate
+
+	for i := range updatedCandidates {
+		if updatedCandidates[i].Path == jsonlPath {
+			matchedCandidate = &updatedCandidates[i]
+
+			break
+		}
+	}
+
+	if matchedCandidate == nil {
+		t.Fatalf("missing JSONL candidate for %s on incremental refresh", jsonlPath)
+	}
+
+	if !matchedCandidate.MetadataChanged {
+		t.Fatal("MetadataChanged = false after latestChatGenerationUUID changed, want true")
+	}
+
+	updatedRecord, ok := parser.ScanRecord(matchedCandidate.Path, matchedCandidate.Stamp)
+	if !ok {
+		t.Fatalf("ScanRecord failed for updated JSONL %s", jsonlPath)
+	}
+
+	if updatedRecord.LatestRequestID != req2 {
+		t.Fatalf("updated LatestRequestID = %q, want %q", updatedRecord.LatestRequestID, req2)
+	}
+}
+
+func TestJSONLTranscriptPreservesLatestRequestIDAcrossCachedSQLiteAndReadFailure(t *testing.T) {
+	rootDir := t.TempDir()
+	projectsDir := t.TempDir()
+	t.Setenv("CLYDE_CURSOR_DATA_DIRS", rootDir)
+	t.Setenv("CLYDE_CURSOR_PROJECTS_DIRS", projectsDir)
+
+	chatID := "b2c2b004-e8ed-40fe-ba21-b9fe049b32fb"
+	reqID := "474a2844-95e6-4172-8124-8dee93c58b48"
+	jsonlPath := writeCursorJSONLTranscript(
+		t,
+		projectsDir,
+		"Users-alice-source-configs",
+		chatID,
+		[]string{
+			`{"role":"user","message":{"content":[{"type":"text","text":"cached check"}]}}`,
+		},
+	)
+
+	globalDBPath := filepath.Join(rootDir, "globalStorage", "state.vscdb")
+	writeComposerLatestGenerationDB(t, globalDBPath, chatID, reqID)
+
+	parser := New()
+	candidates, err := parser.DiscoverCached(context.Background(), nil, nil)
+	if err != nil {
+		t.Fatalf("initial DiscoverCached returned error: %v", err)
+	}
+
+	prior := make(map[string]conversation.Record, len(candidates))
+	priorStamps := make(map[string]conversation.FileStamp, len(candidates))
+
+	for _, candidate := range candidates {
+		priorStamps[candidate.Path] = candidate.Stamp
+		if record, ok := parser.ScanRecord(candidate.Path, candidate.Stamp); ok {
+			prior[candidate.Path] = record
+		}
+	}
+
+	// Unchanged SQLite takes the discoverCachedSQLite fast path and must keep LatestRequestID.
+	cachedCandidates, err := parser.DiscoverCached(context.Background(), prior, priorStamps)
+	if err != nil {
+		t.Fatalf("cached DiscoverCached returned error: %v", err)
+	}
+
+	for _, candidate := range cachedCandidates {
+		if candidate.Path != jsonlPath {
+			continue
+		}
+
+		if candidate.MetadataChanged {
+			t.Fatal("MetadataChanged = true on unchanged cached SQLite pass, want false")
+		}
+
+		record, ok := parser.ScanRecord(candidate.Path, candidate.Stamp)
+		if !ok || record.LatestRequestID != reqID {
+			t.Fatalf("cached ScanRecord = (%+v, %v), want LatestRequestID %q", record, ok, reqID)
+		}
+	}
+
+	// An unreadable global DB on a cold parser must preserve prior LatestRequestID.
+	if err := os.Chmod(globalDBPath, 0o000); err != nil {
+		t.Fatalf("chmod 0000 global db: %v", err)
+	}
+
+	t.Cleanup(func() { _ = os.Chmod(globalDBPath, 0o600) })
+
+	coldParser := New()
+	recoveredCandidates, err := coldParser.Discover(context.Background(), prior)
+	if err != nil {
+		t.Fatalf("Discover with unreadable global db returned error: %v", err)
+	}
+
+	for _, candidate := range recoveredCandidates {
+		if candidate.Path != jsonlPath {
+			continue
+		}
+
+		record, ok := coldParser.ScanRecord(candidate.Path, candidate.Stamp)
+		if !ok || record.LatestRequestID != reqID {
+			t.Fatalf(
+				"unreadable-db ScanRecord = (%+v, %v), want preserved LatestRequestID %q",
+				record,
+				ok,
+				reqID,
+			)
+		}
+	}
+}
+
+// TestJSONLTranscriptRefreshesLatestRequestIDAfterUnreadableGlobalDBPass covers a
+// refresh that follows a pass which could not read the global database. The
+// unreadable pass keeps the prior request ID. The source checkpoints from that pass
+// must not match on the recovery pass, because the recovery pass must read the
+// composer header again and pick up the new request ID.
+func TestJSONLTranscriptRefreshesLatestRequestIDAfterUnreadableGlobalDBPass(t *testing.T) {
+	rootDir := t.TempDir()
+	projectsDir := t.TempDir()
+	t.Setenv("CLYDE_CURSOR_DATA_DIRS", rootDir)
+	t.Setenv("CLYDE_CURSOR_PROJECTS_DIRS", projectsDir)
+
+	chatID := "c3c3b004-e8ed-40fe-ba21-b9fe049b32fb"
+	req1 := "11111111-aaaa-4aaa-8aaa-111111111111"
+	req2 := "22222222-bbbb-4bbb-8bbb-222222222222"
+	jsonlPath := writeCursorJSONLTranscript(
+		t,
+		projectsDir,
+		"Users-alice-source-configs",
+		chatID,
+		[]string{
+			`{"role":"user","message":{"content":[{"type":"text","text":"unreadable pass"}]}}`,
+		},
+	)
+
+	globalDBPath := filepath.Join(rootDir, "globalStorage", "state.vscdb")
+	writeComposerLatestGenerationDB(t, globalDBPath, chatID, req1)
+
+	parser := New()
+	firstCandidates, err := parser.DiscoverCached(context.Background(), nil, nil)
+	if err != nil {
+		t.Fatalf("initial DiscoverCached returned error: %v", err)
+	}
+
+	firstRecords, firstStamps := scanRefreshState(t, parser, firstCandidates)
+	if firstRecords[jsonlPath].LatestRequestID != req1 {
+		t.Fatalf(
+			"initial LatestRequestID = %q, want %q",
+			firstRecords[jsonlPath].LatestRequestID,
+			req1,
+		)
+	}
+
+	// The header moves to req2 while the global database becomes unreadable.
+	writeComposerLatestGenerationDB(t, globalDBPath, chatID, req2)
+	writtenAt(t, globalDBPath, time.Now().Add(2*time.Second))
+	if err := os.Chmod(globalDBPath, 0o000); err != nil {
+		t.Fatalf("chmod 0000 global db: %v", err)
+	}
+
+	t.Cleanup(func() { _ = os.Chmod(globalDBPath, 0o600) })
+
+	unreadableCandidates, err := parser.DiscoverCached(
+		context.Background(),
+		firstRecords,
+		firstStamps,
+	)
+	if err != nil {
+		t.Fatalf("unreadable-db DiscoverCached returned error: %v", err)
+	}
+
+	unreadableRecords, unreadableStamps := scanRefreshState(t, parser, unreadableCandidates)
+	if unreadableRecords[jsonlPath].LatestRequestID != req1 {
+		t.Fatalf(
+			"unreadable-pass LatestRequestID = %q, want the prior %q kept",
+			unreadableRecords[jsonlPath].LatestRequestID,
+			req1,
+		)
+	}
+
+	// The recovery pass reads the global database again and must see req2.
+	if err := os.Chmod(globalDBPath, 0o600); err != nil {
+		t.Fatalf("chmod 0600 global db: %v", err)
+	}
+
+	recoveredCandidates, err := parser.DiscoverCached(
+		context.Background(),
+		unreadableRecords,
+		unreadableStamps,
+	)
+	if err != nil {
+		t.Fatalf("recovery DiscoverCached returned error: %v", err)
+	}
+
+	var recovered *conversation.ScanCandidate
+
+	for i := range recoveredCandidates {
+		if recoveredCandidates[i].Path == jsonlPath {
+			recovered = &recoveredCandidates[i]
+
+			break
+		}
+	}
+
+	if recovered == nil {
+		t.Fatalf("missing JSONL candidate for %s on recovery pass", jsonlPath)
+	}
+
+	if !recovered.MetadataChanged {
+		t.Fatal(
+			"MetadataChanged = false on the recovery pass, want true after the header moved to req2",
+		)
+	}
+
+	record, ok := parser.ScanRecord(recovered.Path, recovered.Stamp)
+	if !ok {
+		t.Fatalf("ScanRecord failed for recovered JSONL %s", jsonlPath)
+	}
+
+	if record.LatestRequestID != req2 {
+		t.Fatalf("recovered LatestRequestID = %q, want %q", record.LatestRequestID, req2)
+	}
+}
+
+// scanRefreshState scans each candidate and returns the records and stamps keyed by
+// artifact path, in the shape DiscoverCached takes as its prior input.
+func scanRefreshState(
+	t *testing.T,
+	parser *Parser,
+	candidates []conversation.ScanCandidate,
+) (map[string]conversation.Record, map[string]conversation.FileStamp) {
+	t.Helper()
+
+	records := make(map[string]conversation.Record, len(candidates))
+	stamps := make(map[string]conversation.FileStamp, len(candidates))
+
+	for _, candidate := range candidates {
+		stamps[candidate.Path] = candidate.Stamp
+		record, ok := parser.ScanRecord(candidate.Path, candidate.Stamp)
+		if !ok {
+			continue
+		}
+
+		records[candidate.Path] = record
+	}
+
+	return records, stamps
+}
+
+func writeComposerLatestGenerationDB(
+	t *testing.T,
+	dbPath string,
+	composerID string,
+	latestRequestID string,
+) {
+	t.Helper()
+
+	if err := os.MkdirAll(filepath.Dir(dbPath), 0o755); err != nil {
+		t.Fatalf("MkdirAll global db dir: %v", err)
+	}
+
+	db, err := sql.Open("sqlite3", "file:"+dbPath+"?_busy_timeout=5000")
+	if err != nil {
+		t.Fatalf("sql.Open global db: %v", err)
+	}
+
+	defer func() { _ = db.Close() }()
+
+	composerValue := `{"composerId":"` + composerID + `","name":"Auto apply work status",` +
+		`"createdAt":1789410497331,"lastUpdatedAt":1796521797342,` +
+		`"latestChatGenerationUUID":"` + latestRequestID + `","fullConversationHeadersOnly":[]}`
+	for _, statement := range []string{
+		"CREATE TABLE IF NOT EXISTS ItemTable(key TEXT UNIQUE, value BLOB)",
+		"CREATE TABLE IF NOT EXISTS cursorDiskKV(key TEXT UNIQUE ON CONFLICT REPLACE, value BLOB)",
+		`INSERT INTO cursorDiskKV(key, value) VALUES ('composerData:` + composerID + `', '` + composerValue + `')`,
+	} {
+		if _, err := db.Exec(statement); err != nil {
+			t.Fatalf("exec %q: %v", statement, err)
+		}
 	}
 }

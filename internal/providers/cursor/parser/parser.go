@@ -47,7 +47,7 @@ type discoveredArtifact struct {
 	// parent transcript is complete, so a record's origin never depends on the
 	// order candidates are scanned in.
 	Origin conversation.Origin
-	// ParentConversationID names the conversation that owns a subagent
+	// ParentConversationID is the id of the conversation that owns a subagent
 	// transcript: the id the provider stated in a resume link when there is one,
 	// otherwise the containing directory.
 	ParentConversationID string
@@ -67,6 +67,7 @@ type discoveredArtifact struct {
 	LegacyTab        cursorstore.LegacyChatTab
 	WorkspaceRoot    string
 	TranscriptHeader *cursorjsonl.TranscriptHeader
+	LatestRequestID  string
 }
 
 func (artifact discoveredArtifact) readTranscriptHeader() (cursorjsonl.TranscriptHeader, error) {
@@ -103,8 +104,8 @@ type Parser struct {
 	resumeLinks map[string]resumeLinkCacheEntry
 	// composerStamps remembers the stamp each composer was last given, so a pass
 	// that cannot read a chat's bubbles can hand back the same stamp instead of
-	// dropping the chat. The scan's prior records cannot serve: a composer record
-	// carries no size, so rebuilding a stamp from one invents a value the chat
+	// dropping the chat. The scan's prior records cannot serve. A composer record
+	// stores no size, and rebuilding a stamp from one would invent a size the chat
 	// never had.
 	composerStamps map[string]conversation.FileStamp
 }
@@ -158,6 +159,7 @@ func (p *Parser) discover(
 	candidates := make([]conversation.ScanCandidate, 0)
 	discovered := make(map[string]discoveredArtifact)
 	seenConversationIDs := make(map[string]bool)
+	jsonlPathsByConversationID := make(map[string][]string)
 
 	jsonlCandidates, err := p.discoverJSONL(
 		ctx,
@@ -165,6 +167,7 @@ func (p *Parser) discover(
 		priorStamps,
 		discovered,
 		seenConversationIDs,
+		jsonlPathsByConversationID,
 	)
 	if err != nil {
 		return nil, err
@@ -177,6 +180,7 @@ func (p *Parser) discover(
 			ctx,
 			prior,
 			priorStamps,
+			discovered,
 			seenConversationIDs,
 		); ok {
 			candidates = append(candidates, cachedCandidates...)
@@ -189,19 +193,24 @@ func (p *Parser) discover(
 	p.mu.Lock()
 	composerStamps := p.composerStamps
 	p.mu.Unlock()
-	sqliteCandidates, err := discoverSQLite(
+	sqliteCandidates, sqliteGlobalReadFailed, err := discoverSQLite(
 		ctx,
 		composerStamps,
 		prior,
 		discovered,
 		seenConversationIDs,
+		jsonlPathsByConversationID,
 	)
 	if err != nil {
 		return nil, err
 	}
 
 	candidates = append(candidates, sqliteCandidates...)
-	if useCheckpoints {
+	// A failed global read keeps the prior request IDs for JSONL records in this
+	// pass. Source checkpoints are skipped in that case. The next DiscoverCached
+	// pass finds no matching checkpoints and runs a full discovery, which reads
+	// the composer headers again.
+	if useCheckpoints && !sqliteGlobalReadFailed {
 		candidates = append(candidates, p.sourceCheckpointCandidates(ctx)...)
 	}
 
@@ -211,20 +220,20 @@ func (p *Parser) discover(
 // ScanRecord turns one discovered Cursor artifact into a derived Clyde record
 // without streaming the full transcript.
 //
-// A modern JSONL record carries the origin and parent that Discover resolved,
-// because classification needs the resume-link index over every parent transcript
-// and that is only complete once Discover returns.
+// A modern JSONL record takes its origin and parent from the values that Discover
+// resolved. Classification needs the resume-link index over every parent
+// transcript, and that index is complete only after Discover returns.
 //
-// Cursor writes no origin marker inside a transcript: a subagent transcript
-// carries the same top-level keys as its parent and names neither an agent nor a
+// Cursor writes no origin marker inside a transcript. A subagent transcript has
+// the same top-level keys as its parent, and it does not name an agent or a
 // parent. Classification therefore rests on path shape, corroborated by the
 // resume link where one exists. Cursor also writes a dispatched conversation's
-// transcript twice, once under the dispatching conversation's subagents/
-// directory and once as a top-level twin named by the same uuid, so a top-level
-// transcript whose uuid has a subagents/ twin in the same project is the
+// transcript twice: once under the dispatching conversation's subagents/
+// directory, and once as a top-level twin named by the same uuid. A top-level
+// transcript with a subagents/ twin of the same uuid in the same project is the
 // dispatched conversation itself and classifies as a subagent. A future Cursor
-// layout change would silently reclassify these as user conversations, which is
-// why an unexpected resume link is logged during Discover.
+// layout change would silently reclassify these as user conversations. Discover
+// logs any unexpected resume link as a warning.
 //
 // IsBackground is deliberately not read as an origin: a background composer is an
 // agent the person started, not one a conversation dispatched.
@@ -272,10 +281,10 @@ func (p *Parser) ScanRecord(path string, stamp conversation.FileStamp) (conversa
 
 		if header.FirstUserTextUncertain {
 			// The scan skipped a record it could not decode before settling on this
-			// text, so the title is the earliest user message Clyde could read rather
-			// than the conversation's first. The record carries that, but the daemon's
-			// wire record has no such field, so it does not currently reach CLI or MCP
-			// listings: inside the daemon and in this warning is where it is visible.
+			// text. The title is the earliest user message Clyde could read, not the
+			// conversation's first. The record stores that flag, but the daemon's wire
+			// record has no such field, and the CLI and MCP listings do not show it.
+			// The flag is visible inside the daemon and in this warning.
 			slog.Warn(
 				"providers.cursor.parser.title_from_incomplete_header",
 				"concern",
@@ -311,16 +320,17 @@ func (p *Parser) ScanRecord(path string, stamp conversation.FileStamp) (conversa
 			UpdatedAt:      stamp.Mtime,
 			SizeBytes:      stamp.Size,
 			Archived:       false,
-			// Cursor's agent transcripts carry no request id.
-			LatestRequestID: "",
+			// Agent transcripts do not store request ids in JSONL, so discovery copies
+			// latestChatGenerationUUID from the matching global composer header.
+			LatestRequestID: discovered.LatestRequestID,
 		}, true
 	case discoveredKindComposer:
 		if !discovered.MetadataComplete && discovered.HasPriorRecord {
 			// A store that could not be read established nothing, and the record
 			// built below would state an empty workspace, no archive, and no origin
 			// as though it had. The scan rebuilds its whole record set from this
-			// pass, so that record would replace a good one and, because the chat's
-			// own artifact has not changed, nothing would ever prompt a correction.
+			// pass. That record would replace a good one, and because the chat's
+			// own artifact has not changed, no later event would prompt a correction.
 			// The record already held is the better answer until the store reads.
 			return discovered.PriorRecord, true
 		}
@@ -362,8 +372,8 @@ func (p *Parser) ScanRecord(path string, stamp conversation.FileStamp) (conversa
 			UpdatedAt:      composerUpdatedAt(header),
 			SizeBytes:      0,
 			Archived:       archived,
-			// The chat header the scan already read carries the request id of the
-			// chat's latest turn, so recording it here costs no extra read. Earlier
+			// The chat header the scan already read stores the request id of the
+			// chat's latest turn. Recording it here costs no extra read. Earlier
 			// requests are not in the header and resolve through the live lookup.
 			LatestRequestID: header.LatestChatGenerationUUID,
 		}, true
@@ -444,6 +454,7 @@ func (p *Parser) discoverJSONL(
 	priorStamps map[string]conversation.FileStamp,
 	discovered map[string]discoveredArtifact,
 	seenConversationIDs map[string]bool,
+	jsonlPathsByConversationID map[string][]string,
 ) ([]conversation.ScanCandidate, error) {
 	roots, err := cursorjsonl.ResolveProjectRoots()
 	if err != nil {
@@ -509,50 +520,25 @@ func (p *Parser) discoverJSONL(
 				},
 			},
 		)
-		// The path shape decides whether a transcript is a subagent conversation:
-		// its own place under a subagents/ directory, or a top-level twin whose
-		// uuid appears under one in the same project. The resume link corroborates
-		// that call and supplies the parent reference when it exists, because the
-		// provider stated that link outright. A resume link that disagrees with
-		// the path is logged and otherwise ignored: acting on it alone would hide
-		// a conversation the layout says is the user's own, which is the loss this
-		// classification exists to prevent.
-		resumeParentID, resumedByAConversation := resumeLinks.parentOf(file.ConversationID)
-		parentConversationID := firstNonEmptyString(
-			file.ParentConversationID,
-			file.TwinSubagentParentID,
-		)
-		origin := originFromParentConversationID(parentConversationID)
-		switch {
-		case origin == conversation.OriginSubagent && resumedByAConversation:
-			parentConversationID = resumeParentID
-		case resumedByAConversation:
+		artifact, unexpectedResumeLink := p.buildJSONLDiscoveredArtifact(file, resumeLinks)
+		if unexpectedResumeLink {
 			unexpectedResumeLinks++
 		}
 
-		var artifact discoveredArtifact
-		artifact.Kind = discoveredKindJSONL
-		artifact.Path = file.Path
-		artifact.ConversationID = file.ConversationID
-		artifact.ProjectKey = file.ProjectKey
-		artifact.Origin = origin
-		artifact.ParentConversationID = parentConversationID
-		p.mu.Lock()
-		if cached, ok := p.resumeLinks[file.Path]; ok {
-			artifact.TranscriptHeader = &cached.header
-		}
-
-		p.mu.Unlock()
 		discovered[file.Path] = artifact
 		seenConversationIDs[file.ConversationID] = true
+		jsonlPathsByConversationID[file.ConversationID] = append(
+			jsonlPathsByConversationID[file.ConversationID],
+			file.Path,
+		)
 	}
 
 	if unexpectedResumeLinks > 0 {
 		// A resumed conversation that is not under a subagents/ directory means the
 		// path rule no longer describes where Cursor puts these, which would
 		// otherwise go unnoticed until subagent conversations quietly returned to
-		// the index. These conversations stay user origin, so this is an early
-		// warning rather than a reclassification.
+		// the index. These conversations keep user origin. This check is an early
+		// warning, not a reclassification.
 		slog.InfoContext(
 			ctx,
 			"providers.cursor.parser.resume_link_outside_subagents_dir",
@@ -568,10 +554,54 @@ func (p *Parser) discoverJSONL(
 	return candidates, nil
 }
 
+func (p *Parser) buildJSONLDiscoveredArtifact(
+	file cursorjsonl.TranscriptFile,
+	resumeLinks resumeLinkIndex,
+) (discoveredArtifact, bool) {
+	// The path shape decides whether a transcript is a subagent conversation:
+	// its own place under a subagents/ directory, or a top-level twin sharing a
+	// uuid with one in the same project. The resume link corroborates that call
+	// and supplies the parent reference when it exists, because the provider
+	// stated that link outright. A resume link that disagrees with the path is
+	// logged and otherwise ignored: acting on it alone would hide a conversation
+	// the layout says is the user's own, which is the loss this classification
+	// exists to prevent.
+	resumeParentID, resumedByAConversation := resumeLinks.parentOf(file.ConversationID)
+	parentConversationID := firstNonEmptyString(
+		file.ParentConversationID,
+		file.TwinSubagentParentID,
+	)
+	origin := originFromParentConversationID(parentConversationID)
+	unexpectedResumeLink := false
+	switch {
+	case origin == conversation.OriginSubagent && resumedByAConversation:
+		parentConversationID = resumeParentID
+	case resumedByAConversation:
+		unexpectedResumeLink = true
+	}
+
+	var artifact discoveredArtifact
+	artifact.Kind = discoveredKindJSONL
+	artifact.Path = file.Path
+	artifact.ConversationID = file.ConversationID
+	artifact.ProjectKey = file.ProjectKey
+	artifact.Origin = origin
+	artifact.ParentConversationID = parentConversationID
+	p.mu.Lock()
+	if cached, ok := p.resumeLinks[file.Path]; ok {
+		artifact.TranscriptHeader = &cached.header
+	}
+
+	p.mu.Unlock()
+
+	return artifact, unexpectedResumeLink
+}
+
 // originFromParentConversationID reads the origin off the path shape, which is
 // the one classifier both the Discover pass and the direct resolve can apply.
-// A transcript nested under another conversation's subagents/ directory carries
-// that conversation's id here; a conversation's own transcript carries none.
+// A transcript nested under another conversation's subagents/ directory has
+// that conversation's id as its parent id. A conversation's own transcript has
+// no parent id.
 func originFromParentConversationID(parentConversationID string) conversation.Origin {
 	if parentConversationID == "" {
 		return conversation.OriginUser
@@ -586,7 +616,8 @@ func discoverSQLite(
 	prior map[string]conversation.Record,
 	discovered map[string]discoveredArtifact,
 	seenConversationIDs map[string]bool,
-) ([]conversation.ScanCandidate, error) {
+	jsonlPathsByConversationID map[string][]string,
+) ([]conversation.ScanCandidate, bool, error) {
 	roots, err := cursorstore.ResolveDataRootsFromEnv(ctx)
 	if err != nil {
 		slog.WarnContext(
@@ -598,29 +629,37 @@ func discoverSQLite(
 			err,
 		)
 
-		return nil, fmt.Errorf("resolve cursor data roots: %w", err)
+		return nil, false, fmt.Errorf("resolve cursor data roots: %w", err)
 	}
 
 	candidates := make([]conversation.ScanCandidate, 0)
+	anyGlobalErr := false
 
 	for _, root := range roots {
 		inventory := cursorstore.ReadWorkspaceInventory(ctx, root)
-		candidates = append(
-			candidates,
-			discoverComposersForRoot(
-				ctx,
-				root,
-				inventory,
-				priorStamps,
-				prior,
-				discovered,
-				seenConversationIDs,
-			)...,
+		composerCandidates, rootGlobalErr := discoverComposersForRoot(
+			ctx,
+			root,
+			inventory,
+			priorStamps,
+			prior,
+			discovered,
+			seenConversationIDs,
+			jsonlPathsByConversationID,
 		)
+		if rootGlobalErr != nil {
+			anyGlobalErr = true
+		}
+
+		candidates = append(candidates, composerCandidates...)
 		candidates = append(candidates, discoverLegacyForRoot(root, inventory, discovered)...)
 	}
 
-	return candidates, nil
+	if anyGlobalErr {
+		preservePriorJSONLRequestIDs(discovered, prior, jsonlPathsByConversationID)
+	}
+
+	return candidates, anyGlobalErr, nil
 }
 
 func discoverComposersForRoot(
@@ -631,21 +670,13 @@ func discoverComposersForRoot(
 	prior map[string]conversation.Record,
 	discovered map[string]discoveredArtifact,
 	seenConversationIDs map[string]bool,
-) []conversation.ScanCandidate {
+	jsonlPathsByConversationID map[string][]string,
+) ([]conversation.ScanCandidate, error) {
 	global := cursorstore.ReadGlobalDiscovery(ctx, root.GlobalDBPath)
+	enrichJSONLRequestIDs(discovered, jsonlPathsByConversationID, global.Headers)
 
-	composerIDs := make([]string, 0, len(global.Headers))
-	for id := range global.Headers {
-		composerIDs = append(composerIDs, id)
-	}
-
-	slices.Sort(composerIDs)
-	backgroundIDs := make(map[string]bool)
-
-	for _, composer := range global.Background {
-		backgroundIDs[composer.ComposerID] = true
-	}
-
+	composerIDs := sortedComposerHeaderIDs(global.Headers)
+	backgroundIDs := backgroundComposerIDMap(global.Background)
 	metadataIndex := cursorstore.MergeWorkspaceComposerMetadata(
 		ctx,
 		root,
@@ -674,27 +705,17 @@ func discoverComposersForRoot(
 			stock.Conclusive = true
 		}
 
-		var stamp conversation.FileStamp
-		var admitted bool
-		if global.Err != nil {
-			stamp, admitted = preserveComposerAfterGlobalFailure(priorStamps[path])
-			if admitted {
-				preserved++
-			} else {
-				omitted++
-			}
-		} else {
-			stamp, admitted = composerScanStamp(
-				ctx,
-				root.GlobalDBPath,
-				composerID,
-				header,
-				priorStamps[path],
-				stock,
-				nil,
-			)
-		}
-
+		stamp, admitted := resolveComposerStamp(
+			ctx,
+			root.GlobalDBPath,
+			composerID,
+			header,
+			priorStamps[path],
+			stock,
+			global.Err,
+			&preserved,
+			&omitted,
+		)
 		if !admitted {
 			continue
 		}
@@ -722,26 +743,144 @@ func discoverComposersForRoot(
 			},
 		)
 		priorRecord, hasPriorRecord := prior[path]
-		var artifact discoveredArtifact
-		artifact.Kind = discoveredKindComposer
-		artifact.Path = path
-		artifact.MetadataComplete = metadataIndex.Err == nil && global.Err == nil
-		artifact.PriorRecord = priorRecord
-		artifact.HasPriorRecord = hasPriorRecord
-		artifact.RootDir = root.RootDir
-		artifact.ComposerID = composerID
-		artifact.ComposerHeader = header
-		artifact.ComposerInfo = info
-		artifact.HasInfo = hasInfo
-		artifact.IsBackground = backgroundIDs[composerID]
-		discovered[path] = artifact
+		discovered[path] = buildComposerDiscoveredArtifact(
+			path,
+			root.RootDir,
+			composerID,
+			header,
+			info,
+			hasInfo,
+			metadataIndex.Err == nil && global.Err == nil,
+			priorRecord,
+			hasPriorRecord,
+			backgroundIDs[composerID],
+		)
 	}
 
 	if global.Err != nil {
 		warnGlobalComposerDiscoveryFailure(ctx, root.GlobalDBPath, global.Err, preserved, omitted)
 	}
 
-	return candidates
+	return candidates, global.Err
+}
+
+func sortedComposerHeaderIDs(headers map[string]cursorstore.ComposerHeader) []string {
+	composerIDs := make([]string, 0, len(headers))
+	for id := range headers {
+		composerIDs = append(composerIDs, id)
+	}
+
+	slices.Sort(composerIDs)
+
+	return composerIDs
+}
+
+func backgroundComposerIDMap(background []cursorstore.BackgroundComposer) map[string]bool {
+	backgroundIDs := make(map[string]bool, len(background))
+	for _, composer := range background {
+		backgroundIDs[composer.ComposerID] = true
+	}
+
+	return backgroundIDs
+}
+
+func resolveComposerStamp(
+	ctx context.Context,
+	globalDBPath string,
+	composerID string,
+	header cursorstore.ComposerHeader,
+	priorStamp conversation.FileStamp,
+	stock cursorstore.ComposerBubbleStock,
+	globalErr error,
+	preserved *int,
+	omitted *int,
+) (conversation.FileStamp, bool) {
+	if globalErr != nil {
+		stamp, admitted := preserveComposerAfterGlobalFailure(priorStamp)
+		if admitted {
+			*preserved++
+		} else {
+			*omitted++
+		}
+
+		return stamp, admitted
+	}
+
+	return composerScanStamp(ctx, globalDBPath, composerID, header, priorStamp, stock, nil)
+}
+
+func buildComposerDiscoveredArtifact(
+	path string,
+	rootDir string,
+	composerID string,
+	header cursorstore.ComposerHeader,
+	info cursorstore.ComposerMetadata,
+	hasInfo bool,
+	metadataComplete bool,
+	priorRecord conversation.Record,
+	hasPriorRecord bool,
+	isBackground bool,
+) discoveredArtifact {
+	var artifact discoveredArtifact
+	artifact.Kind = discoveredKindComposer
+	artifact.Path = path
+	artifact.MetadataComplete = metadataComplete
+	artifact.PriorRecord = priorRecord
+	artifact.HasPriorRecord = hasPriorRecord
+	artifact.RootDir = rootDir
+	artifact.ComposerID = composerID
+	artifact.ComposerHeader = header
+	artifact.ComposerInfo = info
+	artifact.HasInfo = hasInfo
+	artifact.IsBackground = isBackground
+
+	return artifact
+}
+
+func enrichJSONLRequestIDs(
+	discovered map[string]discoveredArtifact,
+	jsonlPathsByConversationID map[string][]string,
+	headers map[string]cursorstore.ComposerHeader,
+) {
+	for conversationID, paths := range jsonlPathsByConversationID {
+		header, ok := headers[conversationID]
+		if !ok || header.LatestChatGenerationUUID == "" {
+			continue
+		}
+
+		for _, path := range paths {
+			artifact, exists := discovered[path]
+			if !exists || artifact.Kind != discoveredKindJSONL || artifact.LatestRequestID != "" {
+				continue
+			}
+
+			artifact.LatestRequestID = header.LatestChatGenerationUUID
+			discovered[path] = artifact
+		}
+	}
+}
+
+func preservePriorJSONLRequestIDs(
+	discovered map[string]discoveredArtifact,
+	prior map[string]conversation.Record,
+	jsonlPathsByConversationID map[string][]string,
+) {
+	for _, paths := range jsonlPathsByConversationID {
+		for _, path := range paths {
+			artifact, exists := discovered[path]
+			if !exists || artifact.Kind != discoveredKindJSONL || artifact.LatestRequestID != "" {
+				continue
+			}
+
+			previous, ok := prior[path]
+			if !ok || previous.LatestRequestID == "" {
+				continue
+			}
+
+			artifact.LatestRequestID = previous.LatestRequestID
+			discovered[path] = artifact
+		}
+	}
 }
 
 func discoverLegacyForRoot(
@@ -868,8 +1007,8 @@ func streamComposer(
 }
 
 // readWorkspaceRoot reads the folder a workspace is open on. A workspace stored
-// without a descriptor is a window opened on no folder, so it has no root rather
-// than an unreadable one, and saying so is not a failure worth a log line.
+// without a descriptor is a window opened on no folder. It has no root rather
+// than an unreadable one, and that state is not a failure worth a log line.
 func readWorkspaceRoot(entry cursorstore.WorkspaceEntry) string {
 	if entry.WorkspaceJSONPath == "" {
 		return ""
@@ -984,9 +1123,9 @@ func msToTime(ms int64) time.Time {
 }
 
 // cursorSpawnLineage records the conversation that dispatched a subagent
-// transcript. Cursor names its parent either through the containing directory or
-// through a resume link, so unlike Claude the relationship is real data rather
-// than an inference, and it lands in the same typed lineage Codex and Zed use.
+// transcript. Cursor states its parent either through the containing directory or
+// through a resume link. Unlike Claude, the relationship is recorded data rather
+// than an inference, and it uses the same typed lineage that Codex and Zed use.
 func cursorSpawnLineage(parentConversationID string) *conversation.Lineage {
 	parentConversationID = strings.TrimSpace(parentConversationID)
 	if parentConversationID == "" {

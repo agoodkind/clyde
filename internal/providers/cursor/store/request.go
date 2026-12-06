@@ -1,6 +1,7 @@
 package cursorstore
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -1074,6 +1075,153 @@ func findBubbleRequestIDInRange(
 			search.Carriers,
 			BubbleRequestRef{ComposerID: composerID, BubbleID: bubbleID},
 		)
+	}
+
+	return search, nil
+}
+
+// ComposerHeaderRequestSearch reports composer headers that record a target
+// request id in latestChatGenerationUUID, plus unreadable rows that contain
+// the target id's bytes.
+type ComposerHeaderRequestSearch struct {
+	ComposerIDs    []string
+	UnreadableRows int
+}
+
+// FindComposerHeaderRequestID checks whether one composer's `composerData:`
+// header records requestID in latestChatGenerationUUID.
+func FindComposerHeaderRequestID(
+	ctx context.Context,
+	db *sql.DB,
+	composerID string,
+	requestID string,
+) (ComposerHeaderRequestSearch, error) {
+	search := ComposerHeaderRequestSearch{ComposerIDs: nil, UnreadableRows: 0}
+
+	composerID = strings.TrimSpace(composerID)
+	requestID = strings.TrimSpace(requestID)
+	if composerID == "" || requestID == "" {
+		return search, nil
+	}
+
+	key := composerDataKey(composerID)
+	value, found, err := ReadKVValue(ctx, db, KVTableCursorDiskKV, key)
+	if err != nil {
+		slog.WarnContext(
+			ctx,
+			"providers.cursor.store.composer_header_request_read_failed",
+			"concern",
+			concern,
+			"key",
+			key,
+			"err",
+			err,
+		)
+
+		return search, fmt.Errorf(
+			"read cursor composer header %q for request id: %w",
+			composerID,
+			err,
+		)
+	}
+
+	if !found || !bytes.Contains(value, []byte(requestID)) {
+		return search, nil
+	}
+
+	header, err := DecodeComposerHeaderJSON(value)
+	if err != nil {
+		search.UnreadableRows++
+		slog.WarnContext(
+			ctx,
+			"providers.cursor.store.composer_header_request_decode_skipped",
+			"concern",
+			concern,
+			"key",
+			key,
+			"err",
+			err,
+		)
+
+		return search, nil
+	}
+
+	if header.LatestChatGenerationUUID == requestID {
+		search.ComposerIDs = append(search.ComposerIDs, composerID)
+	}
+
+	return search, nil
+}
+
+// ScanAllComposerHeadersForRequestID searches every `composerData:` row for a
+// latestChatGenerationUUID equal to requestID.
+func ScanAllComposerHeadersForRequestID(
+	ctx context.Context,
+	db *sql.DB,
+	requestID string,
+) (ComposerHeaderRequestSearch, error) {
+	search := ComposerHeaderRequestSearch{ComposerIDs: nil, UnreadableRows: 0}
+
+	requestID = strings.TrimSpace(requestID)
+	if requestID == "" {
+		return search, nil
+	}
+
+	bounds := keyRangeForPrefix(composerDataKeyPrefix)
+	rows, err := readKVRowsInKeyRange(ctx, db, KVTableCursorDiskKV, bounds, requestID)
+	if err != nil {
+		slog.WarnContext(
+			ctx,
+			"providers.cursor.store.composer_header_request_range_failed",
+			"concern",
+			concern,
+			"key_lower",
+			bounds.Lower,
+			"err",
+			err,
+		)
+
+		return search, fmt.Errorf("read cursor composer headers for request id: %w", err)
+	}
+
+	for _, row := range rows {
+		header, decodeErr := DecodeComposerHeaderJSON(row.Value)
+		if decodeErr != nil {
+			search.UnreadableRows++
+			slog.WarnContext(
+				ctx,
+				"providers.cursor.store.composer_header_request_decode_skipped",
+				"concern",
+				concern,
+				"key",
+				row.Key,
+				"err",
+				decodeErr,
+			)
+
+			continue
+		}
+
+		if header.LatestChatGenerationUUID != requestID {
+			continue
+		}
+
+		composerID, ok := strings.CutPrefix(row.Key, composerDataKeyPrefix)
+		if !ok || composerID == "" {
+			search.UnreadableRows++
+			slog.WarnContext(
+				ctx,
+				"providers.cursor.store.composer_header_request_key_unparsed",
+				"concern",
+				concern,
+				"key",
+				row.Key,
+			)
+
+			continue
+		}
+
+		search.ComposerIDs = append(search.ComposerIDs, composerID)
 	}
 
 	return search, nil

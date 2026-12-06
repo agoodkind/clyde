@@ -232,11 +232,40 @@ func resolveRequestIDInRoot(
 		)
 	}
 
+	carriers := carriersOf(search)
+
+	headerSearch, err := cursorstore.ScanAllComposerHeadersForRequestID(ctx, db, requestID)
+	if err != nil {
+		slog.WarnContext(
+			ctx,
+			"providers.cursor.parser.request_full_scan_header_failed",
+			"concern",
+			concern,
+			"path",
+			root.GlobalDBPath,
+			"request_id",
+			requestID,
+			"err",
+			err,
+		)
+
+		return conversation.RequestMatch{}, fmt.Errorf(
+			"scan cursor composer headers for request %q: %w",
+			requestID,
+			err,
+		)
+	}
+
+	carriers.unread += headerSearch.UnreadableRows
+	for _, composerID := range headerSearch.ComposerIDs {
+		carriers.add(composerID)
+	}
+
 	return matchFromCarriers(
 		ctx,
 		root,
 		requestID,
-		carriersOf(search),
+		carriers,
 		conversation.RequestOriginFullScan,
 		reason,
 	), nil
@@ -642,30 +671,66 @@ func findRequestBubbleAmongCandidates(
 	carriers.excluded += narrowing.ExcludedChats
 
 	for _, composerID := range narrowing.ComposerIDs {
-		search, err := cursorstore.FindBubbleRequestIDInComposer(ctx, db, composerID, requestID)
-		if err != nil {
-			slog.WarnContext(
-				ctx,
-				"providers.cursor.parser.composer_bubble_lookup_failed",
-				"concern",
-				concern,
-				"path",
-				root.GlobalDBPath,
-				"composer_id",
-				composerID,
-				"request_id",
-				requestID,
-				"err",
-				err,
-			)
-			carriers.unread++
-			continue
-		}
+		findRequestInComposerCandidate(ctx, root, db, composerID, requestID, carriers)
+	}
+}
 
+func findRequestInComposerCandidate(
+	ctx context.Context,
+	root cursorstore.DataRoot,
+	db *sql.DB,
+	composerID string,
+	requestID string,
+	carriers *requestCarriers,
+) {
+	search, err := cursorstore.FindBubbleRequestIDInComposer(ctx, db, composerID, requestID)
+	if err != nil {
+		slog.WarnContext(
+			ctx,
+			"providers.cursor.parser.composer_bubble_lookup_failed",
+			"concern",
+			concern,
+			"path",
+			root.GlobalDBPath,
+			"composer_id",
+			composerID,
+			"request_id",
+			requestID,
+			"err",
+			err,
+		)
+		carriers.unread++
+	} else {
 		carriers.unread += search.UnreadableRows
 		for _, ref := range search.Carriers {
 			carriers.add(ref.ComposerID)
 		}
+	}
+
+	headerSearch, err := cursorstore.FindComposerHeaderRequestID(ctx, db, composerID, requestID)
+	if err != nil {
+		slog.WarnContext(
+			ctx,
+			"providers.cursor.parser.composer_header_lookup_failed",
+			"concern",
+			concern,
+			"path",
+			root.GlobalDBPath,
+			"composer_id",
+			composerID,
+			"request_id",
+			requestID,
+			"err",
+			err,
+		)
+		carriers.unread++
+
+		return
+	}
+
+	carriers.unread += headerSearch.UnreadableRows
+	for _, matchedComposerID := range headerSearch.ComposerIDs {
+		carriers.add(matchedComposerID)
 	}
 }
 
