@@ -135,16 +135,21 @@ func (result *BubbleToolResult) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
+type bubbleErrorDetails struct {
+	RequestID string `json:"requestId"`
+}
+
 type bubbleWire struct {
-	SchemaVersion  int             `json:"_v"`
-	Type           int             `json:"type"`
-	BubbleID       string          `json:"bubbleId"`
-	Text           string          `json:"text"`
-	Thinking       BubbleThinking  `json:"thinking"`
-	ToolCall       *BubbleToolCall `json:"toolFormerData"`
-	CreatedAt      string          `json:"createdAt"`
-	ServerBubbleID string          `json:"serverBubbleId"`
-	RequestID      string          `json:"requestId"`
+	SchemaVersion  int                 `json:"_v"`
+	Type           int                 `json:"type"`
+	BubbleID       string              `json:"bubbleId"`
+	Text           string              `json:"text"`
+	Thinking       BubbleThinking      `json:"thinking"`
+	ToolCall       *BubbleToolCall     `json:"toolFormerData"`
+	CreatedAt      string              `json:"createdAt"`
+	ServerBubbleID string              `json:"serverBubbleId"`
+	RequestID      string              `json:"requestId"`
+	ErrorDetails   *bubbleErrorDetails `json:"errorDetails"`
 }
 
 // DecodeBubbleJSON decodes one Cursor bubble value. A bubble with a `_v` schema
@@ -157,6 +162,11 @@ func DecodeBubbleJSON(data []byte) (Bubble, error) {
 		return Bubble{}, CursorJSONDecodeError{Description: "bubble", Err: err}
 	}
 
+	requestID := wire.RequestID
+	if requestID == "" && wire.ErrorDetails != nil {
+		requestID = wire.ErrorDetails.RequestID
+	}
+
 	return Bubble{
 		BubbleID:       wire.BubbleID,
 		Type:           wire.Type,
@@ -166,7 +176,7 @@ func DecodeBubbleJSON(data []byte) (Bubble, error) {
 		ToolCall:       wire.ToolCall,
 		CreatedAt:      wire.CreatedAt,
 		ServerBubbleID: wire.ServerBubbleID,
-		RequestID:      wire.RequestID,
+		RequestID:      requestID,
 	}, nil
 }
 
