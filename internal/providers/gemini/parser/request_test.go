@@ -104,4 +104,27 @@ func TestResolveRequestID(t *testing.T) {
 		liveMatch.Origin != conversation.RequestOriginLive {
 		t.Fatalf("liveMatch = %+v, want Found=true NativeID=%s Origin=live", liveMatch, convC)
 	}
+
+	// An unreadable candidate database must outrank a single match so lookup
+	// returns inconclusive instead of risking a false unique match on a fork.
+	const convD = "dddddddd-dddd-4ddd-8ddd-dddddddddddd"
+	dbD := filepath.Join(cliRoot, "conversations", convD+".db")
+	writeTestFile(t, dbD, "not a sqlite database")
+
+	inconclusive, err := geminiParser.ResolveRequestID(
+		context.Background(),
+		"resp-c",
+		conversation.RequestLookupOptions{AllowFullScan: true},
+	)
+	if err != nil {
+		t.Fatalf("ResolveRequestID(inconclusive) error: %v", err)
+	}
+
+	if inconclusive.Found ||
+		inconclusive.Reason != conversation.RequestNotFoundReasonInconclusive {
+		t.Fatalf(
+			"inconclusive = %+v, want Found=false Reason=inconclusive",
+			inconclusive,
+		)
+	}
 }

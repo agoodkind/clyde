@@ -231,6 +231,9 @@ func scanTrajectoryDBsForRequest(
 		}
 	}
 
+	// An unreadable candidate database outranks a single match because that
+	// unread database might be a fork carrying the same pre-fork request ID.
+	// Returning Found: true would risk returning one copy of an ambiguous ID.
 	if hadError {
 		return noRequestMatch(conversation.RequestNotFoundReasonInconclusive)
 	}

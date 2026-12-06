@@ -938,12 +938,15 @@ func TestLooksLikeRequestID(t *testing.T) {
 			want:  false,
 		},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
+		t.Run(
+			tc.name,
+			func(t *testing.T) {
+				t.Parallel()
 
-			if got := looksLikeRequestID(tc.input); got != tc.want {
-				t.Fatalf("looksLikeRequestID(%q) = %v, want %v", tc.input, got, tc.want)
-			}
-		})
+				if got := looksLikeRequestID(tc.input); got != tc.want {
+					t.Fatalf("looksLikeRequestID(%q) = %v, want %v", tc.input, got, tc.want)
+				}
+			},
+		)
 	}
 }
