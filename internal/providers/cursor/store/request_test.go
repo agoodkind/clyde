@@ -718,3 +718,144 @@ func TestReadComposerHeaderCoverageCountsChatsThePredicateCannotReach(t *testing
 		t.Fatalf("coverage %+v reported complete while two stored chats are unreachable", coverage)
 	}
 }
+
+func TestFindComposerHeaderRequestIDMatchesExactLatestGeneration(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "state.vscdb")
+	writable, err := sql.Open("sqlite3", "file:"+dbPath+"?_busy_timeout=5000")
+	if err != nil {
+		t.Fatalf("sql.Open returned error: %v", err)
+	}
+
+	statements := []string{
+		"CREATE TABLE cursorDiskKV(key TEXT UNIQUE ON CONFLICT REPLACE, value BLOB)",
+		`INSERT INTO cursorDiskKV(key, value) VALUES ('composerData:composer-a', '{"composerId":"composer-a","name":"mentions req-target","latestChatGenerationUUID":"req-target-longer"}')`,
+		`INSERT INTO cursorDiskKV(key, value) VALUES ('composerData:composer-ab', '{"composerId":"composer-ab","name":"Match","latestChatGenerationUUID":"req-target"}')`,
+		`INSERT INTO cursorDiskKV(key, value) VALUES ('composerData:composer-corrupt-match', 'not json with req-target inside')`,
+		`INSERT INTO cursorDiskKV(key, value) VALUES ('composerData:composer-corrupt-other', 'not json with other bytes')`,
+	}
+	for _, statement := range statements {
+		if _, err := writable.Exec(statement); err != nil {
+			_ = writable.Close()
+			t.Fatalf("exec %q: %v", statement, err)
+		}
+	}
+
+	if err := writable.Close(); err != nil {
+		t.Fatalf("close writable sqlite database: %v", err)
+	}
+
+	readonly, err := OpenReadOnlyDatabase(context.Background(), dbPath)
+	if err != nil {
+		t.Fatalf("OpenReadOnlyDatabase returned error: %v", err)
+	}
+
+	t.Cleanup(func() { _ = readonly.Close() })
+
+	noMatch, err := FindComposerHeaderRequestID(
+		context.Background(),
+		readonly,
+		"composer-a",
+		"req-target",
+	)
+	if err != nil {
+		t.Fatalf("FindComposerHeaderRequestID composer-a error: %v", err)
+	}
+
+	if len(noMatch.ComposerIDs) != 0 || noMatch.UnreadableRows != 0 {
+		t.Fatalf("composer-a search = %+v, want empty match and 0 unreadable rows", noMatch)
+	}
+
+	exact, err := FindComposerHeaderRequestID(
+		context.Background(),
+		readonly,
+		"composer-ab",
+		"req-target",
+	)
+	if err != nil {
+		t.Fatalf("FindComposerHeaderRequestID composer-ab error: %v", err)
+	}
+
+	if len(exact.ComposerIDs) != 1 ||
+		exact.ComposerIDs[0] != "composer-ab" ||
+		exact.UnreadableRows != 0 {
+		t.Fatalf("composer-ab search = %+v, want [composer-ab] and 0 unreadable rows", exact)
+	}
+
+	corruptMatch, err := FindComposerHeaderRequestID(
+		context.Background(),
+		readonly,
+		"composer-corrupt-match",
+		"req-target",
+	)
+	if err != nil {
+		t.Fatalf("FindComposerHeaderRequestID corrupt-match error: %v", err)
+	}
+
+	if len(corruptMatch.ComposerIDs) != 0 || corruptMatch.UnreadableRows != 1 {
+		t.Fatalf("corrupt-match search = %+v, want 0 matches and 1 unreadable row", corruptMatch)
+	}
+
+	corruptOther, err := FindComposerHeaderRequestID(
+		context.Background(),
+		readonly,
+		"composer-corrupt-other",
+		"req-target",
+	)
+	if err != nil {
+		t.Fatalf("FindComposerHeaderRequestID corrupt-other error: %v", err)
+	}
+
+	if len(corruptOther.ComposerIDs) != 0 || corruptOther.UnreadableRows != 0 {
+		t.Fatalf("corrupt-other search = %+v, want 0 matches and 0 unreadable rows", corruptOther)
+	}
+}
+
+func TestScanAllComposerHeadersForRequestIDCrossesChats(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "state.vscdb")
+	writable, err := sql.Open("sqlite3", "file:"+dbPath+"?_busy_timeout=5000")
+	if err != nil {
+		t.Fatalf("sql.Open returned error: %v", err)
+	}
+
+	statements := []string{
+		"CREATE TABLE cursorDiskKV(key TEXT UNIQUE ON CONFLICT REPLACE, value BLOB)",
+		`INSERT INTO cursorDiskKV(key, value) VALUES ('composerData:chat-quoted', '{"composerId":"chat-quoted","name":"see req-header-only","latestChatGenerationUUID":"other"}')`,
+		`INSERT INTO cursorDiskKV(key, value) VALUES ('composerData:chat-match', '{"composerId":"chat-match","name":"Match","latestChatGenerationUUID":"req-header-only"}')`,
+		`INSERT INTO cursorDiskKV(key, value) VALUES ('composerData:chat-corrupt', 'broken json req-header-only')`,
+		`INSERT INTO cursorDiskKV(key, value) VALUES ('bubbleId:chat-other:b1', '{"requestId":"req-header-only"}')`,
+	}
+	for _, statement := range statements {
+		if _, err := writable.Exec(statement); err != nil {
+			_ = writable.Close()
+			t.Fatalf("exec %q: %v", statement, err)
+		}
+	}
+
+	if err := writable.Close(); err != nil {
+		t.Fatalf("close writable sqlite database: %v", err)
+	}
+
+	readonly, err := OpenReadOnlyDatabase(context.Background(), dbPath)
+	if err != nil {
+		t.Fatalf("OpenReadOnlyDatabase returned error: %v", err)
+	}
+
+	t.Cleanup(func() { _ = readonly.Close() })
+
+	search, err := ScanAllComposerHeadersForRequestID(
+		context.Background(),
+		readonly,
+		"req-header-only",
+	)
+	if err != nil {
+		t.Fatalf("ScanAllComposerHeadersForRequestID returned error: %v", err)
+	}
+
+	if len(search.ComposerIDs) != 1 || search.ComposerIDs[0] != "chat-match" {
+		t.Fatalf("ComposerIDs = %v, want [chat-match]", search.ComposerIDs)
+	}
+
+	if search.UnreadableRows != 1 {
+		t.Fatalf("UnreadableRows = %d, want 1", search.UnreadableRows)
+	}
+}
