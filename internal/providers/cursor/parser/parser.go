@@ -516,40 +516,11 @@ func (p *Parser) discoverJSONL(
 				},
 			},
 		)
-		// The path shape decides whether a transcript is a subagent conversation:
-		// its own place under a subagents/ directory, or a top-level twin whose
-		// uuid appears under one in the same project. The resume link corroborates
-		// that call and supplies the parent reference when it exists, because the
-		// provider stated that link outright. A resume link that disagrees with
-		// the path is logged and otherwise ignored: acting on it alone would hide
-		// a conversation the layout says is the user's own, which is the loss this
-		// classification exists to prevent.
-		resumeParentID, resumedByAConversation := resumeLinks.parentOf(file.ConversationID)
-		parentConversationID := firstNonEmptyString(
-			file.ParentConversationID,
-			file.TwinSubagentParentID,
-		)
-		origin := originFromParentConversationID(parentConversationID)
-		switch {
-		case origin == conversation.OriginSubagent && resumedByAConversation:
-			parentConversationID = resumeParentID
-		case resumedByAConversation:
+		artifact, unexpectedResumeLink := p.buildJSONLDiscoveredArtifact(file, resumeLinks)
+		if unexpectedResumeLink {
 			unexpectedResumeLinks++
 		}
 
-		var artifact discoveredArtifact
-		artifact.Kind = discoveredKindJSONL
-		artifact.Path = file.Path
-		artifact.ConversationID = file.ConversationID
-		artifact.ProjectKey = file.ProjectKey
-		artifact.Origin = origin
-		artifact.ParentConversationID = parentConversationID
-		p.mu.Lock()
-		if cached, ok := p.resumeLinks[file.Path]; ok {
-			artifact.TranscriptHeader = &cached.header
-		}
-
-		p.mu.Unlock()
 		discovered[file.Path] = artifact
 		seenConversationIDs[file.ConversationID] = true
 		jsonlPathsByConversationID[file.ConversationID] = append(
@@ -577,6 +548,49 @@ func (p *Parser) discoverJSONL(
 	}
 
 	return candidates, nil
+}
+
+func (p *Parser) buildJSONLDiscoveredArtifact(
+	file cursorjsonl.TranscriptFile,
+	resumeLinks resumeLinkIndex,
+) (discoveredArtifact, bool) {
+	// The path shape decides whether a transcript is a subagent conversation:
+	// its own place under a subagents/ directory, or a top-level twin sharing a
+	// uuid with one in the same project. The resume link corroborates that call
+	// and supplies the parent reference when it exists, because the provider
+	// stated that link outright. A resume link that disagrees with the path is
+	// logged and otherwise ignored: acting on it alone would hide a conversation
+	// the layout says is the user's own, which is the loss this classification
+	// exists to prevent.
+	resumeParentID, resumedByAConversation := resumeLinks.parentOf(file.ConversationID)
+	parentConversationID := firstNonEmptyString(
+		file.ParentConversationID,
+		file.TwinSubagentParentID,
+	)
+	origin := originFromParentConversationID(parentConversationID)
+	unexpectedResumeLink := false
+	switch {
+	case origin == conversation.OriginSubagent && resumedByAConversation:
+		parentConversationID = resumeParentID
+	case resumedByAConversation:
+		unexpectedResumeLink = true
+	}
+
+	var artifact discoveredArtifact
+	artifact.Kind = discoveredKindJSONL
+	artifact.Path = file.Path
+	artifact.ConversationID = file.ConversationID
+	artifact.ProjectKey = file.ProjectKey
+	artifact.Origin = origin
+	artifact.ParentConversationID = parentConversationID
+	p.mu.Lock()
+	if cached, ok := p.resumeLinks[file.Path]; ok {
+		artifact.TranscriptHeader = &cached.header
+	}
+
+	p.mu.Unlock()
+
+	return artifact, unexpectedResumeLink
 }
 
 // originFromParentConversationID reads the origin off the path shape, which is
@@ -656,18 +670,8 @@ func discoverComposersForRoot(
 	global := cursorstore.ReadGlobalDiscovery(ctx, root.GlobalDBPath)
 	enrichJSONLRequestIDs(discovered, jsonlPathsByConversationID, global.Headers)
 
-	composerIDs := make([]string, 0, len(global.Headers))
-	for id := range global.Headers {
-		composerIDs = append(composerIDs, id)
-	}
-
-	slices.Sort(composerIDs)
-	backgroundIDs := make(map[string]bool)
-
-	for _, composer := range global.Background {
-		backgroundIDs[composer.ComposerID] = true
-	}
-
+	composerIDs := sortedComposerHeaderIDs(global.Headers)
+	backgroundIDs := backgroundComposerIDMap(global.Background)
 	metadataIndex := cursorstore.MergeWorkspaceComposerMetadata(
 		ctx,
 		root,
@@ -696,27 +700,17 @@ func discoverComposersForRoot(
 			stock.Conclusive = true
 		}
 
-		var stamp conversation.FileStamp
-		var admitted bool
-		if global.Err != nil {
-			stamp, admitted = preserveComposerAfterGlobalFailure(priorStamps[path])
-			if admitted {
-				preserved++
-			} else {
-				omitted++
-			}
-		} else {
-			stamp, admitted = composerScanStamp(
-				ctx,
-				root.GlobalDBPath,
-				composerID,
-				header,
-				priorStamps[path],
-				stock,
-				nil,
-			)
-		}
-
+		stamp, admitted := resolveComposerStamp(
+			ctx,
+			root.GlobalDBPath,
+			composerID,
+			header,
+			priorStamps[path],
+			stock,
+			global.Err,
+			&preserved,
+			&omitted,
+		)
 		if !admitted {
 			continue
 		}
@@ -744,19 +738,18 @@ func discoverComposersForRoot(
 			},
 		)
 		priorRecord, hasPriorRecord := prior[path]
-		var artifact discoveredArtifact
-		artifact.Kind = discoveredKindComposer
-		artifact.Path = path
-		artifact.MetadataComplete = metadataIndex.Err == nil && global.Err == nil
-		artifact.PriorRecord = priorRecord
-		artifact.HasPriorRecord = hasPriorRecord
-		artifact.RootDir = root.RootDir
-		artifact.ComposerID = composerID
-		artifact.ComposerHeader = header
-		artifact.ComposerInfo = info
-		artifact.HasInfo = hasInfo
-		artifact.IsBackground = backgroundIDs[composerID]
-		discovered[path] = artifact
+		discovered[path] = buildComposerDiscoveredArtifact(
+			path,
+			root.RootDir,
+			composerID,
+			header,
+			info,
+			hasInfo,
+			metadataIndex.Err == nil && global.Err == nil,
+			priorRecord,
+			hasPriorRecord,
+			backgroundIDs[composerID],
+		)
 	}
 
 	if global.Err != nil {
@@ -764,6 +757,79 @@ func discoverComposersForRoot(
 	}
 
 	return candidates, global.Err
+}
+
+func sortedComposerHeaderIDs(headers map[string]cursorstore.ComposerHeader) []string {
+	composerIDs := make([]string, 0, len(headers))
+	for id := range headers {
+		composerIDs = append(composerIDs, id)
+	}
+
+	slices.Sort(composerIDs)
+
+	return composerIDs
+}
+
+func backgroundComposerIDMap(background []cursorstore.BackgroundComposer) map[string]bool {
+	backgroundIDs := make(map[string]bool, len(background))
+	for _, composer := range background {
+		backgroundIDs[composer.ComposerID] = true
+	}
+
+	return backgroundIDs
+}
+
+func resolveComposerStamp(
+	ctx context.Context,
+	globalDBPath string,
+	composerID string,
+	header cursorstore.ComposerHeader,
+	priorStamp conversation.FileStamp,
+	stock cursorstore.ComposerBubbleStock,
+	globalErr error,
+	preserved *int,
+	omitted *int,
+) (conversation.FileStamp, bool) {
+	if globalErr != nil {
+		stamp, admitted := preserveComposerAfterGlobalFailure(priorStamp)
+		if admitted {
+			*preserved++
+		} else {
+			*omitted++
+		}
+
+		return stamp, admitted
+	}
+
+	return composerScanStamp(ctx, globalDBPath, composerID, header, priorStamp, stock, nil)
+}
+
+func buildComposerDiscoveredArtifact(
+	path string,
+	rootDir string,
+	composerID string,
+	header cursorstore.ComposerHeader,
+	info cursorstore.ComposerMetadata,
+	hasInfo bool,
+	metadataComplete bool,
+	priorRecord conversation.Record,
+	hasPriorRecord bool,
+	isBackground bool,
+) discoveredArtifact {
+	var artifact discoveredArtifact
+	artifact.Kind = discoveredKindComposer
+	artifact.Path = path
+	artifact.MetadataComplete = metadataComplete
+	artifact.PriorRecord = priorRecord
+	artifact.HasPriorRecord = hasPriorRecord
+	artifact.RootDir = rootDir
+	artifact.ComposerID = composerID
+	artifact.ComposerHeader = header
+	artifact.ComposerInfo = info
+	artifact.HasInfo = hasInfo
+	artifact.IsBackground = isBackground
+
+	return artifact
 }
 
 func enrichJSONLRequestIDs(
