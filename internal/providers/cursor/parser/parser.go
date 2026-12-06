@@ -193,7 +193,7 @@ func (p *Parser) discover(
 	p.mu.Lock()
 	composerStamps := p.composerStamps
 	p.mu.Unlock()
-	sqliteCandidates, err := discoverSQLite(
+	sqliteCandidates, sqliteGlobalReadFailed, err := discoverSQLite(
 		ctx,
 		composerStamps,
 		prior,
@@ -206,7 +206,11 @@ func (p *Parser) discover(
 	}
 
 	candidates = append(candidates, sqliteCandidates...)
-	if useCheckpoints {
+	// A failed global read keeps the prior request IDs for JSONL records in this
+	// pass. Source checkpoints are skipped in that case. The next DiscoverCached
+	// pass finds no matching checkpoints and runs a full discovery, which reads
+	// the composer headers again.
+	if useCheckpoints && !sqliteGlobalReadFailed {
 		candidates = append(candidates, p.sourceCheckpointCandidates(ctx)...)
 	}
 
@@ -613,7 +617,7 @@ func discoverSQLite(
 	discovered map[string]discoveredArtifact,
 	seenConversationIDs map[string]bool,
 	jsonlPathsByConversationID map[string][]string,
-) ([]conversation.ScanCandidate, error) {
+) ([]conversation.ScanCandidate, bool, error) {
 	roots, err := cursorstore.ResolveDataRootsFromEnv(ctx)
 	if err != nil {
 		slog.WarnContext(
@@ -625,7 +629,7 @@ func discoverSQLite(
 			err,
 		)
 
-		return nil, fmt.Errorf("resolve cursor data roots: %w", err)
+		return nil, false, fmt.Errorf("resolve cursor data roots: %w", err)
 	}
 
 	candidates := make([]conversation.ScanCandidate, 0)
@@ -655,7 +659,7 @@ func discoverSQLite(
 		preservePriorJSONLRequestIDs(discovered, prior, jsonlPathsByConversationID)
 	}
 
-	return candidates, nil
+	return candidates, anyGlobalErr, nil
 }
 
 func discoverComposersForRoot(

@@ -1530,6 +1530,144 @@ func TestJSONLTranscriptPreservesLatestRequestIDAcrossCachedSQLiteAndReadFailure
 	}
 }
 
+// TestJSONLTranscriptRefreshesLatestRequestIDAfterUnreadableGlobalDBPass covers a
+// refresh that follows a pass which could not read the global database. The
+// unreadable pass keeps the prior request ID. The source checkpoints from that pass
+// must not match on the recovery pass, because the recovery pass must read the
+// composer header again and pick up the new request ID.
+func TestJSONLTranscriptRefreshesLatestRequestIDAfterUnreadableGlobalDBPass(t *testing.T) {
+	rootDir := t.TempDir()
+	projectsDir := t.TempDir()
+	t.Setenv("CLYDE_CURSOR_DATA_DIRS", rootDir)
+	t.Setenv("CLYDE_CURSOR_PROJECTS_DIRS", projectsDir)
+
+	chatID := "c3c3b004-e8ed-40fe-ba21-b9fe049b32fb"
+	req1 := "11111111-aaaa-4aaa-8aaa-111111111111"
+	req2 := "22222222-bbbb-4bbb-8bbb-222222222222"
+	jsonlPath := writeCursorJSONLTranscript(
+		t,
+		projectsDir,
+		"Users-alice-source-configs",
+		chatID,
+		[]string{
+			`{"role":"user","message":{"content":[{"type":"text","text":"unreadable pass"}]}}`,
+		},
+	)
+
+	globalDBPath := filepath.Join(rootDir, "globalStorage", "state.vscdb")
+	writeComposerLatestGenerationDB(t, globalDBPath, chatID, req1)
+
+	parser := New()
+	firstCandidates, err := parser.DiscoverCached(context.Background(), nil, nil)
+	if err != nil {
+		t.Fatalf("initial DiscoverCached returned error: %v", err)
+	}
+
+	firstRecords, firstStamps := scanRefreshState(t, parser, firstCandidates)
+	if firstRecords[jsonlPath].LatestRequestID != req1 {
+		t.Fatalf(
+			"initial LatestRequestID = %q, want %q",
+			firstRecords[jsonlPath].LatestRequestID,
+			req1,
+		)
+	}
+
+	// The header moves to req2 while the global database becomes unreadable.
+	writeComposerLatestGenerationDB(t, globalDBPath, chatID, req2)
+	writtenAt(t, globalDBPath, time.Now().Add(2*time.Second))
+	if err := os.Chmod(globalDBPath, 0o000); err != nil {
+		t.Fatalf("chmod 0000 global db: %v", err)
+	}
+
+	t.Cleanup(func() { _ = os.Chmod(globalDBPath, 0o600) })
+
+	unreadableCandidates, err := parser.DiscoverCached(
+		context.Background(),
+		firstRecords,
+		firstStamps,
+	)
+	if err != nil {
+		t.Fatalf("unreadable-db DiscoverCached returned error: %v", err)
+	}
+
+	unreadableRecords, unreadableStamps := scanRefreshState(t, parser, unreadableCandidates)
+	if unreadableRecords[jsonlPath].LatestRequestID != req1 {
+		t.Fatalf(
+			"unreadable-pass LatestRequestID = %q, want the prior %q kept",
+			unreadableRecords[jsonlPath].LatestRequestID,
+			req1,
+		)
+	}
+
+	// The recovery pass reads the global database again and must see req2.
+	if err := os.Chmod(globalDBPath, 0o600); err != nil {
+		t.Fatalf("chmod 0600 global db: %v", err)
+	}
+
+	recoveredCandidates, err := parser.DiscoverCached(
+		context.Background(),
+		unreadableRecords,
+		unreadableStamps,
+	)
+	if err != nil {
+		t.Fatalf("recovery DiscoverCached returned error: %v", err)
+	}
+
+	var recovered *conversation.ScanCandidate
+
+	for i := range recoveredCandidates {
+		if recoveredCandidates[i].Path == jsonlPath {
+			recovered = &recoveredCandidates[i]
+
+			break
+		}
+	}
+
+	if recovered == nil {
+		t.Fatalf("missing JSONL candidate for %s on recovery pass", jsonlPath)
+	}
+
+	if !recovered.MetadataChanged {
+		t.Fatal(
+			"MetadataChanged = false on the recovery pass, want true after the header moved to req2",
+		)
+	}
+
+	record, ok := parser.ScanRecord(recovered.Path, recovered.Stamp)
+	if !ok {
+		t.Fatalf("ScanRecord failed for recovered JSONL %s", jsonlPath)
+	}
+
+	if record.LatestRequestID != req2 {
+		t.Fatalf("recovered LatestRequestID = %q, want %q", record.LatestRequestID, req2)
+	}
+}
+
+// scanRefreshState scans each candidate and returns the records and stamps keyed by
+// artifact path, in the shape DiscoverCached takes as its prior input.
+func scanRefreshState(
+	t *testing.T,
+	parser *Parser,
+	candidates []conversation.ScanCandidate,
+) (map[string]conversation.Record, map[string]conversation.FileStamp) {
+	t.Helper()
+
+	records := make(map[string]conversation.Record, len(candidates))
+	stamps := make(map[string]conversation.FileStamp, len(candidates))
+
+	for _, candidate := range candidates {
+		stamps[candidate.Path] = candidate.Stamp
+		record, ok := parser.ScanRecord(candidate.Path, candidate.Stamp)
+		if !ok {
+			continue
+		}
+
+		records[candidate.Path] = record
+	}
+
+	return records, stamps
+}
+
 func writeComposerLatestGenerationDB(
 	t *testing.T,
 	dbPath string,
