@@ -482,6 +482,8 @@ func tokenFamilyForProvider(provider conversation.Provider) tokencount.Family {
 		return tokencount.FamilyClaude
 	case conversation.ProviderCodex:
 		return tokencount.FamilyGPT
+	case providerid.ProviderGemini:
+		return tokencount.FamilyGemini
 	case providerid.ProviderUnspecified,
 		providerid.ProviderAnthropic,
 		providerid.ProviderOpenAICompat,
@@ -490,8 +492,7 @@ func tokenFamilyForProvider(provider conversation.Provider) tokencount.Family {
 		providerid.ProviderCursor,
 		providerid.ProviderConductor,
 		providerid.ProviderZed,
-		providerid.ProviderCopilot,
-		providerid.ProviderGemini:
+		providerid.ProviderCopilot:
 		fallthrough
 	default:
 		return tokencount.FamilyUnknown

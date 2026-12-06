@@ -21,6 +21,7 @@ import (
 	"goodkind.io/clyde/internal/providers/claude/oauthcredentials"
 	codexstore "goodkind.io/clyde/internal/providers/codex/store"
 	cursorstore "goodkind.io/clyde/internal/providers/cursor/store"
+	geministore "goodkind.io/clyde/internal/providers/gemini/store"
 	zedstore "goodkind.io/clyde/internal/providers/zed/store"
 	"goodkind.io/clyde/internal/slogger"
 )
@@ -708,6 +709,11 @@ func resetProtectedDirectories(ctx context.Context, cfg *config.Config) (_ []str
 		return nil, fmt.Errorf("resolve protected Zed roots: %w", err)
 	}
 
+	geminiRoots, err := geministore.ResolveProtectedRootsFromEnv(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("resolve protected Gemini roots: %w", err)
+	}
+
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return nil, fmt.Errorf("resolve protected provider home: %w", err)
@@ -730,6 +736,8 @@ func resetProtectedDirectories(ctx context.Context, cfg *config.Config) (_ []str
 	for _, root := range zed {
 		roots = append(roots, root.RootDir)
 	}
+
+	roots = append(roots, geminiRoots...)
 
 	return roots, nil
 }

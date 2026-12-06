@@ -145,6 +145,7 @@ func TestTokenFamilyForProvider(t *testing.T) {
 	cases := map[providerid.Provider]tokencount.Family{
 		providerid.ProviderClaude: tokencount.FamilyClaude,
 		providerid.ProviderCodex:  tokencount.FamilyGPT,
+		providerid.ProviderGemini: tokencount.FamilyGemini,
 		providerid.ProviderCursor: tokencount.FamilyUnknown,
 		providerid.ProviderZed:    tokencount.FamilyUnknown,
 	}
