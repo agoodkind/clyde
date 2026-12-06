@@ -41,6 +41,7 @@ type Index struct {
 	// retained lists records of conversations with deleted transcripts. The index reads and writes these records at retainedPath.
 	retained         []Record
 	retainedPath     string
+	observedRequests observedRequestMap
 	prevRecords      map[string]Record
 	prevStamps       map[string]FileStamp
 	prevMultiStates  map[string]MultiConversationScanState
@@ -70,6 +71,7 @@ func NewIndex(registry *Registry, conversationConfig config.ConversationConfig) 
 		records:          nil,
 		retained:         nil,
 		retainedPath:     RetainedPath(),
+		observedRequests: nil,
 		prevRecords:      nil,
 		prevStamps:       nil,
 		prevMultiStates:  nil,
@@ -251,7 +253,7 @@ func (idx *Index) resolveUUIDShapedSelector(
 		return record, nil
 	}
 
-	switch record, carriers := recordByLatestRequestID(records, selector); {
+	switch record, carriers := idx.recordByIndexedRequestID(records, selector); {
 	case carriers == 1:
 		return record, nil
 	case carriers > 1:
@@ -265,6 +267,7 @@ func (idx *Index) resolveUUIDShapedSelector(
 	match := idx.resolveRequestMatch(ctx, selector, RequestLookupOptions{AllowFullScan: false})
 	if match.Found {
 		if record, ok := recordByNativeID(records, match.Provider, match.NativeConversationID); ok {
+			idx.recordObservedRequest(ctx, selector, record.ID)
 			return record, nil
 		}
 	}
@@ -275,7 +278,7 @@ func (idx *Index) resolveUUIDShapedSelector(
 		return record, nil
 	}
 
-	switch record, carriers := recordByLatestRequestID(records, selector); {
+	switch record, carriers := idx.recordByIndexedRequestID(records, selector); {
 	case carriers == 1:
 		return record, nil
 	case carriers > 1:
@@ -291,6 +294,7 @@ func (idx *Index) resolveUUIDShapedSelector(
 	}
 
 	if record, ok := recordByNativeID(records, match.Provider, match.NativeConversationID); ok {
+		idx.recordObservedRequest(ctx, selector, record.ID)
 		return record, nil
 	}
 
@@ -343,7 +347,7 @@ func (idx *Index) ResolveRequest(
 	}
 
 	records := idx.recordsSnapshot()
-	if record, carriers := recordByLatestRequestID(records, requestID); carriers == 1 {
+	if record, carriers := idx.recordByIndexedRequestID(records, requestID); carriers == 1 {
 		return foundRequestResolution(requestID, RequestOriginIndex, record), nil
 	} else if carriers > 1 {
 		return ambiguousRequestResolution(ctx, requestID, carriers), nil
@@ -354,6 +358,7 @@ func (idx *Index) ResolveRequest(
 	match := idx.resolveRequestMatch(ctx, requestID, boundedOptions)
 	if match.Found {
 		if record, ok := recordByNativeID(records, match.Provider, match.NativeConversationID); ok {
+			idx.recordObservedRequest(ctx, requestID, record.ID)
 			return foundRequestResolution(requestID, match.Origin, record), nil
 		}
 	}
@@ -362,7 +367,7 @@ func (idx *Index) ResolveRequest(
 	// because the records the miss was established over may be stale.
 	fresh := idx.refreshBeforeLookup(ctx)
 	records = idx.recordsSnapshot()
-	if record, carriers := recordByLatestRequestID(records, requestID); carriers == 1 {
+	if record, carriers := idx.recordByIndexedRequestID(records, requestID); carriers == 1 {
 		return foundRequestResolution(requestID, RequestOriginIndex, record), nil
 	} else if carriers > 1 {
 		return ambiguousRequestResolution(ctx, requestID, carriers), nil
@@ -374,6 +379,7 @@ func (idx *Index) ResolveRequest(
 
 	if match.Found {
 		if record, ok := recordByNativeID(records, match.Provider, match.NativeConversationID); ok {
+			idx.recordObservedRequest(ctx, requestID, record.ID)
 			return foundRequestResolution(requestID, match.Origin, record), nil
 		}
 
@@ -653,6 +659,7 @@ func (idx *Index) refresh(ctx context.Context, prior scanCache, reason RefreshRe
 	idx.mu.Lock()
 	previous := idx.records
 	retainedBefore := idx.retained
+	observedBefore := idx.observedRequests
 	idx.mu.Unlock()
 	// Save retained records before writing the cache. If the cache write fails, refresh returns without installing the new records in memory, and the retained file lists every deleted conversation for the next load.
 	retained, newlyRetained, retainedChanged := retainDropped(
@@ -679,6 +686,13 @@ func (idx *Index) refresh(ctx context.Context, prior scanCache, reason RefreshRe
 		)
 	}
 
+	observed, observedChanged := mergeObservedRecords(observedBefore, result.records, retained)
+	if observedChanged {
+		if err := writeObservedRequests(idx.observedRequestsPath(), observed); err != nil {
+			return err
+		}
+	}
+
 	completedAt := clock.Now()
 	if result.changed {
 		if err := writeCache(
@@ -692,7 +706,7 @@ func (idx *Index) refresh(ctx context.Context, prior scanCache, reason RefreshRe
 		}
 	}
 
-	idx.installRefreshResult(result, retained, completedAt)
+	idx.installRefreshResult(result, retained, observed, completedAt)
 	cacheChanged = result.changed
 	if result.changed {
 		idx.reportSkippedSubagents(ctx, result.records)
@@ -803,12 +817,14 @@ func (idx *Index) waitForRefresh(ctx context.Context, run *refreshRun) error {
 func (idx *Index) installRefreshResult(
 	result scanResult,
 	retained []Record,
+	observed observedRequestMap,
 	completedAt time.Time,
 ) {
 	idx.mu.Lock()
 	defer idx.mu.Unlock()
 	idx.records = result.records
 	idx.retained = retained
+	idx.observedRequests = observed
 	idx.prevRecords = recordsByPath(result.records)
 	idx.prevStamps = result.stamps
 	idx.prevMultiStates = result.multiStates
@@ -868,8 +884,16 @@ func (idx *Index) loadOnce() error {
 		return err
 	}
 
+	observed, err := readObservedRequests(idx.observedRequestsPath())
+	if err != nil {
+		return err
+	}
+
+	observed, _ = mergeObservedRecords(observed, cache.Records, retained)
+
 	idx.records = cache.Records
 	idx.retained = retained
+	idx.observedRequests = observed
 	idx.prevRecords = recordsByPath(cache.Records)
 	idx.prevStamps = cache.Stamps
 	idx.prevMultiStates = cache.MultiStates

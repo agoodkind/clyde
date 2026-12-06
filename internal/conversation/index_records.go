@@ -105,57 +105,6 @@ func (idx *Index) recordsSnapshot() []Record {
 	return idx.allRecords()
 }
 
-// recordByLatestRequestID finds the conversation with the given latest request
-// id and reports how many distinct conversations have that id. The comparison
-// uses the whole string. A record with the id in another field does not match.
-//
-// Duplicated conversations can share the latest request id. In one Cursor
-// store, 43 of 1,836 conversations with a latest request id shared it with
-// another conversation. The caller needs the count to detect ambiguity, while
-// twin artifact records sharing one conversation id count as one conversation.
-func recordByLatestRequestID(records []Record, requestID string) (Record, int) {
-	if requestID == "" {
-		return emptyRecord(), 0
-	}
-
-	first := emptyRecord()
-	carriers := 0
-	var seenIDs map[string]bool
-
-	for _, record := range records {
-		if record.LatestRequestID != requestID {
-			continue
-		}
-
-		if carriers == 0 {
-			first = record
-			carriers = 1
-
-			continue
-		}
-
-		if record.ID != "" && record.ID == first.ID {
-			continue
-		}
-
-		if record.ID != "" {
-			if seenIDs == nil {
-				seenIDs = make(map[string]bool)
-			}
-
-			if seenIDs[record.ID] {
-				continue
-			}
-
-			seenIDs[record.ID] = true
-		}
-
-		carriers++
-	}
-
-	return first, carriers
-}
-
 // recordByNativeID finds a record by provider and native conversation id.
 //
 // Provider resolvers return native ids. [resolveRecordExact] also compares
@@ -191,7 +140,7 @@ func resolveRecord(records []Record, selector string) (Record, bool) {
 // resolveRecordExact compares a selector with record identifiers, artifact
 // paths, and titles. Each comparison uses the whole string.
 //
-// [recordByLatestRequestID] counts request-id matches for [Index.Resolve].
+// [recordByRequestID] counts request-id matches for [Index.Resolve].
 // Matching request ids here would bypass that ambiguity check and disagree
 // with resolve-request.
 func resolveRecordExact(records []Record, selector string) (Record, bool) {
@@ -295,8 +244,8 @@ func cloneStampedRecords(records []Record, stamps map[string]FileStamp) []Stampe
 	return out
 }
 
-// recordsByPath indexes records by artifact path and selector so the next
-// incremental scan can reuse every conversation from an unchanged artifact.
+// recordsByPath indexes records by artifact path and selector for incremental
+// scans to reuse unchanged artifacts.
 func recordsByPath(records []Record) map[string]Record {
 	byPath := make(map[string]Record, len(records))
 	for _, record := range records {
