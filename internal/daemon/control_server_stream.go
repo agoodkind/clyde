@@ -449,7 +449,7 @@ func (cfg exportTokenConfig) buildExactCounter(
 		}
 
 		return tokencount.NewOpenAIExactCounter(cfg.httpClient, cfg.openAIAPIKey, cfg.openAIURL)
-	case tokencount.FamilyUnknown:
+	case tokencount.FamilyUnknown, tokencount.FamilyGemini:
 		return nil
 	default:
 		return nil
