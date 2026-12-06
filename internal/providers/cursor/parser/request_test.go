@@ -1694,13 +1694,7 @@ func TestResolveRequestIDReportsAmbiguityWhenTwoComposerHeadersMatchID(t *testin
 			composerHeaderStatement(secondChatID),
 		},
 	)
-	writeCursorRequestWorkspaceRing(
-		t,
-		rootDir,
-		"workspace-hash",
-		sharedRequestID,
-		generationUnixMs,
-	)
+	writeCursorRequestWorkspaceRing(t, rootDir, "workspace-hash", sharedRequestID, generationUnixMs)
 
 	match, err := (&Parser{}).ResolveRequestID(
 		context.Background(),
