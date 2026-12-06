@@ -267,7 +267,7 @@ func TestParserDiscoversScansAndStreamsCursorSources(t *testing.T) {
 // The list alone cannot decide the empty case, because it is not a complete index
 // of a chat's bubbles. Measured on a real store, 631 of 2,470 chats list no
 // references, 9 of those hold stored bubbles anyway, and one is a 2,189-message
-// agent run that never reached `conversation list` while the list decided this.
+// agent run that did not appear in `conversation list` when the list used the header alone.
 // The other 622 hold no bubble row at all and stay out.
 func TestParserAdmitsComposersByWhatTheyStoreNotByTheirHeaderList(t *testing.T) {
 	rootDir := t.TempDir()
@@ -349,9 +349,9 @@ func TestParserAdmitsComposersByWhatTheyStoreNotByTheirHeaderList(t *testing.T) 
 		t.Fatal("unlisted composer stamp has no bubble-range revision")
 	}
 
-	// The stamp is the change key rather than a byte count, and this chat has no
-	// `lastUpdatedAt` for the stamp's time to track, so the key is the only thing
-	// that moves when the chat does. Retrying a turn is the case the revision alone
+	// The stamp is the change key rather than a byte count. This chat has no
+	// `lastUpdatedAt` for the stamp's time to track. Only the change key moves when
+	// the chat does. Retrying a turn is the case the revision alone
 	// cannot catch: it gives the chat a new request id while the stored bubbles and
 	// the time stay exactly as they were.
 	issued := cursorstore.ComposerHeader{
@@ -555,8 +555,7 @@ func TestDiscoverKeepsAChatWhoseStoredBubblesCannotBeRead(t *testing.T) {
 	path := BuildVirtualPath(RootHash(rootDir), VirtualKindComposer, unreadableComposerID)
 	parser := New()
 
-	// One pass that can read the chat, which is what gives the parser a stamp to
-	// fall back on.
+	// One pass reads the chat and gives the parser a stamp to fall back on.
 	writeRows(t, `'{"_v":3,"type":1,"bubbleId":"u-1","text":"the question"}'`)
 	firstPass, err := parser.Discover(context.Background(), nil)
 	if err != nil {
@@ -575,8 +574,8 @@ func TestDiscoverKeepsAChatWhoseStoredBubblesCannotBeRead(t *testing.T) {
 		t.Fatalf("the readable pass did not admit the chat: %#v", candidatePaths(firstPass))
 	}
 
-	// Then the row becomes one no pass can read, which is what a busy database or
-	// a NULL value looks like from here.
+	// Then the row becomes one that no pass can read. A busy database or a NULL
+	// value looks like this from the parser's side.
 	writeRows(t, "NULL")
 	candidates, err := parser.Discover(context.Background(), nil)
 	if err != nil {
@@ -585,7 +584,7 @@ func TestDiscoverKeepsAChatWhoseStoredBubblesCannotBeRead(t *testing.T) {
 
 	if !slices.Contains(candidatePaths(candidates), path) {
 		t.Fatalf(
-			"a chat whose bubbles could not be read was dropped from Discover: %#v",
+			"a chat with bubbles that could not be read was dropped from Discover: %#v",
 			candidatePaths(candidates),
 		)
 	}
@@ -600,7 +599,7 @@ func TestDiscoverKeepsAChatWhoseStoredBubblesCannotBeRead(t *testing.T) {
 		}
 	}
 
-	// A cold parser still knows the chat's key range holds a row. The read cannot
+	// A cold parser still finds a row in the chat's key range. The read cannot
 	// classify the row as empty, so discovery must keep the candidate and let the
 	// stream report that the stored conversation cannot be read.
 	coldCandidates, err := New().Discover(context.Background(), nil)
@@ -610,7 +609,7 @@ func TestDiscoverKeepsAChatWhoseStoredBubblesCannotBeRead(t *testing.T) {
 
 	if !slices.Contains(candidatePaths(coldCandidates), path) {
 		t.Fatalf(
-			"a cold chat whose stored row could not be classified was dropped from Discover: %#v",
+			"a cold chat with a stored row that could not be classified was dropped from Discover: %#v",
 			candidatePaths(coldCandidates),
 		)
 	}
@@ -676,7 +675,7 @@ func TestComposerRecordCarriesACreationTimeWhenCursorNeverStampedAnUpdate(t *tes
 	}
 
 	if record.UpdatedAt.IsZero() {
-		t.Fatal("UpdatedAt is the zero time, so the chat sorts below every dated conversation")
+		t.Fatal("UpdatedAt is the zero time. The chat then sorts below every dated conversation")
 	}
 
 	if !record.UpdatedAt.Equal(time.UnixMilli(1710000000400).UTC()) {
@@ -738,7 +737,7 @@ func TestComposerStampMovesWhenAnUnreferencedBubbleArrives(t *testing.T) {
 		return conversation.FileStamp{Size: 0, Mtime: time.Time{}}
 	}
 
-	// A chat whose header references one bubble, with a fixed lastUpdatedAt.
+	// A chat with a header that references one bubble and a fixed lastUpdatedAt.
 	exec(
 		t,
 		[]string{
@@ -751,7 +750,7 @@ func TestComposerStampMovesWhenAnUnreferencedBubbleArrives(t *testing.T) {
 	parser := New()
 	before := stampFor(t, parser)
 
-	// Cursor adds a bubble the header does not reference and touches neither the
+	// Cursor adds a bubble the header does not reference, and it changes neither the
 	// reference list nor lastUpdatedAt.
 	exec(
 		t,
@@ -763,7 +762,7 @@ func TestComposerStampMovesWhenAnUnreferencedBubbleArrives(t *testing.T) {
 
 	if before.Equal(after) {
 		t.Fatalf(
-			"stamp %+v is unchanged after the chat gained an unreferenced bubble, so the scan keeps the old transcript",
+			"stamp %+v is unchanged after the chat gained an unreferenced bubble, and the scan keeps the old transcript",
 			before,
 		)
 	}
@@ -828,8 +827,8 @@ func TestParserStampFollowsGlobalMetadataTimestamp(t *testing.T) {
 	renamedID := "99999999-9999-4999-8999-999999999999"
 	globalDBPath := filepath.Join(rootDir, "globalStorage", "state.vscdb")
 	// The record's own lastUpdatedAt stays at 1710000000100 while the global
-	// table has moved on to 1710000999000, which is what a rename or an archive
-	// looks like on disk.
+	// table has moved on to 1710000999000. A rename or an archive looks like this on
+	// disk.
 	createCursorParserGlobalDBWithStatements(
 		t,
 		globalDBPath,
@@ -1108,8 +1107,7 @@ func TestParserKeepsDiscoveringWhenGlobalMetadataIsUnreadable(t *testing.T) {
 		t,
 		filepath.Join(rootDir, "globalStorage", "state.vscdb"),
 		[]string{
-			// The table is present but carries none of the columns Clyde reads, which
-			// is what a Cursor schema change looks like.
+			// The table is present but has none of the columns Clyde reads. A Cursor schema change looks like this.
 			"CREATE TABLE composerHeaders(composerId TEXT PRIMARY KEY, somethingElse TEXT)",
 			`INSERT INTO composerHeaders VALUES ('` + brokenID + `', 'x')`,
 			`INSERT INTO cursorDiskKV(key, value) VALUES ('composerData:` + brokenID + `', '{"composerId":"` + brokenID + `","name":"Still Named","createdAt":1710000000000,"lastUpdatedAt":1710000000100,"fullConversationHeadersOnly":[{"bubbleId":"b1","type":1}]}')`,
@@ -1268,13 +1266,13 @@ func TestParserKeepsThePriorRecordWhenMetadataCannotBeRead(t *testing.T) {
 // TestComposerStampMovesWhenTheLatestRequestIDChanges covers an incremental
 // refresh that would otherwise reuse a stale record. Retrying a turn gives the
 // chat a new latest request id while the stored row count stays put, and
-// `lastUpdatedAt` is null on 52.5% of chats so the stamp's time is frozen for
+// `lastUpdatedAt` is null on 52.5% of chats, and the stamp's time is frozen for
 // exactly those. The record would then keep a request id the chat no longer has,
 // and resolving the new one would miss the index and fall through to the
 // provider's live store.
 //
-// It runs the scan rather than the helper, because a change key nothing reaches
-// is a change key that does not exist.
+// It runs the scan rather than the helper, because a change key that the scan
+// never reads has no effect.
 func TestComposerStampMovesWhenTheLatestRequestIDChanges(t *testing.T) {
 	rootDir := t.TempDir()
 	t.Setenv("CLYDE_CURSOR_DATA_DIRS", rootDir)
@@ -1288,8 +1286,8 @@ func TestComposerStampMovesWhenTheLatestRequestIDChanges(t *testing.T) {
 			`"fullConversationHeadersOnly":[{"bubbleId":"b-1","type":1},{"bubbleId":"b-2","type":2}]}`
 	}
 
-	// A chat whose turn count and (absent) lastUpdatedAt do not move while its
-	// latest request id does, which is what retrying a turn leaves behind.
+	// A chat with a turn count and an absent lastUpdatedAt that do not move while its
+	// latest request id does. Retrying a turn leaves this combination behind.
 	stampFor := func(t *testing.T, latestRequest string) conversation.FileStamp {
 		t.Helper()
 
@@ -1346,7 +1344,7 @@ func TestComposerStampMovesWhenTheLatestRequestIDChanges(t *testing.T) {
 	after := stampFor(t, "request-b")
 	if before.Equal(after) {
 		t.Fatalf(
-			"stamp %+v is unchanged after the chat's latest request id changed, so the scan would reuse the stale record",
+			"stamp %+v is unchanged after the chat's latest request id changed, and the scan would reuse the stale record",
 			before,
 		)
 	}
