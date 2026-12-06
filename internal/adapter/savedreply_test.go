@@ -49,12 +49,12 @@ func TestCursorChatReplaysCodexReasoningOutsideReplyText(t *testing.T) {
 		{
 			style:   config.SyntheticThinkingDetails,
 			stream:  true,
-			visible: "</summary>Checked constraints.</details>",
+			visible: "</summary>\n\nChecked constraints.\n\n</details>",
 		},
 		{
 			style:   config.SyntheticThinkingDetails,
 			stream:  false,
-			visible: "</summary>Checked constraints.</details>",
+			visible: "</summary>\n\nChecked constraints.\n\n</details>",
 		},
 		{style: config.SyntheticThinkingOff, stream: true, visible: ""},
 		{style: config.SyntheticThinkingOff, stream: false, visible: ""},

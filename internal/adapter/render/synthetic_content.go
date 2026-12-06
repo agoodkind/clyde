@@ -328,8 +328,10 @@ const (
 	syntheticDetailsClose  = "</details>"
 )
 
+var syntheticDetailsEscaper = strings.NewReplacer("&", "&amp;", "<", "&lt;")
+
 func formatSyntheticDetailsBody(body string) string {
-	return strings.ReplaceAll(html.EscapeString(body), "\n", "<br>")
+	return syntheticDetailsEscaper.Replace(body)
 }
 
 func formatSyntheticBody(spec *syntheticContentSpec, body string, leadingPrefix bool) string {
@@ -363,7 +365,7 @@ func stripDecoration(spec *syntheticContentSpec, decorated string) string {
 			strings.TrimSuffix(detailed, "\n"),
 			syntheticDetailsClose,
 		); closed {
-			return html.UnescapeString(strings.ReplaceAll(detailed, "<br>", "\n"))
+			return decodeSyntheticDetailsBody(detailed)
 		}
 	}
 
@@ -385,6 +387,16 @@ func stripDecoration(spec *syntheticContentSpec, decorated string) string {
 	}
 
 	return body
+}
+
+func decodeSyntheticDetailsBody(body string) string {
+	const blankLine = "\n\n"
+	if len(body) >= 2*len(blankLine) &&
+		strings.HasPrefix(body, blankLine) && strings.HasSuffix(body, blankLine) {
+		return html.UnescapeString(body[len(blankLine) : len(body)-len(blankLine)])
+	}
+
+	return html.UnescapeString(strings.ReplaceAll(body, "<br>", "\n"))
 }
 
 // syntheticMatch is one envelope match found inside an assistant content
