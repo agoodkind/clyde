@@ -16,6 +16,7 @@ enum Provider {
   PROVIDER_CONDUCTOR = 8;
   PROVIDER_ZED = 9;
   PROVIDER_COPILOT = 10;
+  PROVIDER_GEMINI = 11;
 }
 
 message GetProviderStatsRequest {}

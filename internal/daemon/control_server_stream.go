@@ -490,7 +490,8 @@ func tokenFamilyForProvider(provider conversation.Provider) tokencount.Family {
 		providerid.ProviderCursor,
 		providerid.ProviderConductor,
 		providerid.ProviderZed,
-		providerid.ProviderCopilot:
+		providerid.ProviderCopilot,
+		providerid.ProviderGemini:
 		fallthrough
 	default:
 		return tokencount.FamilyUnknown

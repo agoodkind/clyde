@@ -33,6 +33,8 @@ const (
 	ProviderZed
 	// ProviderCopilot identifies GitHub Copilot CLI conversation artifacts.
 	ProviderCopilot
+	// ProviderGemini identifies Gemini and Antigravity conversation artifacts.
+	ProviderGemini
 )
 
 type providerLabel string
@@ -58,6 +60,12 @@ const (
 	labelZedAgent             providerLabel = "zed-agent"
 	labelZedAgentUnderscore   providerLabel = "zed_agent"
 	labelCopilot              providerLabel = "copilot"
+	labelGemini               providerLabel = "gemini"
+	labelGeminiCLI            providerLabel = "gemini-cli"
+	labelAgy                  providerLabel = "agy"
+	labelAntigravity          providerLabel = "antigravity"
+	labelAntigravityCLI       providerLabel = "antigravity-cli"
+	labelAntigravityIDE       providerLabel = "antigravity-ide"
 	passthroughOverridePrefix               = "passthrough-override-"
 )
 
@@ -89,6 +97,13 @@ func Parse(raw string) (Provider, bool) {
 		return ProviderZed, true
 	case labelCopilot:
 		return ProviderCopilot, true
+	case labelGemini,
+		labelGeminiCLI,
+		labelAgy,
+		labelAntigravity,
+		labelAntigravityCLI,
+		labelAntigravityIDE:
+		return ProviderGemini, true
 	default:
 		if strings.HasPrefix(string(label), passthroughOverridePrefix) {
 			return ProviderOpenAICompat, true
@@ -133,6 +148,8 @@ func (p Provider) String() string {
 		return "zed"
 	case ProviderCopilot:
 		return "copilot"
+	case ProviderGemini:
+		return "gemini"
 	default:
 		return "unspecified"
 	}
@@ -162,7 +179,8 @@ func (p Provider) Valid() bool {
 		ProviderCursor,
 		ProviderConductor,
 		ProviderZed,
-		ProviderCopilot:
+		ProviderCopilot,
+		ProviderGemini:
 		return true
 	default:
 		return false

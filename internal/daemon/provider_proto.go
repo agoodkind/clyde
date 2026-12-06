@@ -27,6 +27,8 @@ func providerFromProto(provider clydev1.Provider) providerid.Provider {
 		return providerid.ProviderZed
 	case clydev1.Provider_PROVIDER_COPILOT:
 		return providerid.ProviderCopilot
+	case clydev1.Provider_PROVIDER_GEMINI:
+		return providerid.ProviderGemini
 	case clydev1.Provider_PROVIDER_UNSPECIFIED:
 		return providerid.ProviderUnspecified
 	default:
@@ -56,6 +58,8 @@ func protoProvider(provider providerid.Provider) clydev1.Provider {
 		return clydev1.Provider_PROVIDER_ZED
 	case providerid.ProviderCopilot:
 		return clydev1.Provider_PROVIDER_COPILOT
+	case providerid.ProviderGemini:
+		return clydev1.Provider_PROVIDER_GEMINI
 	case providerid.ProviderUnspecified:
 		return clydev1.Provider_PROVIDER_UNSPECIFIED
 	default:
