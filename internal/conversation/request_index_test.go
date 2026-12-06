@@ -898,3 +898,52 @@ func TestMergeRequestNotFoundReasonLetsAmbiguityOutrankAConfirmedMiss(t *testing
 		}
 	}
 }
+
+func TestLooksLikeRequestID(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name  string
+		input string
+		want  bool
+	}{
+		{
+			name:  "bare uuid",
+			input: "c5646f3a-0b29-4287-a03b-df590a152a16",
+			want:  true,
+		},
+		{
+			name:  "antigravity uuid with step suffix",
+			input: "c5646f3a-0b29-4287-a03b-df590a152a16-0",
+			want:  true,
+		},
+		{
+			name:  "antigravity uuid with multi-digit step suffix",
+			input: "c5646f3a-0b29-4287-a03b-df590a152a16-42",
+			want:  true,
+		},
+		{
+			name:  "uuid with trailing dash only",
+			input: "c5646f3a-0b29-4287-a03b-df590a152a16-",
+			want:  false,
+		},
+		{
+			name:  "uuid with non-numeric suffix",
+			input: "c5646f3a-0b29-4287-a03b-df590a152a16-abc",
+			want:  false,
+		},
+		{
+			name:  "plain title",
+			input: "fix login bug",
+			want:  false,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			if got := looksLikeRequestID(tc.input); got != tc.want {
+				t.Fatalf("looksLikeRequestID(%q) = %v, want %v", tc.input, got, tc.want)
+			}
+		})
+	}
+}
