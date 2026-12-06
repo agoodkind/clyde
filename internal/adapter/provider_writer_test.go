@@ -209,6 +209,7 @@ func TestProviderStreamWriterOpenAIIngressStreamsReasoningContentOnly(t *testing
 		"req-openai-thinking",
 		"alias-openai",
 		"codex",
+		nil,
 	)
 	if err != nil {
 		t.Fatalf("newProviderStreamWriter: %v", err)
@@ -269,6 +270,7 @@ func TestProviderStreamWriterCursorIngressPreservesDualSurfaceReasoning(t *testi
 		"req-cursor-thinking",
 		"alias-cursor",
 		"codex",
+		nil,
 	)
 	if err != nil {
 		t.Fatalf("newProviderStreamWriter: %v", err)
@@ -310,12 +312,14 @@ func TestStreamReasoningRenderModeUsesIngressLabel(t *testing.T) {
 	srv := &Server{}
 	if got := srv.streamReasoningRenderMode(
 		context.WithValue(context.Background(), ingressLabelKey{}, "cursor"),
+		nil,
 	); got != adapterrender.ReasoningRenderModeDualSurface {
 		t.Fatalf("cursor mode=%q want %q", got, adapterrender.ReasoningRenderModeDualSurface)
 	}
 
 	if got := srv.streamReasoningRenderMode(
 		context.WithValue(context.Background(), ingressLabelKey{}, "openai"),
+		nil,
 	); got != adapterrender.ReasoningRenderModeReasoningContentOnly {
 		t.Fatalf(
 			"openai mode=%q want %q",
@@ -326,6 +330,7 @@ func TestStreamReasoningRenderModeUsesIngressLabel(t *testing.T) {
 
 	if got := srv.streamReasoningRenderMode(
 		context.Background(),
+		nil,
 	); got != adapterrender.ReasoningRenderModeReasoningContentOnly {
 		t.Fatalf(
 			"default mode=%q want %q",

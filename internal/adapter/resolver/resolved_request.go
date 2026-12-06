@@ -58,6 +58,8 @@ type ResolvedRequest struct {
 	// resolver lifted from the resolved model data. Providers map this
 	// into their native instruction or system field shapes.
 	Instructions string
+	// RenderSyntheticThinking overrides the adapter setting for Cursor BYOK chat.
+	RenderSyntheticThinking *bool
 	// Efforts is the list of allowed effort tiers an exact profile declared.
 	// Wildcard routes leave it empty because their capabilities are unknown.
 	Efforts []string

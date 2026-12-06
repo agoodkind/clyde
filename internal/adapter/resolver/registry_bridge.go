@@ -83,6 +83,7 @@ func (a *ModelRegistryAdapter) Resolve(
 		Thinking:                resolved.Thinking,
 		ThinkingBudgetTokens:    resolved.ThinkingBudgetTokens,
 		Instructions:            resolved.Instructions,
+		RenderSyntheticThinking: resolved.RenderSyntheticThinking,
 		Efforts:                 resolved.Efforts,
 		Alias:                   resolved.Alias,
 		SupportsTools:           resolved.SupportsTools,
