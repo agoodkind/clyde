@@ -29,7 +29,7 @@ const (
 )
 
 // Index owns the derived raw conversation cache. It resolves each artifact's
-// parser through the registry it is constructed with, so the daemon wires the
+// parser through the registry it is constructed with. The daemon wires the
 // provider parsers in once and every read and scan dispatches through them.
 type Index struct {
 	mu sync.Mutex
@@ -41,6 +41,7 @@ type Index struct {
 	// retained lists records of conversations with deleted transcripts. The index reads and writes these records at retainedPath.
 	retained         []Record
 	retainedPath     string
+	observedRequests observedRequestMap
 	prevRecords      map[string]Record
 	prevStamps       map[string]FileStamp
 	prevMultiStates  map[string]MultiConversationScanState
@@ -48,7 +49,7 @@ type Index struct {
 	loaded           bool
 	refreshing       bool
 	// refreshRun is the refresh currently in flight and the outcome it finished
-	// with. A synchronous Refresh joins the existing worker's refresh so it never
+	// with. A synchronous Refresh joins the existing worker's refresh and never
 	// reports fresh records while that refresh is still running.
 	refreshRun   *refreshRun
 	lastRefresh  time.Time
@@ -70,6 +71,7 @@ func NewIndex(registry *Registry, conversationConfig config.ConversationConfig) 
 		records:          nil,
 		retained:         nil,
 		retainedPath:     RetainedPath(),
+		observedRequests: nil,
 		prevRecords:      nil,
 		prevStamps:       nil,
 		prevMultiStates:  nil,
@@ -108,8 +110,8 @@ func (idx *Index) Start(ctx context.Context, interval time.Duration) {
 		interval = time.Minute
 	}
 
-	// Load cached records and stamps before scheduling the first refresh so the
-	// worker can reuse unchanged transcripts when the cache becomes due.
+	// Load cached records and stamps before scheduling the first refresh. The
+	// worker can then reuse unchanged transcripts when the cache becomes due.
 	if err := idx.loadOnce(); err != nil {
 		slog.WarnContext(
 			ctx,
@@ -172,11 +174,10 @@ func (idx *Index) List(ctx context.Context) ([]Record, error) {
 //
 // A selector shaped like a request id is matched against the identifiers a
 // record owns and then taken to [Index.resolveUUIDShapedSelector]. It never
-// reaches a title, exactly or by substring. A request id names one exact thing,
-// while a title is a summary of what a conversation is about, so a conversation
-// whose title happens to be those 36 characters is not the conversation that
-// issued the request, and pasting a request id into a chat is how a title comes
-// to be one.
+// matches a title, exactly or by substring. A request id identifies one turn,
+// while a title summarizes a conversation. A conversation with a title matching
+// those 36 characters is not the conversation that issued the request, and
+// pasting a request id into a chat is how a title comes to be one.
 func (idx *Index) Resolve(ctx context.Context, selector string) (Record, error) {
 	return idx.resolve(ctx, selector)
 }
@@ -192,17 +193,16 @@ func (idx *Index) ResolveForExport(ctx context.Context, selector string) (Record
 	return idx.Resolve(ctx, selector)
 }
 
-// staleIndexNote is what a lookup says when it could not bring the index up to
-// date before answering, so a miss over records that may be out of date is not
-// presented as a confirmed absence.
-const staleIndexNote = "the conversation index could not be refreshed, so this miss may be stale"
+// staleIndexNote is appended to a miss when the index could not refresh before
+// answering. Stale records are not presented as a confirmed absence.
+const staleIndexNote = "the conversation index could not be refreshed; this miss may be stale"
 
 // refreshBeforeLookup brings the records up to date when it can, and reports
 // whether it managed to.
 //
 // A lookup wants fresh records and it wants an answer. Failing the whole command
 // because the refresh timed out or its scan errored can discard an answer the
-// cache already holds. The refresh is therefore best effort and logged on failure;
+// cache already stores. The refresh is best effort and logged on failure;
 // the caller reports the miss as possibly stale rather than as a determination.
 func (idx *Index) refreshBeforeLookup(ctx context.Context) bool {
 	if err := idx.refreshWithReason(ctx, RefreshReasonLookupMiss); err != nil {
@@ -227,22 +227,22 @@ func (idx *Index) refreshBeforeLookup(ctx context.Context) bool {
 // UUID, which every provider request id is written in and so are Claude session
 // ids, Codex thread ids, and Cursor composer ids.
 //
-// The shape check cannot tell those apart, so the cheap index paths run first
+// The shape check cannot tell those apart. The cheap index paths run first
 // and in full. The provider gets a bounded lookup before a refresh when the
 // cached records do not already identify the selector. A refresh remains the
 // fallback for a live match that is not yet in the cache.
 //
 // Only after that does the provider's bounded request-id lookup run. The
-// exhaustive provider scan is never reached from here: it is opt-in and lives on
+// exhaustive provider scan never runs from here: it is opt-in on
 // [Index.ResolveRequest].
 //
 // Nothing here fails the caller's command over a provider's store. This runs for
-// every UUID-shaped selector of every provider, so a Cursor directory Clyde
+// every UUID-shaped selector of every provider. A Cursor directory Clyde
 // cannot read would otherwise turn an ordinary Claude conversation miss into an
 // unrelated permission error. A store that could not be read makes the miss
-// inconclusive instead, which is what it is.
-// The index's own request-id pass runs here rather than in the exact matcher, so
-// every selector surface answers a request id the same way `resolve-request`
+// inconclusive instead.
+// The index's own request-id pass runs here instead of in the exact matcher.
+// Every selector surface answers a request id the same way `resolve-request`
 // does, ambiguity included.
 func (idx *Index) resolveUUIDShapedSelector(
 	ctx context.Context,
@@ -253,7 +253,7 @@ func (idx *Index) resolveUUIDShapedSelector(
 		return record, nil
 	}
 
-	switch record, carriers := recordByLatestRequestID(records, selector); {
+	switch record, carriers := idx.recordByIndexedRequestID(records, selector); {
 	case carriers == 1:
 		return record, nil
 	case carriers > 1:
@@ -267,6 +267,8 @@ func (idx *Index) resolveUUIDShapedSelector(
 	match := idx.resolveRequestMatch(ctx, selector, RequestLookupOptions{AllowFullScan: false})
 	if match.Found {
 		if record, ok := recordByNativeID(records, match.Provider, match.NativeConversationID); ok {
+			idx.recordObservedRequest(ctx, selector, record.ID)
+
 			return record, nil
 		}
 	}
@@ -277,7 +279,7 @@ func (idx *Index) resolveUUIDShapedSelector(
 		return record, nil
 	}
 
-	switch record, carriers := recordByLatestRequestID(records, selector); {
+	switch record, carriers := idx.recordByIndexedRequestID(records, selector); {
 	case carriers == 1:
 		return record, nil
 	case carriers > 1:
@@ -293,6 +295,8 @@ func (idx *Index) resolveUUIDShapedSelector(
 	}
 
 	if record, ok := recordByNativeID(records, match.Provider, match.NativeConversationID); ok {
+		idx.recordObservedRequest(ctx, selector, record.ID)
+
 		return record, nil
 	}
 
@@ -317,7 +321,7 @@ func notFoundNote(reason RequestNotFoundReason, fresh bool) string {
 // it, and reports which path answered.
 //
 // It tries Clyde's own index first, which is derived from artifact headers the
-// scan already reads and so costs nothing extra. When the index does not know
+// scan already reads and costs no extra I/O. When the index does not know
 // the id it asks each registered provider resolver for a bounded lookup against
 // the provider's live store. The exhaustive provider scan runs only when the
 // caller sets opts.AllowFullScan, because it costs tens of seconds.
@@ -339,13 +343,13 @@ func (idx *Index) ResolveRequest(
 	}
 
 	// List loads the cache. A request absent from that snapshot gets a targeted
-	// provider lookup first, so a normal request hit does not pay for a full scan.
+	// provider lookup first. A normal request hit avoids a full scan.
 	if _, err := idx.List(ctx); err != nil {
 		return RequestResolution{}, err
 	}
 
 	records := idx.recordsSnapshot()
-	if record, carriers := recordByLatestRequestID(records, requestID); carriers == 1 {
+	if record, carriers := idx.recordByIndexedRequestID(records, requestID); carriers == 1 {
 		return foundRequestResolution(requestID, RequestOriginIndex, record), nil
 	} else if carriers > 1 {
 		return ambiguousRequestResolution(ctx, requestID, carriers), nil
@@ -356,6 +360,8 @@ func (idx *Index) ResolveRequest(
 	match := idx.resolveRequestMatch(ctx, requestID, boundedOptions)
 	if match.Found {
 		if record, ok := recordByNativeID(records, match.Provider, match.NativeConversationID); ok {
+			idx.recordObservedRequest(ctx, requestID, record.ID)
+
 			return foundRequestResolution(requestID, match.Origin, record), nil
 		}
 	}
@@ -364,7 +370,7 @@ func (idx *Index) ResolveRequest(
 	// because the records the miss was established over may be stale.
 	fresh := idx.refreshBeforeLookup(ctx)
 	records = idx.recordsSnapshot()
-	if record, carriers := recordByLatestRequestID(records, requestID); carriers == 1 {
+	if record, carriers := idx.recordByIndexedRequestID(records, requestID); carriers == 1 {
 		return foundRequestResolution(requestID, RequestOriginIndex, record), nil
 	} else if carriers > 1 {
 		return ambiguousRequestResolution(ctx, requestID, carriers), nil
@@ -376,6 +382,8 @@ func (idx *Index) ResolveRequest(
 
 	if match.Found {
 		if record, ok := recordByNativeID(records, match.Provider, match.NativeConversationID); ok {
+			idx.recordObservedRequest(ctx, requestID, record.ID)
+
 			return foundRequestResolution(requestID, match.Origin, record), nil
 		}
 
@@ -393,9 +401,10 @@ func (idx *Index) ResolveRequest(
 	return missingRequestResolution(requestID, match.Reason), nil
 }
 
-// ambiguousRequestResolution reports a request id several conversations carry.
-// Answering with one of them would be answering with whichever the record order
-// happened to reach, which is the guess this operation exists not to make.
+// ambiguousRequestResolution reports a request id matched by several
+// conversations. Answering with one of them would be answering with whichever
+// record order happened to appear first, which is the guess this operation
+// rejects.
 func ambiguousRequestResolution(
 	ctx context.Context,
 	requestID string,
@@ -419,14 +428,14 @@ func ambiguousRequestResolution(
 
 // resolveRequestMatch asks each registered provider resolver, in a stable
 // provider order, which conversation issued a request id. It reads no index
-// records, so a caller can run it before deciding whether a refresh is worth it.
+// records. A caller can run it before deciding whether a refresh is needed.
 //
-// A miss carries the reason [MergeRequestNotFoundReason] settles on, so an
+// A miss reports the reason [MergeRequestNotFoundReason] selects. An
 // inconclusive result outranks a confirmed one: if any provider could not read
 // part of its store, the corpus-level answer cannot be a confirmed absence.
 //
 // A resolver that returns an error is one of those providers. Its store is what
-// broke, and the id may well be sitting in it, so the error is logged and the
+// broke, and the id may still be inside it. The error is logged and the
 // provider contributes an inconclusive miss instead of failing the lookup. One
 // provider's unreadable store must not decide the corpus answer, and it must not
 // become the error a caller asking about another provider's conversation sees.
@@ -482,7 +491,7 @@ func missingRequestMatch(reason RequestNotFoundReason) RequestMatch {
 }
 
 // requestResolvers returns the registered parsers that resolve request ids, in
-// ascending provider order so the answer does not depend on map iteration.
+// ascending provider order; the answer does not depend on map iteration.
 func (idx *Index) requestResolvers() []RequestResolver {
 	providers := idx.registry.Providers()
 	slices.Sort(providers)
@@ -508,7 +517,7 @@ func (idx *Index) requestResolvers() []RequestResolver {
 // Refresh rebuilds the cache synchronously, and waits for the rebuild already in
 // flight when one is running rather than returning while it is still going.
 //
-// Waiting on someone else's rebuild reports that rebuild's outcome, so a nil
+// Waiting on another rebuild reports that rebuild's outcome. A nil
 // error means the records were rebuilt, whoever rebuilt them.
 func (idx *Index) Refresh(ctx context.Context) (err error) {
 	return idx.refreshWithReason(ctx, RefreshReasonExplicit)
@@ -652,11 +661,33 @@ func (idx *Index) refresh(ctx context.Context, prior scanCache, reason RefreshRe
 	}
 
 	sortRecords(result.records)
+	retained, observed, completedAt, err := idx.persistRefreshState(ctx, result)
+	if err != nil {
+		return err
+	}
+
+	idx.installRefreshResult(result, retained, observed, completedAt)
+	cacheChanged = result.changed
+	if result.changed {
+		idx.reportSkippedSubagents(ctx, result.records)
+	}
+
+	return nil
+}
+
+func (idx *Index) persistRefreshState(
+	ctx context.Context,
+	result scanResult,
+) ([]Record, observedRequestMap, time.Time, error) {
 	idx.mu.Lock()
 	previous := idx.records
 	retainedBefore := idx.retained
+	observedBefore := idx.observedRequests
 	idx.mu.Unlock()
-	// Save retained records before writing the cache. If the cache write fails, refresh returns without installing the new records in memory, and the retained file lists every deleted conversation for the next load.
+
+	// Save retained records before writing the cache. If the cache write fails,
+	// refresh returns without installing the new records in memory, and the
+	// retained file lists every deleted conversation for the next load.
 	retained, newlyRetained, retainedChanged := retainDropped(
 		previous,
 		result.records,
@@ -664,7 +695,7 @@ func (idx *Index) refresh(ctx context.Context, prior scanCache, reason RefreshRe
 	)
 	if retainedChanged {
 		if err := writeRetained(idx.retainedPath, retained); err != nil {
-			return err
+			return nil, nil, time.Time{}, err
 		}
 
 		slog.InfoContext(
@@ -681,6 +712,13 @@ func (idx *Index) refresh(ctx context.Context, prior scanCache, reason RefreshRe
 		)
 	}
 
+	observed, observedChanged := mergeObservedRecords(observedBefore, result.records, retained)
+	if observedChanged {
+		if err := writeObservedRequests(idx.observedRequestsPath(), observed); err != nil {
+			return nil, nil, time.Time{}, err
+		}
+	}
+
 	completedAt := clock.Now()
 	if result.changed {
 		if err := writeCache(
@@ -690,17 +728,11 @@ func (idx *Index) refresh(ctx context.Context, prior scanCache, reason RefreshRe
 			result.multiStates,
 			completedAt,
 		); err != nil {
-			return err
+			return nil, nil, time.Time{}, err
 		}
 	}
 
-	idx.installRefreshResult(result, retained, completedAt)
-	cacheChanged = result.changed
-	if result.changed {
-		idx.reportSkippedSubagents(ctx, result.records)
-	}
-
-	return nil
+	return retained, observed, completedAt, nil
 }
 
 func (idx *Index) refreshProviderLabel() string {
@@ -719,12 +751,12 @@ func (idx *Index) refreshProviderLabel() string {
 type refreshRun struct {
 	done chan struct{}
 	// err is the rebuild's outcome, written once before done is closed and read
-	// only after it is, which is what orders the two without a second lock.
+	// only after it is. The channel close orders the two without a second lock.
 	err error
 }
 
 // beginRefresh claims the single refresh slot. The third result is false when
-// another refresh already holds it, and the returned run is then the one already
+// another refresh already owns it, and the returned run is the one already
 // in flight.
 func (idx *Index) beginRefresh() (*refreshRun, scanCache, bool) {
 	idx.mu.Lock()
@@ -805,12 +837,14 @@ func (idx *Index) waitForRefresh(ctx context.Context, run *refreshRun) error {
 func (idx *Index) installRefreshResult(
 	result scanResult,
 	retained []Record,
+	observed observedRequestMap,
 	completedAt time.Time,
 ) {
 	idx.mu.Lock()
 	defer idx.mu.Unlock()
 	idx.records = result.records
 	idx.retained = retained
+	idx.observedRequests = observed
 	idx.prevRecords = recordsByPath(result.records)
 	idx.prevStamps = result.stamps
 	idx.prevMultiStates = result.multiStates
@@ -870,8 +904,16 @@ func (idx *Index) loadOnce() error {
 		return err
 	}
 
+	observed, err := readObservedRequests(idx.observedRequestsPath())
+	if err != nil {
+		return err
+	}
+
+	observed, _ = mergeObservedRecords(observed, cache.Records, retained)
+
 	idx.records = cache.Records
 	idx.retained = retained
+	idx.observedRequests = observed
 	idx.prevRecords = recordsByPath(cache.Records)
 	idx.prevStamps = cache.Stamps
 	idx.prevMultiStates = cache.MultiStates
@@ -905,7 +947,7 @@ func (idx *Index) refreshAsync(ctx context.Context, reasons ...RefreshReason) {
 	}
 
 	go func() {
-		// The outcome is recorded on the run so a caller of Refresh that waits on
+		// The outcome is recorded on the run; a caller of Refresh that waits on
 		// this rebuild is told what it produced, rather than only that it stopped.
 		var err error
 		defer func() { idx.endRefresh(run, err) }()
@@ -943,7 +985,7 @@ func (idx *Index) refreshAsync(ctx context.Context, reasons ...RefreshReason) {
 }
 
 // cacheFile is the on-disk index cache. It persists the successful refresh time
-// and per-file stamps next to the records so a freshly started worker waits
+// and per-file stamps beside the records. A freshly started worker waits
 // until the cache is due and then re-parses only changed transcripts.
 type cacheFile struct {
 	// Version is the record shape the writing binary used. A file written before
@@ -1090,8 +1132,8 @@ func writeCache(
 
 // DerivedID returns the stable conversation id for an artifact: the provider
 // label joined to the native provider id, or an artifact-hash id when the
-// native id is missing. The provider parser packages call it so every record
-// shares one id derivation.
+// native id is missing. Provider parser packages invoke DerivedID to share
+// one id derivation.
 func DerivedID(provider Provider, providerID string, artifactPath string) string {
 	providerID = strings.TrimSpace(providerID)
 	if providerID != "" {

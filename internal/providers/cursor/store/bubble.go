@@ -16,9 +16,9 @@ const bubbleKeyPrefix = "bubbleId:"
 // RFC3339 form Cursor writes. A value in any other shape is not a later time, it
 // is an unknown one, and the renderer already treats it that way. Passing it
 // through would give the bubble a definite interior position while the message it
-// becomes carries no time at all, so the order and the transcript would disagree
+// becomes has no time at all. The order and the transcript would then disagree
 // about the same field. Measured on a real store, all 536,860 non-empty values
-// are in the expected shape, so this rejects nothing there.
+// are in the expected shape. This rejects none of them there.
 func OrderableTimestamp(createdAt string) string {
 	if createdAt == "" {
 		return ""
@@ -54,16 +54,16 @@ type Bubble struct {
 	CreatedAt string
 	// ServerBubbleID is Cursor's server-side identity for the message. Cursor
 	// rewrites a turn under a new local bubble id and leaves the old row behind,
-	// but both rows keep the same server id, so it is what tells a superseded copy
-	// apart from a genuinely repeated turn. Not every row carries one.
+	// while both rows keep the same server id. That server id tells a superseded copy
+	// apart from a genuinely repeated turn. Not every row includes one.
 	ServerBubbleID string
 	// RequestID identifies the provider request that produced the bubble. Cursor
 	// writes it on the user bubble that opened a turn and leaves it empty on the
-	// rest, so an empty value is ordinary rather than a defect.
+	// rest. An empty value is ordinary rather than a defect.
 	RequestID string
 }
 
-// HasContent reports whether a bubble carries anything a reader would see. A
+// HasContent reports whether a bubble contains anything a reader would see. A
 // composer stores many bubbles with no text, thinking, or tool call at all.
 func (bubble Bubble) HasContent() bool {
 	return strings.TrimSpace(bubble.Text) != "" ||
@@ -105,7 +105,7 @@ type BubbleToolCall struct {
 	Status  string           `json:"status"`
 	// ToolCallID is the model's own identifier for the call, such as
 	// `call_eZCEfOnkc` or a `toolu_` id. Cursor writes it on 98.4% of the tool
-	// rows in a real store, and it is what separates one call from another when
+	// rows in a real store, and it separates one call from another when
 	// two rows would otherwise read identically.
 	ToolCallID     string `json:"toolCallId"`
 	ToolCallBinary string `json:"toolCallBinary"`
@@ -113,12 +113,12 @@ type BubbleToolCall struct {
 
 // BubbleToolResult is a tool's result as Cursor stores it. The on-disk format is
 // a union: most tools write the result as a JSON string, and some write a JSON
-// object instead. Measured on a real store, 1.03% of bubbles carry the object
+// object instead. Measured on a real store, 1.03% of bubbles use the object
 // form, and a decoder that accepts only the string form fails the whole bubble
 // and, before this type existed, the whole conversation read with it.
 //
 // This is the one place that opacity is allowed to live. The object form is kept
-// as its raw JSON text so no tool output is lost, and every reader downstream
+// as its raw JSON text without dropping tool output, and every reader downstream
 // sees a plain string.
 type BubbleToolResult string
 
@@ -135,26 +135,36 @@ func (result *BubbleToolResult) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
-type bubbleWire struct {
-	SchemaVersion  int             `json:"_v"`
-	Type           int             `json:"type"`
-	BubbleID       string          `json:"bubbleId"`
-	Text           string          `json:"text"`
-	Thinking       BubbleThinking  `json:"thinking"`
-	ToolCall       *BubbleToolCall `json:"toolFormerData"`
-	CreatedAt      string          `json:"createdAt"`
-	ServerBubbleID string          `json:"serverBubbleId"`
-	RequestID      string          `json:"requestId"`
+type bubbleErrorDetails struct {
+	RequestID string `json:"requestId"`
 }
 
-// DecodeBubbleJSON decodes one Cursor bubble value. A bubble whose `_v` schema
-// version differs from the expected version is still decoded best-effort
+type bubbleWire struct {
+	SchemaVersion  int                 `json:"_v"`
+	Type           int                 `json:"type"`
+	BubbleID       string              `json:"bubbleId"`
+	Text           string              `json:"text"`
+	Thinking       BubbleThinking      `json:"thinking"`
+	ToolCall       *BubbleToolCall     `json:"toolFormerData"`
+	CreatedAt      string              `json:"createdAt"`
+	ServerBubbleID string              `json:"serverBubbleId"`
+	RequestID      string              `json:"requestId"`
+	ErrorDetails   *bubbleErrorDetails `json:"errorDetails"`
+}
+
+// DecodeBubbleJSON decodes one Cursor bubble value. A bubble with a `_v` schema
+// version that differs from the expected version is still decoded best-effort
 // because the consumed fields are stable across versions; callers can detect a
 // mismatch via the returned SchemaVersion.
 func DecodeBubbleJSON(data []byte) (Bubble, error) {
 	var wire bubbleWire
 	if err := json.Unmarshal(data, &wire); err != nil {
 		return Bubble{}, CursorJSONDecodeError{Description: "bubble", Err: err}
+	}
+
+	requestID := wire.RequestID
+	if requestID == "" && wire.ErrorDetails != nil {
+		requestID = wire.ErrorDetails.RequestID
 	}
 
 	return Bubble{
@@ -166,20 +176,20 @@ func DecodeBubbleJSON(data []byte) (Bubble, error) {
 		ToolCall:       wire.ToolCall,
 		CreatedAt:      wire.CreatedAt,
 		ServerBubbleID: wire.ServerBubbleID,
-		RequestID:      wire.RequestID,
+		RequestID:      requestID,
 	}, nil
 }
 
 // bubbleKey builds the `bubbleId:<composerId>:<bubbleId>` key one bubble row is
-// stored under, so a reader that already knows which bubble it wants seeks the
+// stored under. A reader that already knows which bubble it wants seeks the
 // primary key instead of scanning the chat's range again.
 func bubbleKey(composerID string, bubbleID string) string {
 	return bubbleKeyPrefix + composerID + ":" + bubbleID
 }
 
-// parseBubbleKey splits a `bubbleId:<composerId>:<bubbleId>` key into the two
-// identifiers it carries, and reports false for a key that is not a bubble key.
-// It lives beside the key the format is built from, so the format is written in
+// parseBubbleKey splits a `bubbleId:<composerId>:<bubbleId>` key into its two
+// identifiers, and reports false for a key that is not a bubble key.
+// It sits beside the key the format is built from; the format is written in
 // one place and read in one place.
 func parseBubbleKey(key string) (string, string, bool) {
 	rest, ok := strings.CutPrefix(key, bubbleKeyPrefix)
@@ -197,7 +207,7 @@ func parseBubbleKey(key string) (string, string, bool) {
 
 // bubbleIDFromKey narrows [parseBubbleKey] to one known chat, for a reader that
 // walks that chat's key range and has only the key to tell it which bubble a row
-// carries.
+// represents.
 func bubbleIDFromKey(key string, composerID string) (string, bool) {
 	keyComposerID, bubbleID, ok := parseBubbleKey(key)
 	if !ok || keyComposerID != composerID {
