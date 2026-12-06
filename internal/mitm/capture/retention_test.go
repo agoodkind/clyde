@@ -199,7 +199,8 @@ func TestRetentionReclaimsActualDatabaseFiles(t *testing.T) {
 	t.Logf("actual database+WAL+SHM bytes: before=%d after=%d", before, after)
 }
 
-func TestSizeRetentionWithoutAgePreservesNewestExchange(t *testing.T) {
+func TestSizeRetentionWithoutAgePreservesNewestExchangeAndDriftShape(t *testing.T) {
+	const upstream = "claude-code"
 	store := openRetentionStore(
 		t,
 		capture.Config{
@@ -211,20 +212,36 @@ func TestSizeRetentionWithoutAgePreservesNewestExchange(t *testing.T) {
 	stop := runTestRetention(t, store)
 	waitRetention(t, store, testInitialCompleteSQL, 1)
 	stop()
+	now := time.Now()
+	store.RecordShape(capture.DriftShape{
+		Timestamp:   now,
+		Upstream:    upstream,
+		Fingerprint: "fresh",
+	})
 	store.Record(capture.Record{
-		Timestamp:   time.Now().Add(-time.Hour),
+		Timestamp:   now.Add(-time.Hour),
 		RequestID:   "old",
 		RequestBody: []byte(strings.Repeat("a", 512*1024)),
 	})
 	store.Record(capture.Record{
-		Timestamp:   time.Now(),
+		Timestamp:   now,
 		RequestID:   "new",
 		RequestBody: []byte(strings.Repeat("b", 128*1024)),
 	})
 	waitRetentionRows(t, store, 2)
+	waitRetention(t, store, testCountDriftShapesSQL, 1)
 	runTestRetention(t, store)
 	waitRetention(t, store, testCountOldRequestsSQL, 0)
 	waitRetention(t, store, testCountNewRequestsSQL, 1)
+
+	shapes, err := store.ShapesForUpstream(t.Context(), upstream, now.Add(-time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if len(shapes) != 1 || shapes[0].Fingerprint != "fresh" {
+		t.Fatalf("retained shapes = %+v, want only the fresh shape", shapes)
+	}
 }
 
 func TestRetentionRepairsExistingDecodedOrphans(t *testing.T) {

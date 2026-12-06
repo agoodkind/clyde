@@ -372,39 +372,19 @@ func (s *Store) deleteBatch(
 		}
 	}
 
-	for _, table := range []struct{ name, column string }{
-		{"drift_shapes", "last_seen"},
-		{"drift_checks", "ts"},
-		{"baseline_diffs", "last_seen"},
-	} {
-		query := strings.NewReplacer("{{table}}", table.name, "{{column}}", table.column).Replace(
-			retentionHistorySQL,
-		)
-		result, err := tx.ExecContext(
-			ctx,
-			query,
-			initial,
-			cutoffTime,
-			initial,
-			sizeExceeded,
-			oldestBefore,
-			oldestBefore,
-			sizeExceeded,
-			initial,
-		)
-		if err != nil {
-			s.log.WarnContext(ctx, "mitm.capture.retention_operation_failed", "err", err)
-			return 0, fmt.Errorf("delete capture retention batch: %w", err)
-		}
-
-		count, err := result.RowsAffected()
-		if err != nil {
-			s.log.WarnContext(ctx, "mitm.capture.retention_operation_failed", "err", err)
-			return 0, fmt.Errorf("delete capture retention batch: %w", err)
-		}
-
-		deleted += count
+	historyDeleted, err := s.deleteRetentionHistory(
+		ctx,
+		tx,
+		initial,
+		cutoffTime,
+		oldestBefore,
+		sizeExceeded,
+	)
+	if err != nil {
+		return 0, err
 	}
+
+	deleted += historyDeleted
 
 	if initial && deleted == 0 {
 		if _, err := tx.ExecContext(ctx, retentionCompleteSQL); err != nil {
@@ -416,6 +396,61 @@ func (s *Store) deleteBatch(
 	if err := tx.Commit(); err != nil {
 		s.log.WarnContext(ctx, "mitm.capture.retention_operation_failed", "err", err)
 		return 0, fmt.Errorf("delete capture retention batch: %w", err)
+	}
+
+	return deleted, nil
+}
+
+func (s *Store) deleteRetentionHistory(
+	ctx context.Context,
+	transaction *sql.Tx,
+	initial bool,
+	cutoffTime int64,
+	oldestBefore int64,
+	sizeExceeded bool,
+) (int64, error) {
+	const lastSeenColumn = "last_seen"
+
+	var deleted int64
+
+	for _, table := range []struct {
+		name         string
+		column       string
+		pruneForSize bool
+	}{
+		{name: "drift_shapes", column: lastSeenColumn, pruneForSize: false},
+		{name: "drift_checks", column: "ts", pruneForSize: sizeExceeded},
+		{name: "baseline_diffs", column: lastSeenColumn, pruneForSize: sizeExceeded},
+	} {
+		query := strings.NewReplacer("{{table}}", table.name, "{{column}}", table.column).Replace(
+			retentionHistorySQL,
+		)
+		result, err := transaction.ExecContext(
+			ctx,
+			query,
+			initial,
+			cutoffTime,
+			initial,
+			table.pruneForSize,
+			oldestBefore,
+			oldestBefore,
+			table.pruneForSize,
+			initial,
+		)
+		if err != nil {
+			s.log.WarnContext(ctx, "mitm.capture.retention_operation_failed", "err", err)
+
+			return 0, fmt.Errorf("delete capture retention rows from %s: %w", table.name, err)
+		}
+
+		count, err := result.RowsAffected()
+		if err != nil {
+			s.log.WarnContext(ctx, "mitm.capture.retention_operation_failed", "err", err)
+
+			return 0, fmt.Errorf("count pruned rows from %s: %w", table.name, err)
+		}
+
+		deleted += count
 	}
 
 	return deleted, nil
