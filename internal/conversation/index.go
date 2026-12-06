@@ -268,6 +268,7 @@ func (idx *Index) resolveUUIDShapedSelector(
 	if match.Found {
 		if record, ok := recordByNativeID(records, match.Provider, match.NativeConversationID); ok {
 			idx.recordObservedRequest(ctx, selector, record.ID)
+
 			return record, nil
 		}
 	}
@@ -295,6 +296,7 @@ func (idx *Index) resolveUUIDShapedSelector(
 
 	if record, ok := recordByNativeID(records, match.Provider, match.NativeConversationID); ok {
 		idx.recordObservedRequest(ctx, selector, record.ID)
+
 		return record, nil
 	}
 
@@ -359,6 +361,7 @@ func (idx *Index) ResolveRequest(
 	if match.Found {
 		if record, ok := recordByNativeID(records, match.Provider, match.NativeConversationID); ok {
 			idx.recordObservedRequest(ctx, requestID, record.ID)
+
 			return foundRequestResolution(requestID, match.Origin, record), nil
 		}
 	}
@@ -380,6 +383,7 @@ func (idx *Index) ResolveRequest(
 	if match.Found {
 		if record, ok := recordByNativeID(records, match.Provider, match.NativeConversationID); ok {
 			idx.recordObservedRequest(ctx, requestID, record.ID)
+
 			return foundRequestResolution(requestID, match.Origin, record), nil
 		}
 
@@ -397,9 +401,10 @@ func (idx *Index) ResolveRequest(
 	return missingRequestResolution(requestID, match.Reason), nil
 }
 
-// ambiguousRequestResolution reports a request id matched by several conversations.
-// Answering with one of them would be answering with whichever the record order
-// happened to appear first, which is the guess this operation rejects.
+// ambiguousRequestResolution reports a request id matched by several
+// conversations. Answering with one of them would be answering with whichever
+// record order happened to appear first, which is the guess this operation
+// rejects.
 func ambiguousRequestResolution(
 	ctx context.Context,
 	requestID string,
@@ -656,12 +661,33 @@ func (idx *Index) refresh(ctx context.Context, prior scanCache, reason RefreshRe
 	}
 
 	sortRecords(result.records)
+	retained, observed, completedAt, err := idx.persistRefreshState(ctx, result)
+	if err != nil {
+		return err
+	}
+
+	idx.installRefreshResult(result, retained, observed, completedAt)
+	cacheChanged = result.changed
+	if result.changed {
+		idx.reportSkippedSubagents(ctx, result.records)
+	}
+
+	return nil
+}
+
+func (idx *Index) persistRefreshState(
+	ctx context.Context,
+	result scanResult,
+) ([]Record, observedRequestMap, time.Time, error) {
 	idx.mu.Lock()
 	previous := idx.records
 	retainedBefore := idx.retained
 	observedBefore := idx.observedRequests
 	idx.mu.Unlock()
-	// Save retained records before writing the cache. If the cache write fails, refresh returns without installing the new records in memory, and the retained file lists every deleted conversation for the next load.
+
+	// Save retained records before writing the cache. If the cache write fails,
+	// refresh returns without installing the new records in memory, and the
+	// retained file lists every deleted conversation for the next load.
 	retained, newlyRetained, retainedChanged := retainDropped(
 		previous,
 		result.records,
@@ -669,7 +695,7 @@ func (idx *Index) refresh(ctx context.Context, prior scanCache, reason RefreshRe
 	)
 	if retainedChanged {
 		if err := writeRetained(idx.retainedPath, retained); err != nil {
-			return err
+			return nil, nil, time.Time{}, err
 		}
 
 		slog.InfoContext(
@@ -689,7 +715,7 @@ func (idx *Index) refresh(ctx context.Context, prior scanCache, reason RefreshRe
 	observed, observedChanged := mergeObservedRecords(observedBefore, result.records, retained)
 	if observedChanged {
 		if err := writeObservedRequests(idx.observedRequestsPath(), observed); err != nil {
-			return err
+			return nil, nil, time.Time{}, err
 		}
 	}
 
@@ -702,17 +728,11 @@ func (idx *Index) refresh(ctx context.Context, prior scanCache, reason RefreshRe
 			result.multiStates,
 			completedAt,
 		); err != nil {
-			return err
+			return nil, nil, time.Time{}, err
 		}
 	}
 
-	idx.installRefreshResult(result, retained, observed, completedAt)
-	cacheChanged = result.changed
-	if result.changed {
-		idx.reportSkippedSubagents(ctx, result.records)
-	}
-
-	return nil
+	return retained, observed, completedAt, nil
 }
 
 func (idx *Index) refreshProviderLabel() string {
