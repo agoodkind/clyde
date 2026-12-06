@@ -93,9 +93,9 @@ not replace the raw body.
 ## Reply metadata
 
 Clyde stores Cursor BYOK reply metadata in the private SQLite database
-`adapter/cursor/replay.db` under its state directory. Cursor displays
-thinking and warnings as Markdown. Each reply includes one HTML comment with
-the conversation ID and reply ID.
+`adapter/cursor/replay.db` under its state directory. Each reply includes one
+HTML comment with the conversation ID and reply ID. Cursor displays warnings
+and any thinking blockquotes Clyde sends as Markdown.
 
 When Cursor sends a reply back, Clyde checks its text and tool calls before
 restoring provider metadata. Clyde uses the readable history if the saved

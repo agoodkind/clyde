@@ -6,8 +6,9 @@ import (
 	adapterrender "goodkind.io/clyde/internal/adapter/render"
 )
 
-func streamReasoningRenderMode(ctx context.Context) adapterrender.ReasoningRenderMode {
-	if ingressLabelFromContext(ctx) == "cursor" {
+func (s *Server) streamReasoningRenderMode(ctx context.Context) adapterrender.ReasoningRenderMode {
+	blockquotes := s.cfg.RenderSyntheticThinking
+	if ingressLabelFromContext(ctx) == "cursor" && (blockquotes == nil || *blockquotes) {
 		return adapterrender.ReasoningRenderModeDualSurface
 	}
 

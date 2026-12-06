@@ -307,13 +307,14 @@ func TestProviderStreamWriterCursorIngressPreservesDualSurfaceReasoning(t *testi
 func TestStreamReasoningRenderModeUsesIngressLabel(t *testing.T) {
 	t.Parallel()
 
-	if got := streamReasoningRenderMode(
+	srv := &Server{}
+	if got := srv.streamReasoningRenderMode(
 		context.WithValue(context.Background(), ingressLabelKey{}, "cursor"),
 	); got != adapterrender.ReasoningRenderModeDualSurface {
 		t.Fatalf("cursor mode=%q want %q", got, adapterrender.ReasoningRenderModeDualSurface)
 	}
 
-	if got := streamReasoningRenderMode(
+	if got := srv.streamReasoningRenderMode(
 		context.WithValue(context.Background(), ingressLabelKey{}, "openai"),
 	); got != adapterrender.ReasoningRenderModeReasoningContentOnly {
 		t.Fatalf(
@@ -323,7 +324,7 @@ func TestStreamReasoningRenderModeUsesIngressLabel(t *testing.T) {
 		)
 	}
 
-	if got := streamReasoningRenderMode(
+	if got := srv.streamReasoningRenderMode(
 		context.Background(),
 	); got != adapterrender.ReasoningRenderModeReasoningContentOnly {
 		t.Fatalf(

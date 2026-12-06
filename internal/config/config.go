@@ -85,13 +85,12 @@ type AdapterConfig struct {
 	Port int `json:"port,omitempty" toml:"port,omitempty"`
 	// CursorIngressPort, when greater than zero, binds a second adapter
 	// listener on Host:port. Requests arriving there are tagged
-	// ingress=cursor while the primary Port is tagged ingress=openai, so
-	// Cursor BYOK traffic is separated from generic OpenAI-compatible
-	// clients and keeps the dual-surface streaming reasoning render
-	// path on that listener. The primary listener serves generic
-	// OpenAI-compatible clients with reasoning_content-only streaming
-	// reasoning. Zero (default) binds only the primary listener.
+	// ingress=cursor while the primary Port is tagged ingress=openai.
+	// Zero (default) binds only the primary listener.
 	CursorIngressPort int `json:"cursorIngressPort,omitempty" toml:"cursor_ingress_port,omitempty"`
+	// RenderSyntheticThinking adds Markdown thinking blockquotes to streamed
+	// chat content on the Cursor BYOK listener. Omit it to enable blockquotes.
+	RenderSyntheticThinking *bool `json:"renderSyntheticThinking,omitempty" toml:"render_synthetic_thinking,omitempty"`
 	// DefaultModel is the fallback when a request does not name one.
 	DefaultModel string `json:"defaultModel,omitempty" toml:"default_model,omitempty"`
 	// MaxConcurrent caps concurrently handled adapter requests.

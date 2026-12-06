@@ -10,6 +10,7 @@ import (
 
 	adaptercodex "goodkind.io/clyde/internal/adapter/codex"
 	adapteropenai "goodkind.io/clyde/internal/adapter/openai"
+	"goodkind.io/clyde/internal/adapter/replay"
 	"goodkind.io/clyde/internal/config"
 )
 
@@ -33,7 +34,7 @@ func TestOpenAIConformanceChatRequestBodyLimit(t *testing.T) {
 		t.Run(
 			test.name,
 			func(t *testing.T) {
-				loaded, err := loadChatRequestBodyLimitConfig(t, test.setting)
+				loaded, err := loadChatAdapterConfig(t, test.setting)
 				if err != nil {
 					t.Fatalf("load global config: %v", err)
 				}
@@ -93,7 +94,7 @@ func TestOpenAIConformanceChatRequestBodyLimitRejectsNonpositiveConfig(t *testin
 			value,
 			func(t *testing.T) {
 				setting := "max_chat_request_body_bytes = " + value + "\n"
-				_, err := loadChatRequestBodyLimitConfig(t, setting)
+				_, err := loadChatAdapterConfig(t, setting)
 				if err == nil || !strings.Contains(err.Error(), invalidLimitMessage) {
 					t.Fatalf("load global config returned %v for limit %s", err, value)
 				}
@@ -102,7 +103,7 @@ func TestOpenAIConformanceChatRequestBodyLimitRejectsNonpositiveConfig(t *testin
 	}
 }
 
-func loadChatRequestBodyLimitConfig(t *testing.T, setting string) (*config.Config, error) {
+func loadChatAdapterConfig(t *testing.T, setting string) (*config.Config, error) {
 	t.Helper()
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	path := config.GlobalConfigPath()
@@ -115,6 +116,86 @@ func loadChatRequestBodyLimitConfig(t *testing.T, setting string) (*config.Confi
 	}
 
 	return config.LoadGlobalOrDefault()
+}
+
+func TestCursorChatStreamThinkingBlockquotes(t *testing.T) {
+	const request = `{"model":"gpt-future","stream":true,"messages":[{"role":"user","content":"hi"}]}`
+
+	for _, test := range []struct {
+		name       string
+		setting    string
+		blockquote bool
+	}{
+		{name: "omitted", blockquote: true},
+		{name: "enabled", setting: "render_synthetic_thinking = true\n", blockquote: true},
+		{name: "disabled", setting: "render_synthetic_thinking = false\n", blockquote: false},
+	} {
+		t.Run(
+			test.name,
+			func(t *testing.T) {
+				loaded, err := loadChatAdapterConfig(t, test.setting)
+				if err != nil {
+					t.Fatalf("load global config: %v", err)
+				}
+
+				cfg := baseConfig()
+				cfg.RenderSyntheticThinking = loaded.Adapter.RenderSyntheticThinking
+				upstream := &conformanceUpstream{
+					requests: make(chan adaptercodex.HTTPTransportRequest, 1),
+					reply: func(writer http.ResponseWriter) {
+						writer.Header().Set("Content-Type", "text/event-stream")
+						_, _ = writer.Write([]byte(codexReasoningSSEBody()))
+					},
+				}
+				listeners := startConformanceServerWithConfig(t, upstream, cfg)
+				stream := postConformance(t, listeners.cursor+"/v1/chat/completions", request)
+				if stream.status != http.StatusOK {
+					t.Fatalf("Cursor stream status = %d; body=%s", stream.status, stream.body)
+				}
+
+				drainConformanceRequest(t, upstream)
+				content, reasoning := chatStreamText(t, stream.body)
+				if reasoning != "thinking" {
+					t.Errorf("reasoning_content = %q, want thinking", reasoning)
+				}
+
+				if test.blockquote {
+					if !strings.Contains(
+						content,
+						"> thinking",
+					) || !strings.HasSuffix(content, "ok") {
+						t.Errorf(
+							"content = %q, want a thinking blockquote followed by the answer",
+							content,
+						)
+					}
+				} else if content != "ok" {
+					t.Errorf("content = %q, want only the answer", content)
+				}
+			},
+		)
+	}
+}
+
+func chatStreamText(t *testing.T, body []byte) (string, string) {
+	t.Helper()
+	var content, reasoning strings.Builder
+
+	for _, frame := range requireSingleTrailingDone(t, sseDataFrames(t, body)) {
+		var chunk adapteropenai.StreamChunk
+		if err := json.Unmarshal([]byte(frame), &chunk); err != nil {
+			t.Fatalf("decode chat chunk: %v", err)
+		}
+
+		for _, choice := range chunk.Choices {
+			content.WriteString(choice.Delta.Content)
+			reasoning.WriteString(choice.Delta.ReasoningContent)
+		}
+	}
+
+	visible, _, _ := replay.StripReference(content.String())
+
+	return visible, reasoning.String()
 }
 
 func TestOpenAIConformanceChatStreamUsageOptIn(t *testing.T) {
