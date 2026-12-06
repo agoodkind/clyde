@@ -118,7 +118,7 @@ func loadChatAdapterConfig(t *testing.T, setting string) (*config.Config, error)
 	return config.LoadGlobalOrDefault()
 }
 
-func TestCursorChatStreamThinkingBlockquotes(t *testing.T) {
+func TestCursorChatStreamSyntheticThinking(t *testing.T) {
 	const request = `{"model":"gpt-thinking-test","stream":true,"messages":[{"role":"user","content":"hi"}]}`
 	const model = `
 [adapter.codex]
@@ -142,16 +142,33 @@ profile = "haiku"
 		name         string
 		setting      string
 		modelSetting string
-		blockquote   bool
+		visible      string
 	}{
-		{name: "omitted", blockquote: true},
-		{name: "enabled", setting: "render_synthetic_thinking = true\n", blockquote: true},
-		{name: "disabled", setting: "render_synthetic_thinking = false\n", blockquote: false},
+		{name: "omitted", visible: "> thinking"},
+		{
+			name:    "blockquote",
+			setting: "synthetic_thinking_style = \"blockquote\"\n",
+			visible: "> thinking",
+		},
+		{
+			name:    "details",
+			setting: "synthetic_thinking_style = \"details\"\n",
+			visible: "</summary>thinking</details>",
+		},
+		{name: "off", setting: "synthetic_thinking_style = \"off\"\n"},
+		{name: "enabled", setting: "render_synthetic_thinking = true\n", visible: "> thinking"},
+		{name: "disabled", setting: "render_synthetic_thinking = false\n"},
 		{
 			name:         "model enables",
 			setting:      "render_synthetic_thinking = false\n",
 			modelSetting: "render_synthetic_thinking = true\n",
-			blockquote:   true,
+			visible:      "> thinking",
+		},
+		{
+			name:         "model details",
+			setting:      "synthetic_thinking_style = \"off\"\n",
+			modelSetting: "synthetic_thinking_style = \"details\"\nrender_synthetic_thinking = false\n",
+			visible:      "</summary>thinking</details>",
 		},
 		{
 			name:         "model disables",
@@ -169,6 +186,7 @@ profile = "haiku"
 
 				cfg := baseConfig()
 				cfg.RenderSyntheticThinking = loaded.Adapter.RenderSyntheticThinking
+				cfg.SyntheticThinkingStyle = loaded.Adapter.SyntheticThinkingStyle
 				cfg.Models["gpt-thinking-test"] = loaded.Adapter.Models["gpt-thinking-test"]
 				upstream := &conformanceUpstream{
 					requests: make(chan adaptercodex.HTTPTransportRequest, 1),
@@ -189,14 +207,13 @@ profile = "haiku"
 					t.Errorf("reasoning_content = %q, want thinking", reasoning)
 				}
 
-				if test.blockquote {
-					if !strings.Contains(
-						content,
-						"> thinking",
-					) || !strings.HasSuffix(content, "ok") {
+				if test.visible != "" {
+					if !strings.Contains(content, test.visible) ||
+						!strings.HasSuffix(content, "ok") {
 						t.Errorf(
-							"content = %q, want a thinking blockquote followed by the answer",
+							"content = %q, want %q followed by the answer",
 							content,
+							test.visible,
 						)
 					}
 				} else if content != "ok" {

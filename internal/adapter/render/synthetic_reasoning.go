@@ -48,6 +48,11 @@ func (r *EventRenderer) renderReasoningFromDelta(ev ReasoningDelta) *adapteropen
 	}
 
 	if r.reasoningRenderMode == ReasoningRenderModeReasoningContentOnly {
+		if r.reply != nil && !r.reasoningOpen {
+			r.reply.start = r.reply.visible.Len()
+			r.reasoningOpen = true
+		}
+
 		r.reasoningBodyEmitted = true
 		delta := adapteropenai.StreamDelta{
 			Content:          "",
@@ -103,6 +108,15 @@ func (r *EventRenderer) reasoningDeltaContent(
 	leadingQuote bool,
 	text string,
 ) string {
+	if r.reasoningRenderMode == ReasoningRenderModeDetails {
+		body := formatSyntheticDetailsBody(text)
+		if open {
+			return r.reasoningHeader(kind) + body
+		}
+
+		return body
+	}
+
 	if r.reply == nil {
 		return FormatSyntheticContentDeltaWithRef(
 			kind,
@@ -144,6 +158,10 @@ func (r *EventRenderer) renderReasoningOpen() *adapteropenai.StreamChunk {
 }
 
 func (r *EventRenderer) reasoningHeader(kind SyntheticContentKind) string {
+	if r.reasoningRenderMode == ReasoningRenderModeDetails {
+		return r.reasoningDetailsHeader(kind)
+	}
+
 	if r.reply == nil {
 		return SyntheticContentOpenWithRef(kind, r.lastReasoningItemID, r.backendOrigin())
 	}
@@ -154,6 +172,27 @@ func (r *EventRenderer) reasoningHeader(kind SyntheticContentKind) string {
 	}
 
 	return specFor(kind).Header
+}
+
+func (r *EventRenderer) reasoningDetailsHeader(kind SyntheticContentKind) string {
+	ref := r.lastReasoningItemID
+	origin := r.backendOrigin()
+	prefix := ""
+	if r.reply != nil {
+		ref = ""
+		origin = OriginUnknown
+		r.reply.start = r.reply.visible.Len()
+		if r.reply.start != 0 {
+			prefix = "\n\n"
+		}
+	}
+
+	marker := strings.TrimSuffix(
+		SyntheticContentOpenWithRef(kind, ref, origin),
+		specFor(kind).Header,
+	)
+
+	return prefix + marker + "\n" + syntheticDetailsHeader
 }
 
 // backendOrigin maps the renderer's backend string to the typed origin
@@ -286,10 +325,19 @@ func (r *EventRenderer) renderReasoningClose() *adapteropenai.StreamChunk {
 	// Reset the kind so a later reasoning span starts fresh.
 	r.lastReasoningKind = ""
 	closeText := "\n\n"
-	if r.reply == nil {
-		closeText = SyntheticContentCloseWithAttrs(kind, encrypted, signature)
-	} else if r.reply.start == r.reply.visible.Len() {
+	switch {
+	case r.reasoningRenderMode == ReasoningRenderModeReasoningContentOnly:
 		closeText = ""
+	case r.reply == nil:
+		closeText = SyntheticContentCloseWithAttrs(kind, encrypted, signature)
+	case r.reply.start == r.reply.visible.Len():
+		closeText = ""
+	case r.reasoningRenderMode == ReasoningRenderModeDetails:
+		closeText = SyntheticContentClose(kind)
+	}
+
+	if r.reasoningRenderMode == ReasoningRenderModeDetails && closeText != "" {
+		closeText = syntheticDetailsClose + closeText
 	}
 
 	chunk := r.baseChunk(adapteropenai.StreamDelta{
@@ -320,6 +368,10 @@ func (r *EventRenderer) renderReasoningClose() *adapteropenai.StreamChunk {
 		r.reasoningBodyEmitted = false
 		r.haveSummaryIdx = false
 		r.lastReasoningItemID = ""
+	}
+
+	if r.reasoningRenderMode == ReasoningRenderModeReasoningContentOnly {
+		return nil
 	}
 
 	return &chunk

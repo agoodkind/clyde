@@ -36,9 +36,10 @@ default_model = "clyde-fable-5-high-thinking"
 # Set a second adapter port for Cursor BYOK. Omit it to bind only the primary
 # port (default 11434) for generic OpenAI-compatible clients.
 cursor_ingress_port = 11435
-# Set this to false to omit Markdown thinking blockquotes from Cursor BYOK
-# chat streams. Clyde still sends reasoning_content.
-# render_synthetic_thinking = true
+# Choose blockquote, details, or off for synthetic thinking in Cursor BYOK.
+# Clyde still sends reasoning_content in chat streams. This setting takes
+# precedence over render_synthetic_thinking when both appear in this table.
+# synthetic_thinking_style = "blockquote"
 # Select one inbound bearer token source. Relative paths use this config directory.
 # require_token_env = "CLYDE_INBOUND_TOKEN"
 # require_token_file = "secrets/adapter-token"
@@ -398,7 +399,7 @@ generated_aliases = { prefix = "clyde-gpt-5.4", advertise = true, dimensions = [
 
 [adapter.models."gpt-5.5"]
 # Override the adapter setting for this model and its aliases on Cursor BYOK.
-# render_synthetic_thinking = false
+# synthetic_thinking_style = "off"
 provider = "codex"
 wire_model = "gpt-5.5"
 profile = "codex-272k"

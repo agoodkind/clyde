@@ -506,12 +506,13 @@ func (r *EventRenderer) handleReasoningFinished(ev ReasoningFinished) []adaptero
 		r.lastReasoningSignature = sig
 	}
 
-	if r.reply != nil && !r.reasoningOpen && ev.EncryptedContent != "" {
+	if r.reply != nil && !r.reasoningOpen &&
+		(ev.EncryptedContent != "" || r.lastReasoningRedactedData != "") {
 		r.reply.start = r.reply.visible.Len()
 		r.reasoningOpen = true
 	}
 
-	if r.reasoningRenderMode == ReasoningRenderModeReasoningContentOnly {
+	if r.reasoningRenderMode == ReasoningRenderModeReasoningContentOnly && !r.reasoningOpen {
 		r.lastReasoningEncrypted = ""
 		r.lastReasoningSignature = ""
 		r.lastReasoningRedactedData = ""

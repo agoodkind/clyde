@@ -13,6 +13,7 @@ import (
 	adapterrender "goodkind.io/clyde/internal/adapter/render"
 	adapterruntime "goodkind.io/clyde/internal/adapter/runtime"
 	"goodkind.io/clyde/internal/clock"
+	"goodkind.io/clyde/internal/config"
 	"goodkind.io/clyde/internal/slogger"
 )
 
@@ -58,7 +59,7 @@ func newProviderStreamWriter(
 	reqID string,
 	modelAlias string,
 	backend string,
-	modelOverride *bool,
+	modelOverride config.SyntheticThinkingStyle,
 ) (*providerStreamWriter, error) {
 	return newProviderStreamWriterWithOptions(
 		ctx,

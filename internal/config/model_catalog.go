@@ -10,6 +10,7 @@ import (
 )
 
 var (
+	errSyntheticThinkingStyle        = errors.New("must be blockquote, details, or off")
 	errPassthroughOverrideUnset      = errors.New("passthrough_override requires an override name")
 	errPassthroughOverrideUndeclared = errors.New(
 		"passthrough_override must match a key in adapter.passthrough_overrides",
@@ -145,8 +146,60 @@ type AdapterModelDeclaration struct {
 	PassthroughOverride string                       `json:"passthroughOverride,omitempty" toml:"passthrough_override,omitempty"`
 	WireProfile         string                       `json:"wireProfile,omitempty" toml:"wire_profile,omitempty"`
 
-	// RenderSyntheticThinking overrides the adapter setting for Cursor BYOK chat.
+	// SyntheticThinkingStyle overrides the adapter setting for Cursor BYOK chat.
+	SyntheticThinkingStyle SyntheticThinkingStyle `json:"syntheticThinkingStyle,omitempty" toml:"synthetic_thinking_style,omitempty"`
+
+	// RenderSyntheticThinking overrides blockquotes when the model omits SyntheticThinkingStyle.
 	RenderSyntheticThinking *bool `json:"renderSyntheticThinking,omitempty" toml:"render_synthetic_thinking,omitempty"`
+}
+
+// SyntheticThinkingStyle selects the format of Cursor BYOK thinking.
+type SyntheticThinkingStyle string
+
+const (
+	// SyntheticThinkingBlockquote displays thinking as a Markdown quote.
+	SyntheticThinkingBlockquote SyntheticThinkingStyle = "blockquote"
+	// SyntheticThinkingDetails displays thinking in a collapsed section.
+	SyntheticThinkingDetails SyntheticThinkingStyle = "details"
+	// SyntheticThinkingOff omits generated thinking from assistant text.
+	SyntheticThinkingOff SyntheticThinkingStyle = "off"
+)
+
+// Resolve uses the legacy boolean when the config omits the style.
+//
+//	style := model.SyntheticThinkingStyle.Resolve(model.RenderSyntheticThinking)
+func (style SyntheticThinkingStyle) Resolve(legacy *bool) SyntheticThinkingStyle {
+	if style != "" || legacy == nil {
+		return style
+	}
+
+	if *legacy {
+		return SyntheticThinkingBlockquote
+	}
+
+	return SyntheticThinkingOff
+}
+
+func (style SyntheticThinkingStyle) validate(path string) error {
+	switch style {
+	case "", SyntheticThinkingBlockquote, SyntheticThinkingDetails, SyntheticThinkingOff:
+		return nil
+	default:
+		slog.Warn(
+			"config.synthetic_thinking_style.invalid",
+			"config_path",
+			path,
+			"err",
+			errSyntheticThinkingStyle,
+		)
+
+		return fmt.Errorf(
+			"%s.synthetic_thinking_style %w (got %q)",
+			path,
+			errSyntheticThinkingStyle,
+			style,
+		)
+	}
 }
 
 // AdapterModelAlias declares one exact alias and optional profile bindings.
@@ -215,7 +268,8 @@ func isEmptyModelDeclaration(model AdapterModelDeclaration) bool {
 		!model.GeneratedAliases.Advertise &&
 		len(model.GeneratedAliases.Dimensions) == 0 &&
 		strings.TrimSpace(model.PassthroughOverride) == "" &&
-		strings.TrimSpace(model.WireProfile) == ""
+		strings.TrimSpace(model.WireProfile) == "" &&
+		model.SyntheticThinkingStyle == "" && model.RenderSyntheticThinking == nil
 }
 
 func isZeroAdapterModelPricing(pricing AdapterModelPricing) bool {
@@ -500,6 +554,10 @@ func validateAdapterModelDeclaration(
 	aliases map[string]AdapterModelProvider,
 ) error {
 	modelPath := "adapter.models." + canonicalID
+	if err := model.SyntheticThinkingStyle.validate(modelPath); err != nil {
+		return err
+	}
+
 	if !model.Provider.valid() {
 		return fmt.Errorf("%s.provider %q is invalid", modelPath, model.Provider)
 	}

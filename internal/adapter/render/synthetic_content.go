@@ -1,6 +1,7 @@
 package render
 
 import (
+	"html"
 	"regexp"
 	"strings"
 
@@ -322,6 +323,15 @@ func FormatSyntheticContentDeltaWithRef(
 	return decorated
 }
 
+const (
+	syntheticDetailsHeader = "<details><summary>Thinking...</summary>"
+	syntheticDetailsClose  = "</details>"
+)
+
+func formatSyntheticDetailsBody(body string) string {
+	return strings.ReplaceAll(html.EscapeString(body), "\n", "<br>")
+}
+
 func formatSyntheticBody(spec *syntheticContentSpec, body string, leadingPrefix bool) string {
 	if !spec.QuotePrefix {
 		return body
@@ -348,6 +358,15 @@ func stripDecoration(spec *syntheticContentSpec, decorated string) string {
 	// SyntheticContentOpen ends with "\n" before the header. Drop one
 	// leading newline if present so the header match aligns.
 	body = strings.TrimPrefix(body, "\n")
+	if detailed, ok := strings.CutPrefix(body, "\n"+syntheticDetailsHeader); ok {
+		if detailed, closed := strings.CutSuffix(
+			strings.TrimSuffix(detailed, "\n"),
+			syntheticDetailsClose,
+		); closed {
+			return html.UnescapeString(strings.ReplaceAll(detailed, "<br>", "\n"))
+		}
+	}
+
 	if spec.Header != "" {
 		body = strings.TrimPrefix(body, spec.Header)
 	}
