@@ -15,7 +15,7 @@ Capture settings:
 
 The recording deadline applies to MITM HTTP and websocket exchanges, adapter egress, and optional adapter ingress. The store checks the deadline when an exchange completes. An exchange that completes after expiration does not persist. Reloading preserves the absolute deadline. Disabled recording does not disable proxying, injection hooks, baseline learning, or retention of existing captures.
 
-At least one retention limit must stay enabled. Limits cannot be negative, and the maintenance interval must be positive. Maintenance deletes exchanges with their raw bodies, decoded bodies, and decoded tool events in one transaction. The size limit can also remove drift checks and baseline differences. The age limit expires drift shapes used to seed baselines. Current baselines remain available.
+At least one retention limit must stay enabled. Limits cannot be negative, and the maintenance interval must be positive. Maintenance deletes exchanges with their raw bodies, decoded bodies, and decoded tool events in one transaction. The age and size limits apply to exchanges, drift checks, and baseline differences. The age limit also expires the drift shapes that Clyde uses to seed baselines. Current baselines remain available.
 
 The first daemon maintenance run deletes captures that existed when the store opened. SQLite stores the cutoff and completion state for restart recovery. This cleanup preserves captures that the daemon records after opening the store.
 
