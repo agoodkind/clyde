@@ -13,10 +13,21 @@ import (
 const maxRefineCalls = 3
 
 // ExactCounter counts tokens with an authoritative provider API. Implementations
-// perform network I/O and require a context. They are used only to refine a
-// candidate the local counter already located.
+// perform network I/O and require a context.
 type ExactCounter interface {
 	Count(ctx context.Context, text, model string) (int, error)
+	// Tokenizer returns the label shown beside an exact count.
+	Tokenizer() string
+}
+
+// ExactCapResult is the outcome of [CapToLastTokensExact].
+type ExactCapResult struct {
+	Body      string
+	Truncated bool
+	// ExactTokens is the exact count of Body, or zero without one.
+	ExactTokens int
+	// Err is the last exact count error.
+	Err error
 }
 
 // anthropicExactCounter counts tokens via Anthropic's messages/count_tokens
@@ -48,6 +59,11 @@ type anthropicCountResponse struct {
 // errors, so callers fall back to the local estimate.
 func NewAnthropicExactCounter(httpClient *http.Client, apiKey, url, version string) ExactCounter {
 	return anthropicExactCounter{httpClient: httpClient, apiKey: apiKey, url: url, version: version}
+}
+
+// Tokenizer returns the Anthropic count label.
+func (anthropicExactCounter) Tokenizer() string {
+	return "anthropic count_tokens"
 }
 
 // Count returns the exact Anthropic input-token count for text under model.
@@ -112,6 +128,11 @@ func NewOpenAIExactCounter(httpClient *http.Client, apiKey, url string) ExactCou
 	return openAIExactCounter{httpClient: httpClient, apiKey: apiKey, url: url}
 }
 
+// Tokenizer returns the OpenAI count label.
+func (openAIExactCounter) Tokenizer() string {
+	return "openai input_tokens"
+}
+
 // Count returns the exact OpenAI input-token count for text under model.
 func (c openAIExactCounter) Count(ctx context.Context, text, model string) (int, error) {
 	if c.httpClient == nil || c.apiKey == "" {
@@ -154,8 +175,8 @@ func (c openAIExactCounter) Count(ctx context.Context, text, model string) (int,
 // CapToLastTokensExact caps body to budget. It uses the local counter to locate
 // a candidate tail, then verifies with the exact counter, shrinking the
 // candidate up to maxRefineCalls times until the authoritative count is at or
-// under budget. Any exact error returns the current candidate, so the cap never
-// fails and never exceeds budget. A nil exact counter returns the local result.
+// under budget. Any exact error returns the current candidate with Err set. A
+// nil exact counter returns the local result.
 func CapToLastTokensExact(
 	ctx context.Context,
 	body string,
@@ -163,40 +184,45 @@ func CapToLastTokensExact(
 	local Counter,
 	exact ExactCounter,
 	model string,
-) (string, bool) {
+) ExactCapResult {
 	capped, _, truncated := CapToLastTokens(body, budget, local)
+	result := ExactCapResult{Body: capped, Truncated: truncated, ExactTokens: 0, Err: nil}
 	if exact == nil || capped == "" || budget <= 0 {
-		return capped, truncated
+		return result
 	}
 
-	current := capped
-
 	for range maxRefineCalls {
-		count, err := exact.Count(ctx, current, model)
+		count, err := exact.Count(ctx, result.Body, model)
 		if err != nil {
-			return current, truncated
+			result.Err = err
+
+			return result
 		}
 
+		result.ExactTokens = count
 		if count <= budget || count <= 0 {
-			return current, truncated
+			return result
 		}
 
-		localCount := local.Estimate(current)
+		localCount := local.Estimate(result.Body)
 		target := int(float64(localCount) * float64(budget) / float64(count))
 		if target >= localCount {
 			target = localCount - 1
 		}
 
+		result.ExactTokens = 0
+		result.Truncated = true
 		if target <= 0 {
-			return "", true
+			result.Body = ""
+
+			return result
 		}
 
-		current, _, _ = CapToLastTokens(current, target, local)
-		truncated = true
-		if current == "" {
-			return "", true
+		result.Body, _, _ = CapToLastTokens(result.Body, target, local)
+		if result.Body == "" {
+			return result
 		}
 	}
 
-	return current, truncated
+	return result
 }

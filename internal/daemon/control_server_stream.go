@@ -388,7 +388,7 @@ func capExportBodyTokens(
 	var capped string
 	var truncated bool
 	if exact != nil {
-		capped, truncated = tokencount.CapToLastTokensExact(
+		capResult := tokencount.CapToLastTokensExact(
 			ctx,
 			string(body),
 			budget,
@@ -396,6 +396,23 @@ func capExportBodyTokens(
 			exact,
 			model,
 		)
+		capped, truncated = capResult.Body, capResult.Truncated
+		if capResult.Err != nil {
+			slog.WarnContext(
+				ctx,
+				"daemon.stream_export.exact_count_failed",
+				"concern",
+				"process.daemon.lifecycle",
+				"component",
+				"daemon",
+				"conversation_id",
+				record.ID,
+				"model",
+				model,
+				"err",
+				capResult.Err,
+			)
+		}
 	} else {
 		capped, _, truncated = tokencount.CapToLastTokens(string(body), budget, local)
 	}

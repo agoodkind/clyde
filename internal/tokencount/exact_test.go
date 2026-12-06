@@ -18,6 +18,8 @@ type scriptedExact struct {
 	calls  int
 }
 
+func (*scriptedExact) Tokenizer() string { return "scripted" }
+
 func (s *scriptedExact) Count(context.Context, string, string) (int, error) {
 	i := s.calls
 	s.calls++
@@ -45,7 +47,7 @@ func lineBody(lines int) string {
 func TestCapToLastTokensExactNilExactUsesLocal(t *testing.T) {
 	c := heuristicCounter{charsPerToken: 1}
 	body := lineBody(10)
-	got, _ := CapToLastTokensExact(context.Background(), body, 6, c, nil, "m")
+	got := CapToLastTokensExact(context.Background(), body, 6, c, nil, "m").Body
 	want, _, _ := CapToLastTokens(body, 6, c)
 	if got != want {
 		t.Fatalf("nil exact: got %q, want local %q", got, want)
@@ -56,10 +58,14 @@ func TestCapToLastTokensExactWithinBudgetKeepsCandidate(t *testing.T) {
 	c := heuristicCounter{charsPerToken: 1}
 	body := lineBody(10)
 	exact := &scriptedExact{counts: []int{5}, errAt: -1}
-	got, _ := CapToLastTokensExact(context.Background(), body, 6, c, exact, "m")
+	result := CapToLastTokensExact(context.Background(), body, 6, c, exact, "m")
 	local, _, _ := CapToLastTokens(body, 6, c)
-	if got != local {
-		t.Fatalf("within budget: got %q, want candidate %q", got, local)
+	if result.Body != local {
+		t.Fatalf("within budget: got %q, want candidate %q", result.Body, local)
+	}
+
+	if result.ExactTokens != 5 {
+		t.Fatalf("within budget: exact tokens = %d, want 5", result.ExactTokens)
 	}
 
 	if exact.calls != 1 {
@@ -71,10 +77,14 @@ func TestCapToLastTokensExactErrorFallsBackToLocal(t *testing.T) {
 	c := heuristicCounter{charsPerToken: 1}
 	body := lineBody(10)
 	exact := &scriptedExact{counts: []int{0}, errAt: 0}
-	got, _ := CapToLastTokensExact(context.Background(), body, 6, c, exact, "m")
+	result := CapToLastTokensExact(context.Background(), body, 6, c, exact, "m")
 	local, _, _ := CapToLastTokens(body, 6, c)
-	if got != local {
-		t.Fatalf("error fallback: got %q, want candidate %q", got, local)
+	if result.Body != local {
+		t.Fatalf("error fallback: got %q, want candidate %q", result.Body, local)
+	}
+
+	if result.Err == nil || result.ExactTokens != 0 {
+		t.Fatalf("error fallback: err = %v, exact tokens = %d", result.Err, result.ExactTokens)
 	}
 }
 
@@ -83,7 +93,7 @@ func TestCapToLastTokensExactShrinksOnOvershoot(t *testing.T) {
 	body := lineBody(10)
 	// First authoritative count overshoots, second is within budget.
 	exact := &scriptedExact{counts: []int{12, 2}, errAt: -1}
-	got, _ := CapToLastTokensExact(context.Background(), body, 6, c, exact, "m")
+	got := CapToLastTokensExact(context.Background(), body, 6, c, exact, "m").Body
 	local, _, _ := CapToLastTokens(body, 6, c)
 	if len(got) >= len(local) {
 		t.Fatalf(
