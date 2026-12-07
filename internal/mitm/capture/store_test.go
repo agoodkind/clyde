@@ -216,8 +216,8 @@ func TestOpenMigratesLegacyRequestsTableIdentityColumns(t *testing.T) {
 		t.Fatalf("open legacy db: %v", err)
 	}
 
-	// The pre-migration schema: identical to schema.sql minus conversation_id
-	// and conversation_source, which are what ensureRequestsIdentityColumns adds.
+	// The pre-migration requests table omits conversation_id, conversation_source,
+	// and legacy_request_id, which ensureRequestsIdentityColumns adds.
 	if _, err := legacy.Exec(
 		`CREATE TABLE requests (
 		id INTEGER PRIMARY KEY AUTOINCREMENT,
