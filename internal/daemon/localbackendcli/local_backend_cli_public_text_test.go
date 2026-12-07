@@ -54,7 +54,7 @@ func assertLocalProofPublicText(t *testing.T, d *localProofDaemon) {
 		t.Errorf("conversation search text does not contain %q:\n%s", firstConversation, searchText)
 	}
 
-	statusText := d.status(t)
+	statusText := d.statusInProcess(t)
 	assertLocalProofOmitsTrace(t, "daemon status", statusText)
 	if !strings.Contains(statusText, "backend=local") {
 		t.Errorf("daemon status text does not contain %q:\n%s", "backend=local", statusText)

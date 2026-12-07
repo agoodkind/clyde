@@ -82,8 +82,6 @@ enabled_default = false
 )
 
 func TestLocalBackendCLIAndMCP(t *testing.T) {
-	t.Parallel()
-
 	binaryPath := buildClydeCLI(t)
 	home := writeLocalProofHome(t)
 	localRoot := filepath.Join(t.TempDir(), "local-index")
@@ -98,7 +96,10 @@ func TestLocalBackendCLIAndMCP(t *testing.T) {
 		settingsPath,
 	}
 
-	first := startLocalProofDaemon(t, binaryPath, home, localFlags...)
+	firstRoots := newLocalProofRoots(t)
+	cachePath := seedLocalProofRawCache(t, home, firstRoots)
+	firstFlags := append(slices.Clone(localFlags), "--root", firstRoots.Base)
+	first := startLocalProofDaemon(t, binaryPath, home, firstFlags...)
 	waitForLocalProofRows(t, first)
 
 	t.Run(
@@ -128,7 +129,7 @@ func TestLocalBackendCLIAndMCP(t *testing.T) {
 				}
 			}
 
-			status := first.status(t)
+			status := first.statusInProcess(t)
 
 			for _, expected := range []string{
 				"backend=local",
@@ -259,8 +260,16 @@ func TestLocalBackendCLIAndMCP(t *testing.T) {
 				t.Fatalf("the first daemon wrote no store file under %s", localRoot)
 			}
 
+			secondRoots := newLocalProofRoots(t)
+			body, err := os.ReadFile(filepath.Join(firstRoots.Cache, cachePath))
+			if err != nil {
+				t.Fatalf("read raw conversation cache for restart: %v", err)
+			}
+
+			writeLocalProofFile(t, filepath.Join(secondRoots.Cache, cachePath), string(body))
 			restartedAt := time.Now()
-			second := startLocalProofDaemon(t, binaryPath, home, localFlags...)
+			secondFlags := append(slices.Clone(localFlags), "--root", secondRoots.Base)
+			second := startLocalProofDaemon(t, binaryPath, home, secondFlags...)
 			waitForLocalProofRows(t, second)
 
 			for _, surface := range second.surfaces() {

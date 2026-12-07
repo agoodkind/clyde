@@ -52,47 +52,14 @@ func run() error {
 		return runOldDaemon(root, oldDaemonRole(os.Args[2]))
 	}
 
-	command := filepath.Base(os.Args[0])
 	args := os.Args[1:]
-	if command == "systemctl" && len(args) > 0 && args[0] == "--user" {
-		args = args[1:]
-	}
 	if len(args) == 0 {
 		return errors.New("missing fixture command")
 	}
 	action := args[0]
-	file, err := os.OpenFile(filepath.Join(root, "commands"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
-	if err != nil {
-		return err
-	}
-	_, writeErr := fmt.Fprintln(file, command, strings.Join(args, " "))
-	closeErr := file.Close()
-	if writeErr != nil {
-		return writeErr
-	}
-	if closeErr != nil {
-		return closeErr
-	}
 	switch action {
-	case "print", "status":
-		if _, err := os.Stat(filepath.Join(root, "installed")); err == nil {
-			_, _ = fmt.Fprintln(os.Stdout, "fixture daemon is running")
-			return nil
-		}
-		_, _ = fmt.Fprintln(os.Stdout, "fixture old registration")
-		return nil
-	case "show":
-		_, _ = fmt.Fprintln(os.Stdout, "loaded")
-		return nil
-	case "bootout":
-		if len(args) == 3 {
-			return nil
-		}
+	case "bootout", "stop":
 		return removeFixtureService(root)
-	case "stop":
-		return removeFixtureService(root)
-	case "disable", "daemon-reload", "enable":
-		return nil
 	case "bootstrap", "restart":
 		if err := checkData(root, false); err != nil {
 			return err

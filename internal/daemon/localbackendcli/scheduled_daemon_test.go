@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -12,6 +13,7 @@ import (
 	"time"
 
 	"goodkind.io/clyde/internal/config"
+	"goodkind.io/clyde/internal/conversation"
 	"goodkind.io/clyde/internal/daemon"
 	"goodkind.io/clyde/internal/daemon/localtest"
 	"goodkind.io/clyde/internal/sandbox"
@@ -40,23 +42,8 @@ func startScheduledLocalProofDaemon(
 	localRoot string,
 ) (*localProofDaemon, func()) {
 	t.Helper()
-	roots, err := sandbox.NewRoots()
-	if err != nil {
-		t.Fatalf("create scheduled sandbox: %v", err)
-	}
-
-	t.Cleanup(func() {
-		if err := os.RemoveAll(roots.Base); err != nil {
-			t.Errorf("remove scheduled sandbox: %v", err)
-		}
-	})
-	environment := localProofProviderEnvironment(t, home)
-
-	for _, variable := range sandbox.Env(roots) {
-		environment = append(environment, variable.Name+"="+variable.Value)
-	}
-
-	environment = environmentWith(environment...)
+	roots := newLocalProofRoots(t)
+	environment := localProofSandboxEnvironment(t, home, roots)
 	restore := useProofProviderEnvironment(t, environment)
 	t.Cleanup(restore)
 	configPath := filepath.Join(roots.Config, "clyde", "config.toml")
@@ -108,4 +95,49 @@ func startScheduledLocalProofDaemon(
 		localtest.RunConversationPass(t, refresh)
 		localtest.RunConversationPass(t, ingest)
 	}
+}
+
+func newLocalProofRoots(t *testing.T) sandbox.Roots {
+	t.Helper()
+	roots, err := sandbox.NewRoots()
+	if err != nil {
+		t.Fatalf("create sandbox: %v", err)
+	}
+
+	t.Cleanup(func() {
+		if err := os.RemoveAll(roots.Base); err != nil {
+			t.Errorf("remove sandbox: %v", err)
+		}
+	})
+
+	return roots
+}
+
+func localProofSandboxEnvironment(t *testing.T, home string, roots sandbox.Roots) []string {
+	t.Helper()
+	environment := localProofProviderEnvironment(t, home)
+
+	for _, variable := range sandbox.Env(roots) {
+		environment = append(environment, variable.Name+"="+variable.Value)
+	}
+
+	return environmentWith(environment...)
+}
+
+// seedLocalProofRawCache prepares the raw conversation index before a daemon
+// starts. Each daemon still runs semantic ingestion on its own state directory.
+func seedLocalProofRawCache(t *testing.T, home string, roots sandbox.Roots) string {
+	t.Helper()
+	restore := useProofProviderEnvironment(t, localProofSandboxEnvironment(t, home, roots))
+	defer restore()
+	if err := daemon.RunInitialConversationIndex(t.Context(), io.Discard, nil); err != nil {
+		t.Fatalf("seed raw conversation cache: %v", err)
+	}
+
+	path, err := filepath.Rel(roots.Cache, conversation.CachePath())
+	if err != nil {
+		t.Fatalf("locate raw conversation cache: %v", err)
+	}
+
+	return path
 }

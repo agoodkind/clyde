@@ -120,7 +120,7 @@ make test
 make lint
 ```
 
-Run `bash scripts/test-go.sh -count=1 -json ./...` to measure test execution
+Run `bash scripts/test-go.sh --make -count=1 -json ./...` to measure test execution
 without reusing test results. The script reports separate timings for building
 Clyde, building the service manager fixture, and starting Clyde once before
 the suite runs.

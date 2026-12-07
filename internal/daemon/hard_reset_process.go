@@ -95,22 +95,26 @@ func hardResetProcesses(ctx context.Context, executable string) (_ []resetProces
 }
 
 func resetProcessMatches(process resetProcess, executable, socket string, supervisor bool) bool {
+	role := "worker"
+	if supervisor {
+		role = "run"
+	} else if process.SupervisorSocket != socket {
+		return false
+	}
+
+	if len(process.Arguments) != 3 || process.Arguments[1] != "daemon" ||
+		process.Arguments[2] != role {
+		return false
+	}
+
 	expected, err := filepath.EvalSymlinks(executable)
 	if err != nil {
 		return false
 	}
 
 	resolved, err := filepath.EvalSymlinks(process.Executable)
-	if err != nil || resolved != expected || len(process.Arguments) != 3 ||
-		process.Arguments[1] != "daemon" {
-		return false
-	}
 
-	if supervisor {
-		return process.Arguments[2] == "run"
-	}
-
-	return process.Arguments[2] == "worker" && process.SupervisorSocket == socket
+	return err == nil && resolved == expected
 }
 
 func readResetProcess(ctx context.Context, pid int) (resetProcess, error) {

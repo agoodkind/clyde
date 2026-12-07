@@ -18,4 +18,9 @@ time go build -ldflags=-w -o "$CLYDE_TEST_RESET_SERVICE_MANAGER" ./internal/daem
 printf '%s\n' 'Start the executable once before subprocess tests.' >&2
 time env CLYDE_SELF_RELOAD_PROBE=1 "$CLYDE_TEST_BINARY" __clyde_self_reload_probe__ >&2
 
-go test "$@"
+if [[ ${1:-} == --make ]]; then
+    shift
+    make test "GO_TEST_TARGETS=$*"
+else
+    go test "$@"
+fi

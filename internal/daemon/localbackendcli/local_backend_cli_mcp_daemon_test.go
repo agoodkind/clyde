@@ -24,6 +24,7 @@ import (
 	"goodkind.io/clyde/internal/conversation"
 	"goodkind.io/clyde/internal/daemon"
 	"goodkind.io/clyde/internal/sandbox"
+	testcommand "goodkind.io/clyde/internal/testcli/command"
 )
 
 type localProofSearchRequest struct {
@@ -466,6 +467,18 @@ func (d *localProofDaemon) status(t *testing.T) string {
 	output, err := command.CombinedOutput()
 	if err != nil {
 		t.Fatalf("clyde daemon status: %v\n%s", err, output)
+	}
+
+	return string(output)
+}
+
+func (d *localProofDaemon) statusInProcess(t *testing.T) string {
+	t.Helper()
+	restore := useProofProviderEnvironment(t, d.environment)
+	defer restore()
+	output, err := testcommand.Run(t.Context(), "daemon", "status")
+	if err != nil {
+		t.Fatalf("run daemon status: %v\n%s", err, output)
 	}
 
 	return string(output)
