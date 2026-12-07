@@ -215,8 +215,6 @@ type Store struct {
 }
 
 // Open opens the read-only pool and allocates the record queues.
-// It runs no SQL that writes. StartWriter opens the writer and starts the
-// write loop. The log is used verbatim.
 func Open(ctx context.Context, cfg Config, log *slog.Logger) (*Store, error) {
 	cfg = cfg.withDefaults()
 	if cfg.RetentionMaxAge < 0 || cfg.RetentionMaxBytes < 0 || cfg.RetentionInterval <= 0 {
@@ -991,23 +989,39 @@ func (s *Store) capBody(body []byte) (stored []byte, truncated bool) {
 	return body[:s.cfg.MaxBodyBytes], true
 }
 
-// Close stops accepting records, drains the writer queue, checkpoints the WAL
-// into the main database file on ctx, and closes the database. It satisfies a
-// livetrack-style closer; reason is logged. Close is idempotent.
+// Close stops accepting records and closes the read pool. When the writer
+// started, Close also drains the writer queue and checkpoints the WAL into the
+// main database file on ctx. It satisfies a livetrack-style closer; reason is
+// logged. Close is idempotent.
 func (s *Store) Close(ctx context.Context, reason string) error {
-	if s == nil || !s.closed.CompareAndSwap(false, true) {
+	if s == nil {
+		return nil
+	}
+
+	s.writerMu.Lock()
+	defer s.writerMu.Unlock()
+
+	if !s.closed.CompareAndSwap(false, true) {
 		return nil
 	}
 
 	close(s.done)
 	s.wg.Wait()
 
-	s.writerMu.Lock()
-	defer s.writerMu.Unlock()
-
 	if s.db == nil {
 		s.closeReadHandle(ctx, reason)
-		s.log.InfoContext(ctx, "mitm.capture.closed", "reason", reason)
+		s.log.WarnContext(
+			ctx,
+			"mitm.capture.closed_without_writer",
+			"reason",
+			reason,
+			"dropped_records",
+			len(s.records),
+			"dropped_shapes",
+			len(s.shapes),
+			"dropped_checks",
+			len(s.checks),
+		)
 
 		return nil
 	}

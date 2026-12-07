@@ -582,7 +582,7 @@ func TestStartWriterOnCurrentSchemaDoesNotWaitForWriter(t *testing.T) {
 	}
 
 	if elapsed := time.Since(started); elapsed > time.Second {
-		t.Fatalf("Open took %s while another connection held the write lock", elapsed)
+		t.Fatalf("StartWriter took %s while another connection held the write lock", elapsed)
 	}
 
 	if _, err := conn.ExecContext(context.Background(), `ROLLBACK`); err != nil {
@@ -591,6 +591,71 @@ func TestStartWriterOnCurrentSchemaDoesNotWaitForWriter(t *testing.T) {
 
 	if err := second.Close(context.Background(), "test"); err != nil {
 		t.Fatalf("Close: %v", err)
+	}
+}
+
+func TestCloseWaitsForStartWriterBlockedOnWriteLock(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "capture.db")
+	lockHolder := openVerifier(t, path)
+	conn, err := lockHolder.Conn(context.Background())
+	if err != nil {
+		t.Fatalf("lock conn: %v", err)
+	}
+
+	defer func() { _ = conn.Close() }()
+
+	if _, err := conn.ExecContext(context.Background(), `BEGIN IMMEDIATE`); err != nil {
+		t.Fatalf("begin immediate: %v", err)
+	}
+
+	store, err := Open(context.Background(), Config{DBPath: path}, nil)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+
+	store.Record(Record{
+		Timestamp: time.Now(),
+		Client:    "cursor",
+		Host:      "api.anthropic.com",
+		Method:    "POST",
+		Path:      "/v1/messages",
+		Status:    200,
+		RequestID: "req-close-race",
+	})
+
+	startResult := make(chan error, 1)
+	closeResult := make(chan error, 1)
+
+	go func() { startResult <- store.StartWriter(context.Background()) }()
+
+	go func() { closeResult <- store.Close(context.Background(), "test") }()
+
+	if _, err := conn.ExecContext(context.Background(), `ROLLBACK`); err != nil {
+		t.Fatalf("rollback: %v", err)
+	}
+
+	startErr := <-startResult
+	if closeErr := <-closeResult; closeErr != nil {
+		t.Fatalf("Close: %v", closeErr)
+	}
+
+	if startErr != nil {
+		if !errors.Is(startErr, ErrStoreClosed) {
+			t.Fatalf("StartWriter: %v", startErr)
+		}
+
+		return
+	}
+
+	verifier := openVerifier(t, path)
+
+	var count int
+	if err := verifier.QueryRow(`SELECT count(*) FROM requests`).Scan(&count); err != nil {
+		t.Fatalf("count requests: %v", err)
+	}
+
+	if count != 1 {
+		t.Fatalf("requests rows = %d, want 1 after StartWriter succeeded before Close", count)
 	}
 }
 

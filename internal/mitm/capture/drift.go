@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"strings"
 	"time"
@@ -615,7 +616,16 @@ func (s *Store) BaselineDiffs(ctx context.Context, upstream string) ([]BaselineD
 
 func (s *Store) databaseFileExists() bool {
 	_, err := os.Stat(s.cfg.DBPath)
-	return err == nil
+	if err == nil {
+		return true
+	}
+
+	if !errors.Is(err, fs.ErrNotExist) {
+		s.log.Warn("mitm.capture.stat_database_failed", "path", s.cfg.DBPath, "err", err)
+		return true
+	}
+
+	return false
 }
 
 func (s *Store) isMissingDatabase(err error) bool {
