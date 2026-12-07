@@ -1,13 +1,17 @@
 package capture_test
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	_ "embed"
 	"errors"
 	"io/fs"
+	"log/slog"
 	"os"
 	"path/filepath"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -48,11 +52,21 @@ func execTestSQL(t *testing.T, path string, query string) {
 
 func openLegacyStore(t *testing.T, directory string) *capture.Store {
 	t.Helper()
+
+	return openLegacyStoreWithLogger(t, directory, nil)
+}
+
+func openLegacyStoreWithLogger(
+	t *testing.T,
+	directory string,
+	log *slog.Logger,
+) *capture.Store {
+	t.Helper()
 	databasePath := filepath.Join(directory, "capture.db")
 	store, err := capture.Open(
 		context.Background(),
 		capture.Config{DBPath: databasePath, Dir: directory, LegacyDBPath: databasePath},
-		nil,
+		log,
 	)
 	if err != nil {
 		t.Fatal(err)
@@ -187,4 +201,101 @@ func TestDriftReadsUseStateDatabaseAfterStartWriter(t *testing.T) {
 	store := startLegacyStore(t, directory)
 	execTestSQL(t, legacyPath, legacyStateChangedBaselineSQL)
 	assertLegacyBaselineCurrent(t, store)
+}
+
+func readBaselineUntilClosed(store *capture.Store, writerDone <-chan struct{}) error {
+	for {
+		if _, err := store.CurrentBaselineUpdatedAt(
+			context.Background(),
+			legacyUpstream,
+		); err != nil {
+			return err
+		}
+
+		select {
+		case <-writerDone:
+			return nil
+		default:
+		}
+	}
+}
+
+func TestDriftReadsDuringStartWriterReturnNoError(t *testing.T) {
+	const attemptCount = 20
+	const readerCount = 4
+
+	for attempt := range attemptCount {
+		directory := t.TempDir()
+		execTestSQL(t, filepath.Join(directory, "capture.db"), legacyStateSQL)
+		store := openLegacyStore(t, directory)
+
+		var started sync.WaitGroup
+		var readers sync.WaitGroup
+		writerDone := make(chan struct{})
+
+		readErrors := make(chan error, readerCount)
+		for range readerCount {
+			started.Add(1)
+			readers.Go(func() {
+				_, firstErr := store.CurrentBaselineUpdatedAt(context.Background(), legacyUpstream)
+				started.Done()
+				if firstErr != nil {
+					readErrors <- firstErr
+
+					return
+				}
+
+				readErrors <- readBaselineUntilClosed(store, writerDone)
+			})
+		}
+
+		started.Wait()
+		writerErr := store.StartWriter(context.Background())
+		close(writerDone)
+		readers.Wait()
+		close(readErrors)
+		if writerErr != nil {
+			t.Fatalf("attempt %d: StartWriter: %v", attempt, writerErr)
+		}
+
+		for readErr := range readErrors {
+			if readErr != nil {
+				t.Fatalf("attempt %d: read during StartWriter: %v", attempt, readErr)
+			}
+		}
+	}
+}
+
+func TestDriftReadsWithEmptyLegacyFileReturnEmpty(t *testing.T) {
+	directory := t.TempDir()
+	if err := os.WriteFile(filepath.Join(directory, "capture.db"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	assertDriftReadsEmpty(t, openLegacyStore(t, directory), legacyUpstream)
+}
+
+func TestDriftReadWithInvalidLegacyFileReturnsError(t *testing.T) {
+	directory := t.TempDir()
+	invalidContent := []byte(strings.Repeat("not a sqlite database\n", 64))
+	if err := os.WriteFile(
+		filepath.Join(directory, "capture.db"),
+		invalidContent,
+		0o600,
+	); err != nil {
+		t.Fatal(err)
+	}
+
+	var logOutput bytes.Buffer
+	log := slog.New(slog.NewJSONHandler(&logOutput, nil))
+	store := openLegacyStoreWithLogger(t, directory, log)
+
+	if _, err := store.CurrentBaselineUpdatedAt(t.Context(), legacyUpstream); err == nil {
+		t.Fatal("CurrentBaselineUpdatedAt error = nil, want an error for a non-SQLite legacy file")
+	}
+
+	wantWarning := `"level":"WARN","msg":"mitm.capture.query_baseline_updated_at_failed"`
+	if !strings.Contains(logOutput.String(), wantWarning) {
+		t.Fatalf("log output = %s, want %s", logOutput.String(), wantWarning)
+	}
 }

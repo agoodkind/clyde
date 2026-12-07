@@ -384,28 +384,18 @@ type stateSource struct {
 	path     string
 }
 
-func legacyReaderDSN(path string) string {
-	return "file:" + path + "?mode=ro&_busy_timeout=5000"
-}
-
 func openLegacyReadHandle(ctx context.Context, path string, log *slog.Logger) (*sql.DB, error) {
 	if path == "" {
 		return nil, nil
 	}
 
 	timings := &openTimings{steps: nil}
-	database, err := openReadHandle(
-		ctx,
-		path,
-		legacyReaderDSN(path),
-		"open_legacy_state_read_handle",
-		log,
-		timings,
-	)
+	database, err := openReadHandle(ctx, path, "open_legacy_state_read_handle", log, timings)
 	if err != nil {
 		return nil, err
 	}
 
+	database.SetMaxIdleConns(0)
 	timings.log(ctx, log, path)
 
 	return database, nil

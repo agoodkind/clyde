@@ -251,14 +251,7 @@ func Open(ctx context.Context, cfg Config, log *slog.Logger) (*Store, error) {
 	}
 
 	timings := &openTimings{steps: nil}
-	rdb, err := openReadHandle(
-		ctx,
-		cfg.DBPath,
-		readerDSN(cfg.DBPath),
-		"open_read_handle",
-		log,
-		timings,
-	)
+	rdb, err := openReadHandle(ctx, cfg.DBPath, "open_read_handle", log, timings)
 	if err != nil {
 		return nil, err
 	}
@@ -266,14 +259,7 @@ func Open(ctx context.Context, cfg Config, log *slog.Logger) (*Store, error) {
 	timings.log(ctx, log, cfg.DBPath)
 	statePath := StatePath(cfg.Dir)
 	stateTimings := &openTimings{steps: nil}
-	stateRDB, err := openReadHandle(
-		ctx,
-		statePath,
-		readerDSN(statePath),
-		"open_state_read_handle",
-		log,
-		stateTimings,
-	)
+	stateRDB, err := openReadHandle(ctx, statePath, "open_state_read_handle", log, stateTimings)
 	if err != nil {
 		_ = rdb.Close()
 		return nil, err
@@ -282,7 +268,9 @@ func Open(ctx context.Context, cfg Config, log *slog.Logger) (*Store, error) {
 	stateTimings.log(ctx, log, statePath)
 	legacyRDB, err := openLegacyReadHandle(ctx, cfg.LegacyDBPath, log)
 	if err != nil {
-		_ = errors.Join(rdb.Close(), stateRDB.Close())
+		_ = rdb.Close()
+		_ = stateRDB.Close()
+
 		return nil, err
 	}
 
@@ -350,13 +338,12 @@ func writerDSN(path string) string {
 }
 
 func readerDSN(path string) string {
-	return "file:" + path + "?mode=ro&_journal_mode=WAL&_busy_timeout=5000"
+	return "file:" + path + "?mode=ro&_busy_timeout=5000"
 }
 
 func openReadHandle(
 	ctx context.Context,
 	path string,
-	rdsn string,
 	stepName string,
 	log *slog.Logger,
 	timings *openTimings,
@@ -367,7 +354,7 @@ func openReadHandle(
 		func() error {
 			var openErr error
 
-			rdb, openErr = sql.Open("sqlite3", rdsn)
+			rdb, openErr = sql.Open("sqlite3", readerDSN(path))
 			if openErr != nil {
 				log.WarnContext(ctx, "mitm.capture.open_read_handle_failed", "err", openErr)
 

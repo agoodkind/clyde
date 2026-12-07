@@ -52,30 +52,34 @@ func TestPutBaselineBeforeStartWriterReturnsErrWriterNotReady(t *testing.T) {
 }
 
 func TestDriftReadsBeforeStartWriterReturnEmpty(t *testing.T) {
-	store := openUnstartedStore(t)
+	assertDriftReadsEmpty(t, openUnstartedStore(t), "claude")
+}
+
+func assertDriftReadsEmpty(t *testing.T, store *capture.Store, upstream string) {
+	t.Helper()
 	ctx := context.Background()
 
-	snapshot, found, err := store.CurrentBaseline(ctx, "claude")
+	snapshot, found, err := store.CurrentBaseline(ctx, upstream)
 	if err != nil || found || snapshot != nil {
 		t.Fatalf("CurrentBaseline = %s, %v, %v", snapshot, found, err)
 	}
 
-	updatedAt, err := store.CurrentBaselineUpdatedAt(ctx, "claude")
+	updatedAt, err := store.CurrentBaselineUpdatedAt(ctx, upstream)
 	if err != nil || updatedAt != 0 {
 		t.Fatalf("CurrentBaselineUpdatedAt = %d, %v", updatedAt, err)
 	}
 
-	hasShapes, err := store.HasShapes(ctx, "claude")
+	hasShapes, err := store.HasShapes(ctx, upstream)
 	if err != nil || hasShapes {
 		t.Fatalf("HasShapes = %v, %v", hasShapes, err)
 	}
 
-	shapes, err := store.ShapesForUpstream(ctx, "claude")
+	shapes, err := store.ShapesForUpstream(ctx, upstream)
 	if err != nil || len(shapes) != 0 {
 		t.Fatalf("ShapesForUpstream = %d, %v", len(shapes), err)
 	}
 
-	diffs, err := store.BaselineDiffs(ctx, "claude")
+	diffs, err := store.BaselineDiffs(ctx, upstream)
 	if err != nil || len(diffs) != 0 {
 		t.Fatalf("BaselineDiffs = %d, %v", len(diffs), err)
 	}
