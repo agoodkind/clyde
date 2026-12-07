@@ -250,46 +250,13 @@ func Open(ctx context.Context, cfg Config, log *slog.Logger) (*Store, error) {
 		log.WarnContext(ctx, "mitm.capture.chmod_failed", "path", cfg.DBPath, "err", err)
 	}
 
-	// A separate read-only handle serves the per-request adapter baseline reads
-	// (and drift/baseline queries) without contending on the single-writer
-	// connection. WAL lets readers see committed writes concurrently.
-	rdsn := "file:" + cfg.DBPath + "?mode=ro&_journal_mode=WAL&_busy_timeout=5000"
-	var rdb *sql.DB
-	if err := timings.measure(
-		"open_read_handle",
-		func() error {
-			var openErr error
-
-			rdb, openErr = sql.Open("sqlite3", rdsn)
-			if openErr != nil {
-				return fmt.Errorf("capture: open read-only sqlite %s: %w", cfg.DBPath, openErr)
-			}
-
-			return nil
-		},
-	); err != nil {
+	rdb, err := openReadHandle(ctx, cfg.DBPath, log, timings)
+	if err != nil {
 		_ = db.Close()
 		return nil, err
 	}
 
-	rdb.SetMaxOpenConns(readPoolMaxConns)
-	rdb.SetMaxIdleConns(readPoolMaxConns)
-	s := &Store{
-		cfg:                         cfg,
-		log:                         log,
-		db:                          db,
-		rdb:                         rdb,
-		records:                     make(chan queuedRecord, cfg.QueueDepth),
-		shapes:                      make(chan DriftShape, cfg.QueueDepth),
-		checks:                      make(chan DriftCheck, cfg.QueueDepth),
-		done:                        make(chan struct{}),
-		openedAt:                    clock.Now(),
-		closed:                      atomic.Bool{},
-		wg:                          sync.WaitGroup{},
-		initialRequestID:            0,
-		lastRetentionReport:         time.Time{},
-		reclamationDeferredReported: false,
-	}
+	s := newStore(cfg, log, db, rdb)
 	if err := timings.measure(
 		"read_initial_cutoff",
 		func() error {
@@ -334,6 +301,59 @@ func Open(ctx context.Context, cfg Config, log *slog.Logger) (*Store, error) {
 	}()
 
 	return s, nil
+}
+
+// openReadHandle opens the read-only handle that serves the per-request adapter
+// baseline reads and drift queries without contending on the writer connection.
+func openReadHandle(
+	ctx context.Context,
+	path string,
+	log *slog.Logger,
+	timings *openTimings,
+) (*sql.DB, error) {
+	rdsn := "file:" + path + "?mode=ro&_journal_mode=WAL&_busy_timeout=5000"
+	var rdb *sql.DB
+	if err := timings.measure(
+		"open_read_handle",
+		func() error {
+			var openErr error
+
+			rdb, openErr = sql.Open("sqlite3", rdsn)
+			if openErr != nil {
+				log.WarnContext(ctx, "mitm.capture.open_read_handle_failed", "err", openErr)
+
+				return fmt.Errorf("capture: open read-only sqlite %s: %w", path, openErr)
+			}
+
+			return nil
+		},
+	); err != nil {
+		return nil, err
+	}
+
+	rdb.SetMaxOpenConns(readPoolMaxConns)
+	rdb.SetMaxIdleConns(readPoolMaxConns)
+
+	return rdb, nil
+}
+
+func newStore(cfg Config, log *slog.Logger, db *sql.DB, rdb *sql.DB) *Store {
+	return &Store{
+		cfg:                         cfg,
+		log:                         log,
+		db:                          db,
+		rdb:                         rdb,
+		records:                     make(chan queuedRecord, cfg.QueueDepth),
+		shapes:                      make(chan DriftShape, cfg.QueueDepth),
+		checks:                      make(chan DriftCheck, cfg.QueueDepth),
+		done:                        make(chan struct{}),
+		openedAt:                    clock.Now(),
+		closed:                      atomic.Bool{},
+		wg:                          sync.WaitGroup{},
+		initialRequestID:            0,
+		lastRetentionReport:         time.Time{},
+		reclamationDeferredReported: false,
+	}
 }
 
 // schemaSQL is the capture store's DDL, kept in schema.sql so the schema is
