@@ -35,10 +35,6 @@ func hourFileDirectory(dir string) string {
 	return filepath.Join(dir, hourFileDirectoryName)
 }
 
-func hourFilePath(dir string, hour time.Time) string {
-	return filepath.Join(hourFileDirectory(dir), hourFileName(hour))
-}
-
 func parseHourFileName(name string) (time.Time, bool) {
 	if !strings.HasPrefix(name, hourFilePrefix) || !strings.HasSuffix(name, hourFileSuffix) {
 		return time.Time{}, false
@@ -91,12 +87,20 @@ func listHourFiles(dir string, log *slog.Logger) ([]hourFile, error) {
 
 // SegmentDirectory returns the hour file folder in a capture directory.
 //
-// The capture writer creates hour files in this folder, and the daemon hard
-// reset deletes it.
+// The capture writer creates each hour file in this folder.
 //
 //	SegmentDirectory("/var/state/clyde/mitm") == "/var/state/clyde/mitm/capture"
 func SegmentDirectory(dir string) string {
 	return hourFileDirectory(dir)
+}
+
+// SegmentPath returns the hour file path for the UTC hour that contains hour.
+//
+// The capture writer stores each exchange in the hour file for its write time.
+//
+//	SegmentPath("/var/state/clyde/mitm", 10:30 UTC) == ".../capture/capture-2026120610.db"
+func SegmentPath(dir string, hour time.Time) string {
+	return filepath.Join(hourFileDirectory(dir), hourFileName(hour))
 }
 
 // SegmentPaths returns the capture hour file paths in a capture directory.
@@ -175,7 +179,7 @@ func (s *Store) openSegment(
 		return nil, "", fmt.Errorf("capture: create hour file directory %s: %w", directory, err)
 	}
 
-	path := hourFilePath(s.cfg.Dir, hour)
+	path := SegmentPath(s.cfg.Dir, hour)
 	database, err := sql.Open("sqlite3", writerDSN(path))
 	if err != nil {
 		s.log.WarnContext(ctx, "mitm.capture.open_writer_failed", "path", path, "err", err)

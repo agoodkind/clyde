@@ -16,6 +16,8 @@ import (
 	"time"
 
 	"github.com/gofrs/flock"
+
+	"goodkind.io/clyde/internal/mitm/capture"
 )
 
 const (
@@ -154,8 +156,7 @@ func writeLiveRetentionLogs(t *testing.T, h *harness) []string {
 
 func writeLiveRetentionOldHourFile(t *testing.T, h *harness) string {
 	t.Helper()
-	hour := time.Now().UTC().Add(-2 * time.Hour).Format("2006010215")
-	path := filepath.Join(h.stateRoot, "mitm", "capture", "capture-"+hour+".db")
+	path := capture.SegmentPath(filepath.Join(h.stateRoot, "mitm"), time.Now().Add(-2*time.Hour))
 	file, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 	if err != nil {
 		t.Fatal(err)

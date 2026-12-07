@@ -342,6 +342,11 @@ func collectIndexedInventory(
 		stateRoot,
 		capture.StatePath(captureRoot),
 	)
+	legacyPath := filepath.Join(captureRoot, "capture.db")
+	if _, err := os.Stat(legacyPath); err == nil {
+		addIndexedLocation(builders, categoryMITMCaptureStore, stateRoot, legacyPath)
+	}
+
 	segmentPaths, segmentErr := capture.SegmentPaths(captureRoot)
 	if segmentErr == nil {
 		for _, segmentPath := range segmentPaths {

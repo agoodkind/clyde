@@ -262,7 +262,7 @@ func Open(ctx context.Context, cfg Config, log *slog.Logger) (*Store, error) {
 	}
 
 	timings := &openTimings{steps: nil}
-	readPath := hourFilePath(cfg.Dir, cfg.Now())
+	readPath := SegmentPath(cfg.Dir, cfg.Now())
 	rdb, err := openReadHandle(ctx, readPath, "open_read_handle", log, timings)
 	if err != nil {
 		return nil, err

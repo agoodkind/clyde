@@ -55,7 +55,7 @@ func testSegmentPath(t *testing.T, dir string) string {
 		t.Fatalf("create hour file directory: %v", err)
 	}
 
-	return hourFilePath(dir, testCaptureHour)
+	return SegmentPath(dir, testCaptureHour)
 }
 
 func openVerifier(t *testing.T, path string) *sql.DB {

@@ -386,8 +386,6 @@ func searchCaptureStore(
 	return section
 }
 
-// searchCaptureFiles runs the capture row query against each path and merges
-// the rows by ts, newest first. It skips a path that no longer exists.
 func searchCaptureFiles(ctx context.Context, paths []string, id string) []CaptureRow {
 	rows := make([]CaptureRow, 0, len(paths))
 	for _, path := range paths {

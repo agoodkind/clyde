@@ -68,6 +68,7 @@ func TestBuildInventoryUsesIndexedLocationsByDefault(t *testing.T) {
 	writeSizedFile(t, root, "mitm/state.db", 20)
 	writeSizedFile(t, root, "mitm/capture/capture-2026050611.db", 30)
 	writeSizedFile(t, root, "mitm/capture/capture-2026050612.db", 40)
+	writeSizedFile(t, root, "mitm/capture.db", 10)
 
 	currentInventory, err := buildInventory(inventoryOptions{StateRoot: root})
 	if err != nil {
@@ -78,11 +79,25 @@ func TestBuildInventoryUsesIndexedLocationsByDefault(t *testing.T) {
 		t.Fatalf("mode=%q want indexed", currentInventory.Mode)
 	}
 
-	// Indexed mode stats mitm/state.db and each hour file in mitm/capture.
+	// Indexed mode stats mitm/state.db, each hour file in mitm/capture, and the
+	// legacy mitm/capture.db.
 	assertCategorySource(t, currentInventory, categoryMITMCaptureStore, inventorySourceIndexed)
 	assertCategorySource(t, currentInventory, categoryInventoryIndexes, inventorySourceIndexed)
-	assertCategory(t, currentInventory, categoryMITMCaptureStore, 3, 90)
+	assertCategory(t, currentInventory, categoryMITMCaptureStore, 4, 100)
 	assertCategory(t, currentInventory, categoryInventoryIndexes, 1, 25)
+}
+
+func TestBuildInventoryIndexedModeOmitsMissingLegacyCaptureDB(t *testing.T) {
+	root := t.TempDir()
+	writeSizedFile(t, root, "mitm/state.db", 20)
+	writeSizedFile(t, root, "mitm/capture/capture-2026050612.db", 40)
+
+	currentInventory, err := buildInventory(inventoryOptions{StateRoot: root})
+	if err != nil {
+		t.Fatalf("buildInventory returned error: %v", err)
+	}
+
+	assertCategory(t, currentInventory, categoryMITMCaptureStore, 2, 60)
 }
 
 func assertCategory(
