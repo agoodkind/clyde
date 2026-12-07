@@ -5,14 +5,13 @@ import (
 	"database/sql"
 	"fmt"
 	"log/slog"
-	"os"
 	"time"
 
 	"goodkind.io/clyde/internal/clock"
 )
 
 const (
-	captureSchemaVersion = 3
+	captureSchemaVersion = 4
 	slowOpenStepAfter    = time.Second
 )
 
@@ -67,15 +66,6 @@ func (t *openTimings) log(ctx context.Context, log *slog.Logger, path string) {
 		"slowest_ms",
 		slowest.duration.Milliseconds(),
 	)
-}
-
-func autoVacuumOption(path string) string {
-	info, err := os.Stat(path)
-	if err == nil && info.Size() > 0 {
-		return ""
-	}
-
-	return "&_auto_vacuum=incremental"
 }
 
 func readUserVersion(ctx context.Context, db *sql.DB) (int, error) {
@@ -155,26 +145,6 @@ func applyCaptureSchema(
 			return nil
 		},
 	)
-
-	if err := timings.measure(
-		"write_hour_file_retention_state",
-		func() error {
-			if _, err := database.ExecContext(ctx, retentionHourFileStateSQL); err != nil {
-				log.WarnContext(
-					ctx,
-					"mitm.capture.write_hour_file_retention_state_failed",
-					"err",
-					err,
-				)
-
-				return fmt.Errorf("capture: write hour file retention state: %w", err)
-			}
-
-			return nil
-		},
-	); err != nil {
-		return err
-	}
 
 	return timings.measure(
 		"write_user_version",

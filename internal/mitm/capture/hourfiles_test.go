@@ -123,13 +123,12 @@ func TestReloadAfterRotationKeepsCurrentHourRows(t *testing.T) {
 	}
 	directory := t.TempDir()
 	cfg := Config{
-		DBPath:              filepath.Join(directory, "capture.db"),
-		Dir:                 directory,
-		Now:                 clock.Now,
-		InitializeRetention: true,
-		RetentionResolved:   true,
-		RetentionMaxAge:     7 * 24 * time.Hour,
-		RetentionInterval:   time.Millisecond,
+		DBPath:            filepath.Join(directory, "capture.db"),
+		Dir:               directory,
+		Now:               clock.Now,
+		RetentionResolved: true,
+		RetentionMaxAge:   7 * 24 * time.Hour,
+		RetentionInterval: time.Millisecond,
 	}
 	first := openTestStore(t, cfg)
 	clock.set(time.Date(2026, time.December, 6, 11, 5, 0, 0, time.UTC))

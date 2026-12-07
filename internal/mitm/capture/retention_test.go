@@ -1,14 +1,17 @@
 package capture_test
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
-	"fmt"
+	"errors"
+	"io/fs"
 	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -17,9 +20,45 @@ import (
 
 type retentionTestStore struct {
 	*capture.Store
-	path       string
-	legacyPath string
-	statePath  string
+	statePath string
+}
+
+type retentionClock struct {
+	mu  sync.Mutex
+	now time.Time
+}
+
+func (c *retentionClock) Now() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	return c.now
+}
+
+func (c *retentionClock) advance(duration time.Duration) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	c.now = c.now.Add(duration)
+}
+
+type retentionLog struct {
+	mu     sync.Mutex
+	buffer bytes.Buffer
+}
+
+func (l *retentionLog) Write(contents []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	return l.buffer.Write(contents)
+}
+
+func (l *retentionLog) count(event string) int {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	return strings.Count(l.buffer.String(), `"msg":"`+event+`"`)
 }
 
 var testCaptureHour = time.Date(2026, time.December, 6, 10, 0, 0, 0, time.UTC)
@@ -29,6 +68,16 @@ func testCaptureNow() time.Time {
 }
 
 func openRetentionStore(t *testing.T, cfg capture.Config) *retentionTestStore {
+	t.Helper()
+
+	return openRetentionStoreWithLog(t, cfg, nil)
+}
+
+func openRetentionStoreWithLog(
+	t *testing.T,
+	cfg capture.Config,
+	logger *slog.Logger,
+) *retentionTestStore {
 	t.Helper()
 	if cfg.DBPath == "" {
 		cfg.DBPath = filepath.Join(t.TempDir(), "capture.db")
@@ -42,7 +91,7 @@ func openRetentionStore(t *testing.T, cfg capture.Config) *retentionTestStore {
 		cfg.Now = testCaptureNow
 	}
 
-	store, err := capture.Open(context.Background(), cfg, nil)
+	store, err := capture.Open(context.Background(), cfg, logger)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -53,11 +102,58 @@ func openRetentionStore(t *testing.T, cfg capture.Config) *retentionTestStore {
 
 	t.Cleanup(func() { _ = store.Close(context.Background(), "test cleanup") })
 
-	return &retentionTestStore{
-		Store:      store,
-		path:       store.CurrentSegmentPath(),
-		legacyPath: cfg.DBPath,
-		statePath:  capture.StatePath(cfg.Dir),
+	return &retentionTestStore{Store: store, statePath: capture.StatePath(cfg.Dir)}
+}
+
+func writeHourFile(t *testing.T, dir string, hour time.Time, size int64) string {
+	t.Helper()
+	directory := filepath.Join(dir, "capture")
+	if err := os.MkdirAll(directory, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	path := filepath.Join(directory, "capture-"+hour.UTC().Format("2006010215")+".db")
+
+	for _, suffix := range []string{"", "-wal", "-shm"} {
+		file, err := os.Create(path + suffix)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if suffix == "" {
+			if err := file.Truncate(size); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		if err := file.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	return path
+}
+
+func requireHourFile(t *testing.T, path string, wantExists bool) {
+	t.Helper()
+
+	for _, suffix := range []string{"", "-wal", "-shm"} {
+		_, err := os.Stat(path + suffix)
+		exists := err == nil
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			t.Fatal(err)
+		}
+
+		if exists != wantExists {
+			t.Fatalf("%s exists = %t, want %t", path+suffix, exists, wantExists)
+		}
+	}
+}
+
+func requireFileExists(t *testing.T, path string) {
+	t.Helper()
+	if _, err := os.Stat(path); err != nil {
+		t.Fatalf("stat %s: %v", path, err)
 	}
 }
 
@@ -73,31 +169,6 @@ func openRetentionVerifier(t *testing.T, path string) *sql.DB {
 	return database
 }
 
-func waitRetentionRows(t *testing.T, store *retentionTestStore, want int) {
-	t.Helper()
-	waitRetention(t, store, testCountRequestsSQL, want)
-}
-
-func captureFileBytes(t *testing.T, path string) int64 {
-	t.Helper()
-	var total int64
-
-	for _, suffix := range []string{"", "-wal", "-shm"} {
-		info, err := os.Stat(path + suffix)
-		if os.IsNotExist(err) && suffix != "" {
-			continue
-		}
-
-		if err != nil {
-			t.Fatal(err)
-		}
-
-		total += info.Size()
-	}
-
-	return total
-}
-
 func runTestRetention(t *testing.T, store *retentionTestStore) func() {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
@@ -107,11 +178,6 @@ func runTestRetention(t *testing.T, store *retentionTestStore) func() {
 	t.Cleanup(stop)
 
 	return stop
-}
-
-func waitRetention(t *testing.T, store *retentionTestStore, query string, want int) {
-	t.Helper()
-	waitRetentionCount(t, store.path, query, want)
 }
 
 func waitStateRetention(t *testing.T, store *retentionTestStore, query string, want int) {
@@ -142,41 +208,38 @@ func waitRetentionCount(t *testing.T, path string, query string, want int) {
 	}
 }
 
-func TestSizeRetentionWithoutAgePreservesNewestExchangeAndDriftShape(t *testing.T) {
-	const upstream = "claude-code"
+func TestRetentionDeletesOldestHourFilesOverByteLimit(t *testing.T) {
+	const (
+		upstream      = "claude-code"
+		hourFileBytes = int64(4_000_000)
+	)
+	directory := t.TempDir()
+	oldest := writeHourFile(t, directory, testCaptureHour.Add(-2*time.Hour), hourFileBytes)
+	newer := writeHourFile(t, directory, testCaptureHour.Add(-time.Hour), hourFileBytes)
 	store := openRetentionStore(
 		t,
 		capture.Config{
+			DBPath:            filepath.Join(directory, "capture.db"),
+			Dir:               directory,
 			RetentionResolved: true,
-			RetentionMaxBytes: 700_000,
-			RetentionInterval: time.Millisecond,
+			RetentionMaxBytes: 6_000_000,
+			RetentionInterval: time.Hour,
 		},
 	)
-	stop := runTestRetention(t, store)
-	waitRetention(t, store, testInitialCompleteSQL, 1)
-	stop()
-	now := time.Now()
-	store.RecordShape(capture.DriftShape{
-		Timestamp:   now,
-		Upstream:    upstream,
-		Fingerprint: "fresh",
-	})
-	store.Record(capture.Record{
-		Timestamp:   now.Add(-time.Hour),
-		RequestID:   "old",
-		RequestBody: []byte(strings.Repeat("a", 512*1024)),
-	})
-	store.Record(capture.Record{
-		Timestamp:   now,
-		RequestID:   "new",
-		RequestBody: []byte(strings.Repeat("b", 128*1024)),
-	})
-	waitRetentionRows(t, store, 2)
-	waitStateRetention(t, store, testCountDriftShapesSQL, 1)
-	runTestRetention(t, store)
-	waitRetention(t, store, testCountOldRequestsSQL, 0)
-	waitRetention(t, store, testCountNewRequestsSQL, 1)
+	if err := store.InsertShape(
+		t.Context(),
+		capture.DriftShape{Timestamp: testCaptureHour, Upstream: upstream, Fingerprint: "fresh"},
+	); err != nil {
+		t.Fatal(err)
+	}
 
+	if err := store.PruneHourFiles(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+
+	requireHourFile(t, oldest, false)
+	requireHourFile(t, newer, true)
+	requireFileExists(t, store.CurrentSegmentPath())
 	shapes, err := store.ShapesForUpstream(t.Context(), upstream)
 	if err != nil {
 		t.Fatal(err)
@@ -187,211 +250,76 @@ func TestSizeRetentionWithoutAgePreservesNewestExchangeAndDriftShape(t *testing.
 	}
 }
 
-func TestRetentionRepairsExistingDecodedOrphans(t *testing.T) {
-	seed := openRetentionStore(t, capture.Config{})
-	path := seed.legacyPath
-	seed.Record(capture.Record{
-		Timestamp:   time.Now(),
-		RequestBody: []byte("raw"),
-		DecodedRequest: &capture.DecodedBody{
-			RepresentationJSON: []byte(`{}`),
-			ToolEvents:         []capture.ToolEvent{{ToolName: "edit"}},
-		},
-	})
-	if err := seed.Close(context.Background(), "seed"); err != nil {
-		t.Fatal(err)
-	}
-
-	database := openRetentionVerifier(t, seed.path)
-	if _, err := database.Exec(testDeleteRequestsSQL); err != nil {
-		t.Fatal(err)
-	}
-
-	store := openRetentionStore(
-		t,
-		capture.Config{DBPath: path, RetentionInterval: time.Millisecond},
-	)
-	runTestRetention(t, store)
-	waitRetention(t, store, testCountDecodedToolEventsSQL, 0)
-	waitRetention(t, store, testCountDecodedBodiesSQL, 0)
-	waitRetention(t, store, testCountBodiesSQL, 0)
-}
-
-func TestSizeRetentionConvergesAfterConcurrentCaptureBurst(t *testing.T) {
-	const byteLimit int64 = 1_000_000
-	const burstCount = 100
-	store := openRetentionStore(
-		t,
-		capture.Config{
-			RetentionResolved: true,
-			RetentionMaxBytes: byteLimit,
-			RetentionInterval: 10 * time.Millisecond,
-			QueueDepth:        1024,
-		},
-	)
-	stop := runTestRetention(t, store)
-	waitRetention(t, store, testInitialCompleteSQL, 1)
-	body := []byte(strings.Repeat("b", 64*1024))
-
-	for index := range burstCount {
-		store.Record(capture.Record{
-			Timestamp:   time.Now(),
-			RequestID:   fmt.Sprintf("burst-%03d", index),
-			RequestBody: body,
-		})
-	}
-
-	store.Record(capture.Record{
-		Timestamp:   time.Now(),
-		RequestID:   "burst-complete",
-		RequestBody: []byte("keep"),
-	})
-	waitRetention(t, store, testCountBurstCompleteSQL, 1)
-	deadline := time.Now().Add(10 * time.Second)
-
-	for {
-		bytes := captureFileBytes(t, store.path)
-		if bytes <= byteLimit {
-			break
-		}
-
-		if time.Now().After(deadline) {
-			t.Fatalf(
-				"database files total %d bytes after %d captures, want at most %d bytes",
-				bytes,
-				burstCount,
-				byteLimit,
-			)
-		}
-
-		time.Sleep(10 * time.Millisecond)
-	}
-
-	stop()
-	waitRetention(t, store, testCountBurstCompleteSQL, 1)
-}
-
-func TestRetentionDefersPinnedReaderWithoutBlockingAndResumes(t *testing.T) {
-	const byteLimit int64 = 500_000
+func TestRetentionDeletesHourFilesPastMaxAge(t *testing.T) {
 	directory := t.TempDir()
-	logPath := filepath.Join(directory, "retention.jsonl")
-	logFile, err := os.Create(logPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	t.Cleanup(func() { _ = logFile.Close() })
-	databasePath := filepath.Join(directory, "capture.db")
-	opened, err := capture.Open(
-		context.Background(),
+	expired := writeHourFile(t, directory, testCaptureHour.Add(-3*time.Hour), 1)
+	retained := writeHourFile(t, directory, testCaptureHour.Add(-2*time.Hour), 1)
+	store := openRetentionStore(
+		t,
 		capture.Config{
-			DBPath:            databasePath,
+			DBPath:            filepath.Join(directory, "capture.db"),
 			Dir:               directory,
-			Now:               testCaptureNow,
+			Now:               func() time.Time { return testCaptureHour.Add(30 * time.Minute) },
 			RetentionResolved: true,
-			RetentionMaxBytes: byteLimit,
-			RetentionInterval: time.Millisecond,
+			RetentionMaxAge:   2 * time.Hour,
+			RetentionInterval: time.Hour,
 		},
-		slog.New(slog.NewJSONHandler(logFile, nil)),
 	)
-	if err != nil {
+
+	if err := store.PruneHourFiles(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 
-	if err := opened.StartWriter(context.Background()); err != nil {
-		t.Fatalf("start capture writer: %v", err)
-	}
+	requireHourFile(t, expired, false)
+	requireHourFile(t, retained, true)
+	requireFileExists(t, store.CurrentSegmentPath())
+}
 
-	store := &retentionTestStore{
-		Store:      opened,
-		path:       opened.CurrentSegmentPath(),
-		legacyPath: databasePath,
-		statePath:  capture.StatePath(directory),
-	}
-	t.Cleanup(func() { _ = store.Close(context.Background(), "test cleanup") })
-	stop := runTestRetention(t, store)
-	waitRetention(t, store, testInitialCompleteSQL, 1)
-	stop()
-	store.Record(capture.Record{
-		Timestamp:   time.Now().Add(-time.Hour),
-		RequestID:   "old",
-		RequestBody: []byte(strings.Repeat("a", 512*1024)),
-	})
-	store.Record(capture.Record{
-		Timestamp:   time.Now(),
-		RequestID:   "new",
-		RequestBody: []byte("keep"),
-	})
-	waitRetentionRows(t, store, 2)
-	database := openRetentionVerifier(t, store.path)
-	reader, err := database.BeginTx(context.Background(), nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+func TestRetentionKeepsCurrentHourFile(t *testing.T) {
+	const overLimitEvent = "mitm.capture.retention_current_file_over_limit"
+	directory := t.TempDir()
+	older := writeHourFile(t, directory, testCaptureHour.Add(-time.Hour), 1)
+	retentionClock := &retentionClock{mu: sync.Mutex{}, now: testCaptureHour}
+	logOutput := &retentionLog{mu: sync.Mutex{}, buffer: bytes.Buffer{}}
+	store := openRetentionStoreWithLog(
+		t,
+		capture.Config{
+			DBPath:            filepath.Join(directory, "capture.db"),
+			Dir:               directory,
+			Now:               retentionClock.Now,
+			RetentionResolved: true,
+			RetentionMaxBytes: 1,
+			RetentionInterval: time.Hour,
+		},
+		slog.New(slog.NewJSONHandler(logOutput, nil)),
+	)
 
-	t.Cleanup(func() { _ = reader.Rollback() })
-	var count int
-	if err := reader.QueryRow(testCountRequestsSQL).Scan(&count); err != nil {
-		t.Fatal(err)
-	}
-
-	if count != 2 {
-		t.Fatalf("reader snapshot contains %d exchanges, want 2", count)
-	}
-
-	stopPinned := runTestRetention(t, store)
-	started := time.Now()
-	deadline := started.Add(500 * time.Millisecond)
-	var pinDuration time.Duration
-
-	for {
-		contents, err := os.ReadFile(logPath)
-		if err != nil {
+	for range 2 {
+		if err := store.PruneHourFiles(t.Context()); err != nil {
 			t.Fatal(err)
 		}
-
-		if strings.Contains(string(contents), `"pinned_readers":true`) {
-			pinDuration = time.Since(started)
-			break
-		}
-
-		if time.Now().After(deadline) {
-			t.Fatal("maintenance did not report reader pin within 500 milliseconds")
-		}
-
-		time.Sleep(time.Millisecond)
 	}
 
-	stopPinned()
-	waitRetention(t, store, testCountRequestsSQL, 2)
-	if err := reader.Rollback(); err != nil {
+	requireHourFile(t, older, false)
+	requireFileExists(t, store.CurrentSegmentPath())
+	if count := logOutput.count(overLimitEvent); count != 1 {
+		t.Fatalf("%s logged %d times within one hour, want 1", overLimitEvent, count)
+	}
+
+	retentionClock.advance(time.Hour)
+	if err := store.PruneHourFiles(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 
-	runTestRetention(t, store)
-	waitRetention(t, store, testCountOldRequestsSQL, 0)
-	deadline = time.Now().Add(5 * time.Second)
-
-	for {
-		bytes := captureFileBytes(t, store.path)
-		if bytes <= byteLimit {
-			break
-		}
-
-		if time.Now().After(deadline) {
-			t.Fatalf("reclamation did not resume: total_bytes=%d limit=%d", bytes, byteLimit)
-		}
-
-		time.Sleep(time.Millisecond)
+	requireFileExists(t, store.CurrentSegmentPath())
+	if count := logOutput.count(overLimitEvent); count != 2 {
+		t.Fatalf("%s logged %d times after one hour, want 2", overLimitEvent, count)
 	}
-
-	waitRetention(t, store, testCountNewRequestsSQL, 1)
-	t.Logf("maintenance reported reader pin after %s", pinDuration)
 }
 
 func TestStateRetentionDeletesOnlyExpiredDriftChecks(t *testing.T) {
 	const upstream = "claude-code"
-	store := openRetentionStore(
+	store := openRetentionStoreWithLog(
 		t,
 		capture.Config{
 			RetentionResolved: true,
@@ -399,6 +327,7 @@ func TestStateRetentionDeletesOnlyExpiredDriftChecks(t *testing.T) {
 			RetentionMaxBytes: 1,
 			RetentionInterval: time.Millisecond,
 		},
+		slog.New(slog.DiscardHandler),
 	)
 	old := time.Now().Add(-48 * time.Hour)
 	store.RecordShape(capture.DriftShape{

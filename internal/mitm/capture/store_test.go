@@ -659,7 +659,7 @@ func TestWriteLoopKeepsRecordingAfterStartContextEnds(t *testing.T) {
 
 func TestStartWriterOnCurrentSchemaDoesNotWaitForWriter(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "capture.db")
-	first := openTestStore(t, Config{DBPath: path, InitializeRetention: false})
+	first := openTestStore(t, Config{DBPath: path})
 	if err := first.Close(context.Background(), "test"); err != nil {
 		t.Fatalf("Close: %v", err)
 	}
@@ -683,10 +683,9 @@ func TestStartWriterOnCurrentSchemaDoesNotWaitForWriter(t *testing.T) {
 	second, err := Open(
 		ctx,
 		Config{
-			DBPath:              path,
-			Dir:                 filepath.Dir(path),
-			Now:                 fixedTestNow,
-			InitializeRetention: false,
+			DBPath: path,
+			Dir:    filepath.Dir(path),
+			Now:    fixedTestNow,
 		},
 		nil,
 	)
@@ -839,60 +838,6 @@ func TestOpenAddsInputEncodingToExistingDecodedToolEvents(t *testing.T) {
 	}
 }
 
-func TestRetentionByAge(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "capture.db")
-	store := openTestStore(t, Config{DBPath: path, RetentionMaxAge: time.Hour})
-	store.Record(Record{
-		Timestamp:   time.Now().Add(-2 * time.Hour),
-		Host:        "old",
-		RequestID:   "old",
-		RequestBody: []byte("x"),
-	})
-	store.Record(Record{
-		Timestamp:   time.Now(),
-		Host:        "fresh",
-		RequestID:   "fresh",
-		RequestBody: []byte("y"),
-	})
-	waitForRowCount(t, store, 2)
-	store.prune(context.Background())
-
-	db := openVerifier(t, store.CurrentSegmentPath())
-	var hasOld, hasFresh int
-	if err := db.QueryRow(`SELECT count(*) FROM requests WHERE request_id='old'`).Scan(
-		&hasOld,
-	); err != nil {
-		t.Fatalf("count old: %v", err)
-	}
-
-	if err := db.QueryRow(`SELECT count(*) FROM requests WHERE request_id='fresh'`).Scan(
-		&hasFresh,
-	); err != nil {
-		t.Fatalf("count fresh: %v", err)
-	}
-
-	if hasOld != 0 {
-		t.Fatalf("old row survived prune (count=%d)", hasOld)
-	}
-
-	if hasFresh != 1 {
-		t.Fatalf("fresh row pruned (count=%d), want 1", hasFresh)
-	}
-
-	var orphanBodies int
-	if err := db.QueryRow(
-		`SELECT count(*) FROM bodies WHERE request_row_id NOT IN (SELECT id FROM requests)`,
-	).Scan(
-		&orphanBodies,
-	); err != nil {
-		t.Fatalf("count orphans: %v", err)
-	}
-
-	if orphanBodies != 0 {
-		t.Fatalf("orphan bodies after prune = %d, want 0", orphanBodies)
-	}
-}
-
 func TestConcurrentWrites(t *testing.T) {
 	const writers = 8
 	const perWriter = 32
@@ -934,34 +879,5 @@ func TestConcurrentWrites(t *testing.T) {
 
 	if count != writers*perWriter {
 		t.Fatalf("requests count = %d, want %d", count, writers*perWriter)
-	}
-}
-
-// waitForRowCount polls a fresh verifier connection until the requests table
-// holds at least want rows, so a test can assert against committed state
-// without closing the live store. The store checkpoints its schema at Open, so
-// the main database file carries a header and a new reader sees WAL commits.
-func waitForRowCount(t *testing.T, store *Store, want int) {
-	t.Helper()
-	db, err := sql.Open("sqlite3", "file:"+store.CurrentSegmentPath()+"?_busy_timeout=5000")
-	if err != nil {
-		t.Fatalf("open wait verifier: %v", err)
-	}
-
-	defer func() { _ = db.Close() }()
-	deadline := time.Now().Add(2 * time.Second)
-
-	for {
-		var n int
-		if scanErr := db.QueryRow(`SELECT count(*) FROM requests`).Scan(&n); scanErr == nil &&
-			n >= want {
-			return
-		}
-
-		if time.Now().After(deadline) {
-			t.Fatalf("timed out waiting for %d rows in requests", want)
-		}
-
-		time.Sleep(5 * time.Millisecond)
 	}
 }

@@ -2,15 +2,23 @@ package capture
 
 import (
 	"context"
-	"database/sql"
 	"errors"
 	"fmt"
+	"io/fs"
+	"log/slog"
 	"os"
 	"strings"
 	"time"
 
 	"goodkind.io/clyde/internal/clock"
 )
+
+const (
+	retentionPendingDelay        = 10 * time.Millisecond
+	currentFileOverLimitInterval = time.Hour
+)
+
+var databaseFileSuffixes = []string{"", "-wal", "-shm"}
 
 // RunRetention performs bounded maintenance until ctx or Close stops it.
 // The caller owns the worker and must join it before closing the store.
@@ -20,19 +28,11 @@ func (s *Store) RunRetention(ctx context.Context) {
 		return
 	}
 
-	s.segmentMu.RLock()
-	err := s.prepareRetention(ctx)
-	s.segmentMu.RUnlock()
-	if err != nil {
-		s.log.ErrorContext(ctx, "mitm.capture.retention_state_failed", "err", err)
-		return
-	}
-
 	for {
 		pending := s.prune(ctx)
 		delay := s.cfg.RetentionInterval
 		if pending {
-			delay = 10 * time.Millisecond
+			delay = retentionPendingDelay
 		}
 
 		timer := time.NewTimer(delay)
@@ -48,362 +48,199 @@ func (s *Store) RunRetention(ctx context.Context) {
 	}
 }
 
-func (s *Store) prepareRetention(ctx context.Context) error {
-	if _, err := s.db.ExecContext(
-		ctx,
-		retentionPrepareSQL,
-		s.initialRequestID,
-		s.openedAt.UnixNano(),
-	); err != nil {
-		s.log.WarnContext(ctx, "mitm.capture.retention_operation_failed", "err", err)
-		return fmt.Errorf("persist capture retention cutoff: %w", err)
-	}
-
-	return nil
-}
-
 func (s *Store) prune(ctx context.Context) bool {
-	deadline := clock.Now().Add(100 * time.Millisecond)
-	statePending := false
+	if err := s.pruneHourFiles(ctx); err != nil && ctx.Err() == nil {
+		s.log.WarnContext(ctx, "mitm.capture.retention_failed", "err", err)
+	}
 
 	stateDeleted, err := s.deleteExpiredDriftChecks(ctx)
 	if err != nil {
 		if ctx.Err() == nil {
 			s.log.WarnContext(ctx, "mitm.capture.state_retention_failed", "err", err)
 		}
-	} else {
-		statePending = stateDeleted > 0
+
+		return false
 	}
 
-	for {
-		s.segmentMu.RLock()
-		pending, err := s.maintainBatch(ctx)
-		s.segmentMu.RUnlock()
+	return stateDeleted > 0
+}
+
+func (s *Store) pruneHourFiles(ctx context.Context) error {
+	s.segmentMu.RLock()
+	openHour := s.segmentHour
+	openPath := s.segmentPath
+	s.segmentMu.RUnlock()
+	if openPath == "" {
+		return nil
+	}
+
+	files, err := listHourFiles(s.cfg.Dir)
+	if err != nil {
+		return err
+	}
+
+	candidates := make([]hourFile, 0, len(files))
+	for _, file := range files {
+		if file.Hour.Before(openHour) {
+			candidates = append(candidates, file)
+		}
+	}
+
+	candidates, err = s.deleteExpiredHourFiles(ctx, candidates)
+	if err != nil {
+		return err
+	}
+
+	if s.cfg.RetentionMaxBytes <= 0 {
+		return nil
+	}
+
+	total, err := captureFilesBytes(s.cfg.Dir)
+	if err != nil {
+		return err
+	}
+
+	for _, file := range candidates {
+		if total <= s.cfg.RetentionMaxBytes {
+			return nil
+		}
+
+		deletedBytes, err := s.deleteHourFile(ctx, file, "max_bytes")
 		if err != nil {
-			if ctx.Err() == nil {
-				s.log.WarnContext(ctx, "mitm.capture.retention_failed", "err", err)
-			}
-
-			return statePending
+			return err
 		}
 
-		if !pending || ctx.Err() != nil {
-			return statePending
-		}
-
-		if clock.Now().After(deadline) {
-			return true
-		}
+		total -= deletedBytes
 	}
+
+	if total > s.cfg.RetentionMaxBytes {
+		s.reportCurrentFileOverLimit(ctx, openPath, total)
+	}
+
+	return nil
 }
 
-func (s *Store) maintainBatch(ctx context.Context) (bool, error) {
-	// Reclaim existing free pages before deleting retained history.
-	before, err := s.diskBytes()
-	if err != nil {
-		s.log.WarnContext(ctx, "mitm.capture.retention_operation_failed", "err", err)
-		return false, fmt.Errorf("maintain capture retention: %w", err)
+func (s *Store) deleteExpiredHourFiles(
+	ctx context.Context,
+	candidates []hourFile,
+) ([]hourFile, error) {
+	if s.cfg.RetentionMaxAge <= 0 {
+		return candidates, nil
 	}
 
-	pinned, err := s.reclaim(ctx)
-	if err != nil {
-		s.log.WarnContext(ctx, "mitm.capture.retention_operation_failed", "err", err)
-		return false, fmt.Errorf("maintain capture retention: %w", err)
-	}
+	cutoff := s.cfg.Now().Add(-s.cfg.RetentionMaxAge)
 
-	after, err := s.diskBytes()
-	if err != nil {
-		s.log.WarnContext(ctx, "mitm.capture.retention_operation_failed", "err", err)
-		return false, fmt.Errorf("maintain capture retention: %w", err)
-	}
+	remaining := make([]hourFile, 0, len(candidates))
+	for _, file := range candidates {
+		hourEnd := file.Hour.Add(time.Hour)
+		if !hourEnd.Before(cutoff) {
+			remaining = append(remaining, file)
 
-	var cutoff, cutoffTime int64
-	var complete int
-	err = s.db.QueryRowContext(ctx, retentionProgressSQL).Scan(&cutoff, &cutoffTime, &complete)
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		s.log.WarnContext(ctx, "mitm.capture.retention_operation_failed", "err", err)
-		return false, fmt.Errorf("read retention progress: %w", err)
-	}
-
-	initial := err == nil && complete == 0
-	if !initial && pinned && s.cfg.RetentionMaxBytes > 0 && after > s.cfg.RetentionMaxBytes {
-		s.reportExcess(ctx, before, after, pinned, "checkpoint_pinned")
-		return false, nil
-	}
-
-	var freePages int64
-	if err := s.db.QueryRowContext(ctx, retentionFreelistSQL).Scan(&freePages); err != nil {
-		s.log.WarnContext(ctx, "mitm.capture.retention_operation_failed", "err", err)
-		return false, fmt.Errorf("maintain capture retention: %w", err)
-	}
-
-	if !initial && freePages > 0 && s.cfg.RetentionMaxBytes > 0 && after > s.cfg.RetentionMaxBytes {
-		s.reportExcess(ctx, before, after, pinned, "free_pages_pending")
-		return after < before, nil
-	}
-
-	oldestBefore := int64(0)
-	if s.cfg.RetentionMaxAge > 0 {
-		oldestBefore = clock.Now().Add(-s.cfg.RetentionMaxAge).UnixNano()
-	}
-
-	sizeExceeded := s.cfg.RetentionMaxBytes > 0 && after > s.cfg.RetentionMaxBytes
-	deleted, err := s.deleteBatch(ctx, initial, cutoff, oldestBefore, sizeExceeded)
-	if err != nil {
-		s.log.WarnContext(ctx, "mitm.capture.retention_operation_failed", "err", err)
-		return false, fmt.Errorf("maintain capture retention: %w", err)
-	}
-
-	if _, err := s.reclaim(ctx); err != nil {
-		s.log.WarnContext(ctx, "mitm.capture.retention_operation_failed", "err", err)
-		return false, fmt.Errorf("maintain capture retention: %w", err)
-	}
-
-	after, err = s.diskBytes()
-	if err != nil {
-		s.log.WarnContext(ctx, "mitm.capture.retention_operation_failed", "err", err)
-		return false, fmt.Errorf("maintain capture retention: %w", err)
-	}
-
-	if s.cfg.RetentionMaxBytes > 0 && after > s.cfg.RetentionMaxBytes {
-		reason := "batch_pending"
-		if deleted == 0 {
-			reason = "no_progress"
+			continue
 		}
 
-		s.reportExcess(ctx, before, after, pinned, reason)
+		if _, err := s.deleteHourFile(ctx, file, "max_age"); err != nil {
+			return nil, err
+		}
 	}
 
-	return deleted > 0 || after < before, nil
+	return remaining, nil
 }
 
-func (s *Store) reportExcess(ctx context.Context, before, after int64, pinned bool, reason string) {
-	now := clock.Now()
-	if now.Sub(s.lastRetentionReport) < time.Second {
+func (s *Store) deleteHourFile(ctx context.Context, file hourFile, reason string) (int64, error) {
+	size, err := databaseFilesBytes(file.Path)
+	if err != nil {
+		return 0, err
+	}
+
+	for _, suffix := range databaseFileSuffixes {
+		path := file.Path + suffix
+		err := os.Remove(path)
+		if err == nil || errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+
+		s.log.WarnContext(ctx, "mitm.capture.retention_delete_failed", "path", path, "err", err)
+
+		return 0, fmt.Errorf("capture: delete hour file %s: %w", path, err)
+	}
+
+	s.log.InfoContext(
+		ctx,
+		"mitm.capture.retention_deleted_hour_file",
+		"path",
+		file.Path,
+		"reason",
+		reason,
+		"bytes",
+		size,
+	)
+
+	return size, nil
+}
+
+func (s *Store) reportCurrentFileOverLimit(ctx context.Context, openPath string, total int64) {
+	now := s.cfg.Now()
+	reported := !s.lastOverLimitReport.IsZero()
+	if reported && now.Sub(s.lastOverLimitReport) < currentFileOverLimitInterval {
 		return
 	}
 
-	s.lastRetentionReport = now
+	s.lastOverLimitReport = now
 	s.log.WarnContext(
 		ctx,
-		"mitm.capture.retention_excess",
+		"mitm.capture.retention_current_file_over_limit",
+		"path",
+		openPath,
 		"total_bytes",
-		after,
+		total,
 		"max_bytes",
 		s.cfg.RetentionMaxBytes,
-		"excess_bytes",
-		after-s.cfg.RetentionMaxBytes,
-		"reclaimed_bytes",
-		before-after,
-		"pinned_readers",
-		pinned,
-		"reason",
-		reason,
 	)
 }
 
-func (s *Store) diskBytes() (int64, error) {
+func captureFilesBytes(dir string) (int64, error) {
+	files, err := listHourFiles(dir)
+	if err != nil {
+		return 0, err
+	}
+
+	total, err := databaseFilesBytes(StatePath(dir))
+	if err != nil {
+		return 0, err
+	}
+
+	for _, file := range files {
+		size, err := databaseFilesBytes(file.Path)
+		if err != nil {
+			return 0, err
+		}
+
+		total += size
+	}
+
+	return total, nil
+}
+
+func databaseFilesBytes(path string) (int64, error) {
 	var total int64
 
-	for _, suffix := range []string{"", "-wal", "-shm"} {
-		info, err := os.Stat(s.segmentPath + suffix)
-		if os.IsNotExist(err) && suffix != "" {
+	for _, suffix := range databaseFileSuffixes {
+		info, err := os.Stat(path + suffix)
+		if errors.Is(err, fs.ErrNotExist) {
 			continue
 		}
 
 		if err != nil {
-			s.log.Warn(
-				"mitm.capture.retention_stat_failed",
-				"path",
-				s.segmentPath+suffix,
-				"err",
-				err,
-			)
+			slog.Warn("mitm.capture.retention_stat_failed", "path", path+suffix, "err", err)
 
-			return 0, fmt.Errorf("stat capture database%s: %w", suffix, err)
+			return 0, fmt.Errorf("capture: stat %s: %w", path+suffix, err)
 		}
 
 		total += info.Size()
 	}
 
 	return total, nil
-}
-
-func (s *Store) reclaim(ctx context.Context) (pinned bool, resultError error) {
-	connection, err := s.db.Conn(ctx)
-	if err != nil {
-		s.log.WarnContext(ctx, "mitm.capture.retention_operation_failed", "err", err)
-		return false, fmt.Errorf("reserve capture reclamation connection: %w", err)
-	}
-
-	defer func() {
-		resetContext, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
-		defer cancel()
-		if _, err := connection.ExecContext(
-			resetContext,
-			retentionRestoreBusyTimeoutSQL,
-		); err != nil {
-			resultError = errors.Join(
-				resultError,
-				fmt.Errorf("restore capture writer timeout: %w", err),
-			)
-		}
-
-		if err := connection.Close(); err != nil {
-			resultError = errors.Join(
-				resultError,
-				fmt.Errorf("release capture reclamation connection: %w", err),
-			)
-		}
-	}()
-	if _, err := connection.ExecContext(ctx, retentionNonblockingSQL); err != nil {
-		s.log.WarnContext(ctx, "mitm.capture.retention_operation_failed", "err", err)
-		return false, fmt.Errorf("set capture reclamation timeout: %w", err)
-	}
-
-	var busy, frames, checkpointed int
-	if err := connection.QueryRowContext(ctx, retentionCheckpointPassiveSQL).Scan(
-		&busy,
-		&frames,
-		&checkpointed,
-	); err != nil {
-		s.log.WarnContext(ctx, "mitm.capture.retention_operation_failed", "err", err)
-		return false, fmt.Errorf("checkpoint capture database: %w", err)
-	}
-
-	if busy != 0 || checkpointed < frames {
-		return true, nil
-	}
-
-	var mode int
-	if err := connection.QueryRowContext(ctx, retentionVacuumModeSQL).Scan(&mode); err != nil {
-		s.log.WarnContext(ctx, "mitm.capture.retention_operation_failed", "err", err)
-		return false, fmt.Errorf("maintain capture retention: %w", err)
-	}
-
-	if mode != 2 {
-		if !s.reclamationDeferredReported {
-			s.log.WarnContext(
-				ctx,
-				"mitm.capture.reclamation_deferred",
-				"reason",
-				"database_requires_offline_auto_vacuum_conversion",
-			)
-			s.reclamationDeferredReported = true
-		}
-
-		return false, nil
-	}
-
-	rows, err := connection.QueryContext(ctx, retentionReclaimPagesSQL)
-	if err != nil {
-		s.log.WarnContext(ctx, "mitm.capture.retention_operation_failed", "err", err)
-		return false, fmt.Errorf("reclaim capture pages: %w", err)
-	}
-
-	defer func() { _ = rows.Close() }()
-
-	for rows.Next() {
-	}
-
-	if err := rows.Err(); err != nil {
-		_ = rows.Close()
-		s.log.WarnContext(ctx, "mitm.capture.retention_operation_failed", "err", err)
-
-		return false, fmt.Errorf("reclaim capture pages: %w", err)
-	}
-
-	if err := rows.Close(); err != nil {
-		s.log.WarnContext(ctx, "mitm.capture.retention_operation_failed", "err", err)
-		return false, fmt.Errorf("close capture reclamation: %w", err)
-	}
-
-	if err := connection.QueryRowContext(ctx, retentionCheckpointTruncateSQL).Scan(
-		&busy,
-		&frames,
-		&checkpointed,
-	); err != nil {
-		s.log.WarnContext(ctx, "mitm.capture.retention_operation_failed", "err", err)
-		return false, fmt.Errorf("maintain capture retention: %w", err)
-	}
-
-	return busy != 0 || checkpointed < frames, nil
-}
-
-func (s *Store) deleteBatch(
-	ctx context.Context,
-	initial bool,
-	cutoff int64,
-	oldestBefore int64,
-	sizeExceeded bool,
-) (int64, error) {
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		s.log.WarnContext(ctx, "mitm.capture.retention_operation_failed", "err", err)
-		return 0, fmt.Errorf("delete capture retention batch: %w", err)
-	}
-
-	defer func() { _ = tx.Rollback() }()
-	if _, err := tx.ExecContext(ctx, retentionCreateSelectionSQL); err != nil {
-		s.log.WarnContext(ctx, "mitm.capture.retention_operation_failed", "err", err)
-		return 0, fmt.Errorf("delete capture retention batch: %w", err)
-	}
-
-	if _, err := tx.ExecContext(ctx, retentionClearSelectionSQL); err != nil {
-		s.log.WarnContext(ctx, "mitm.capture.retention_operation_failed", "err", err)
-		return 0, fmt.Errorf("delete capture retention batch: %w", err)
-	}
-
-	result, err := tx.ExecContext(
-		ctx,
-		retentionSelectRequestsSQL,
-		initial,
-		cutoff,
-		initial,
-		sizeExceeded,
-		oldestBefore,
-		oldestBefore,
-		sizeExceeded,
-		initial,
-	)
-	if err != nil {
-		s.log.WarnContext(ctx, "mitm.capture.retention_operation_failed", "err", err)
-		return 0, fmt.Errorf("delete capture retention batch: %w", err)
-	}
-
-	deleted, err := result.RowsAffected()
-	if err != nil {
-		s.log.WarnContext(ctx, "mitm.capture.retention_operation_failed", "err", err)
-		return 0, fmt.Errorf("delete capture retention batch: %w", err)
-	}
-
-	queries := []string{
-		retentionDeleteOrphanEventsSQL,
-		retentionDeleteRequestEventsSQL,
-		retentionDeleteDecodedBodiesSQL,
-		retentionDeleteBodiesSQL,
-		retentionDeleteRequestsSQL,
-	}
-	for _, query := range queries {
-		if _, err := tx.ExecContext(ctx, query); err != nil {
-			s.log.WarnContext(ctx, "mitm.capture.retention_operation_failed", "err", err)
-			return 0, fmt.Errorf("delete capture retention batch: %w", err)
-		}
-	}
-
-	if initial && deleted == 0 {
-		if _, err := tx.ExecContext(ctx, retentionCompleteSQL); err != nil {
-			s.log.WarnContext(ctx, "mitm.capture.retention_operation_failed", "err", err)
-			return 0, fmt.Errorf("delete capture retention batch: %w", err)
-		}
-	}
-
-	if err := tx.Commit(); err != nil {
-		s.log.WarnContext(ctx, "mitm.capture.retention_operation_failed", "err", err)
-		return 0, fmt.Errorf("delete capture retention batch: %w", err)
-	}
-
-	return deleted, nil
 }
 
 func (s *Store) deleteExpiredDriftChecks(ctx context.Context) (int64, error) {

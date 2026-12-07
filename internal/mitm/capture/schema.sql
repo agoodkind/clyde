@@ -62,9 +62,3 @@ CREATE TABLE IF NOT EXISTS decoded_tool_events (
 	input_encoding TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS idx_decoded_tool_events_body ON decoded_tool_events(decoded_body_id, ordering);
-CREATE TABLE IF NOT EXISTS retention_state (
-	id INTEGER PRIMARY KEY CHECK(id=1),
-	request_cutoff INTEGER NOT NULL,
-	time_cutoff INTEGER NOT NULL,
-	initial_complete INTEGER NOT NULL DEFAULT 0
-);

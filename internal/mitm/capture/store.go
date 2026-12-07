@@ -8,7 +8,8 @@
 // [Store.Record], which enqueues them onto a buffered channel drained by one
 // writer goroutine. Capture is best-effort diagnostics, so a full queue drops
 // the record with a warning rather than blocking the proxy's hot path. A
-// background goroutine prunes rows past the configured age and total-size caps.
+// background goroutine deletes hour files past the configured age and
+// total-size caps.
 package capture
 
 import (
@@ -78,8 +79,6 @@ type Config struct {
 	RecordingUntil time.Time
 	// RetentionResolved preserves explicit zero age or size limits after config loading.
 	RetentionResolved bool
-	// InitializeRetention persists the daemon's first cleanup cutoff before writes.
-	InitializeRetention bool
 	// DBPath is the required path of the legacy SQLite capture database file.
 	DBPath string
 	// Dir is the required capture directory where StartWriter creates state.db and
@@ -95,10 +94,12 @@ type Config struct {
 	// the cap are truncated and flagged; the full byte count is still recorded
 	// on the request row. Defaults to 8 MiB.
 	MaxBodyBytes int
-	// RetentionMaxAge deletes rows older than this. Defaults to 7 days.
+	// RetentionMaxAge deletes an hour file after its hour ends more than this
+	// duration ago. Defaults to 7 days.
 	RetentionMaxAge time.Duration
-	// RetentionMaxBytes deletes the oldest rows once the database exceeds this
-	// combined database, WAL, and SHM size. Defaults to 5,000,000,000 bytes.
+	// RetentionMaxBytes deletes the oldest hour files while the hour files,
+	// state.db, and their WAL and SHM files exceed this combined size. Defaults
+	// to 5,000,000,000 bytes.
 	RetentionMaxBytes int64
 	// RetentionInterval is the prune cadence. Defaults to one second.
 	RetentionInterval time.Duration
@@ -211,29 +212,26 @@ type DecodedBody struct {
 // Store is the SQLite-backed capture sink. Construct it with [Open] and release
 // it with [Close]; it is safe to share across goroutines.
 type Store struct {
-	cfg                         Config
-	log                         *slog.Logger
-	db                          *sql.DB
-	rdb                         *sql.DB
-	readPath                    string
-	stateDB                     *sql.DB
-	stateRDB                    *sql.DB
-	legacyRDB                   *sql.DB
-	records                     chan queuedRecord
-	shapes                      chan DriftShape
-	checks                      chan DriftCheck
-	done                        chan struct{}
-	closed                      atomic.Bool
-	writerReady                 atomic.Bool
-	writerMu                    sync.Mutex
-	segmentMu                   sync.RWMutex
-	segmentHour                 time.Time
-	segmentPath                 string
-	wg                          sync.WaitGroup
-	openedAt                    time.Time
-	initialRequestID            int64
-	lastRetentionReport         time.Time
-	reclamationDeferredReported bool
+	cfg                 Config
+	log                 *slog.Logger
+	db                  *sql.DB
+	rdb                 *sql.DB
+	readPath            string
+	stateDB             *sql.DB
+	stateRDB            *sql.DB
+	legacyRDB           *sql.DB
+	records             chan queuedRecord
+	shapes              chan DriftShape
+	checks              chan DriftCheck
+	done                chan struct{}
+	closed              atomic.Bool
+	writerReady         atomic.Bool
+	writerMu            sync.Mutex
+	segmentMu           sync.RWMutex
+	segmentHour         time.Time
+	segmentPath         string
+	wg                  sync.WaitGroup
+	lastOverLimitReport time.Time
 }
 
 // Open opens the capture, state, and legacy state read-only pools and
@@ -347,7 +345,7 @@ func (s *Store) WriterReady() bool {
 
 func writerDSN(path string) string {
 	dsnOptions := "?_journal_mode=WAL&_busy_timeout=5000&_txlock=immediate&_synchronous=NORMAL"
-	return "file:" + path + dsnOptions + autoVacuumOption(path)
+	return "file:" + path + dsnOptions
 }
 
 func readerDSN(path string) string {
@@ -395,29 +393,26 @@ func newStore(
 	legacyRDB *sql.DB,
 ) *Store {
 	return &Store{
-		cfg:                         cfg,
-		log:                         log,
-		db:                          nil,
-		rdb:                         rdb,
-		readPath:                    readPath,
-		stateDB:                     nil,
-		stateRDB:                    stateRDB,
-		legacyRDB:                   legacyRDB,
-		records:                     make(chan queuedRecord, cfg.QueueDepth),
-		shapes:                      make(chan DriftShape, cfg.QueueDepth),
-		checks:                      make(chan DriftCheck, cfg.QueueDepth),
-		done:                        make(chan struct{}),
-		openedAt:                    clock.Now(),
-		closed:                      atomic.Bool{},
-		writerReady:                 atomic.Bool{},
-		writerMu:                    sync.Mutex{},
-		segmentMu:                   sync.RWMutex{},
-		segmentHour:                 time.Time{},
-		segmentPath:                 "",
-		wg:                          sync.WaitGroup{},
-		initialRequestID:            0,
-		lastRetentionReport:         time.Time{},
-		reclamationDeferredReported: false,
+		cfg:                 cfg,
+		log:                 log,
+		db:                  nil,
+		rdb:                 rdb,
+		readPath:            readPath,
+		stateDB:             nil,
+		stateRDB:            stateRDB,
+		legacyRDB:           legacyRDB,
+		records:             make(chan queuedRecord, cfg.QueueDepth),
+		shapes:              make(chan DriftShape, cfg.QueueDepth),
+		checks:              make(chan DriftCheck, cfg.QueueDepth),
+		done:                make(chan struct{}),
+		closed:              atomic.Bool{},
+		writerReady:         atomic.Bool{},
+		writerMu:            sync.Mutex{},
+		segmentMu:           sync.RWMutex{},
+		segmentHour:         time.Time{},
+		segmentPath:         "",
+		wg:                  sync.WaitGroup{},
+		lastOverLimitReport: time.Time{},
 	}
 }
 
@@ -1102,33 +1097,6 @@ func (s *Store) openCaptureWriter(ctx context.Context, timings *openTimings) err
 	}
 
 	s.useSegment(ctx, db, hour, path)
-	if err := timings.measure(
-		"read_initial_cutoff",
-		func() error {
-			return db.QueryRowContext(ctx, retentionInitialCutoffSQL).Scan(&s.initialRequestID)
-		},
-	); err != nil {
-		s.clearSegment()
-		_ = db.Close()
-
-		s.log.WarnContext(ctx, "mitm.capture.read_initial_cutoff_failed", "err", err)
-
-		return fmt.Errorf("capture: read initial retention cutoff: %w", err)
-	}
-
-	if s.cfg.InitializeRetention {
-		if err := timings.measure(
-			"prepare_retention",
-			func() error {
-				return s.prepareRetention(ctx)
-			},
-		); err != nil {
-			s.clearSegment()
-			_ = db.Close()
-
-			return err
-		}
-	}
 
 	return nil
 }

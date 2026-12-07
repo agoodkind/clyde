@@ -217,15 +217,6 @@ func (s *Store) useSegment(ctx context.Context, database *sql.DB, hour time.Time
 	}
 }
 
-func (s *Store) clearSegment() {
-	s.segmentMu.Lock()
-	defer s.segmentMu.Unlock()
-
-	s.db = nil
-	s.segmentHour = time.Time{}
-	s.segmentPath = ""
-}
-
 func (s *Store) rotateSegment(ctx context.Context, hour time.Time) error {
 	timings := &openTimings{steps: nil}
 	database, path, err := s.openSegment(ctx, hour, timings)
