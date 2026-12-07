@@ -317,6 +317,65 @@ func TestRetentionKeepsCurrentHourFile(t *testing.T) {
 	}
 }
 
+func TestRetentionReportsRepeatedDeleteFailureOncePerHour(t *testing.T) {
+	const (
+		deleteFailedEvent    = "mitm.capture.retention_delete_failed"
+		retentionFailedEvent = "mitm.capture.retention_failed"
+	)
+	directory := t.TempDir()
+	stuck := writeHourFile(t, directory, testCaptureHour.Add(-time.Hour), 1)
+	stuckWAL := stuck + "-wal"
+	if err := os.Remove(stuckWAL); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.Mkdir(stuckWAL, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.WriteFile(filepath.Join(stuckWAL, "entry"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	retentionClock := &retentionClock{mu: sync.Mutex{}, now: testCaptureHour}
+	logOutput := &retentionLog{mu: sync.Mutex{}, buffer: bytes.Buffer{}}
+	store := openRetentionStoreWithLog(
+		t,
+		capture.Config{
+			DBPath:            filepath.Join(directory, "capture.db"),
+			Dir:               directory,
+			Now:               retentionClock.Now,
+			RetentionResolved: true,
+			RetentionMaxBytes: 1,
+			RetentionInterval: time.Hour,
+		},
+		slog.New(slog.NewJSONHandler(logOutput, nil)),
+	)
+
+	for range 2 {
+		store.RunRetentionPass(t.Context())
+	}
+
+	requireFileExists(t, stuck)
+	if count := logOutput.count(deleteFailedEvent); count != 1 {
+		t.Fatalf("%s logged %d times within one hour, want 1", deleteFailedEvent, count)
+	}
+
+	if count := logOutput.count(retentionFailedEvent); count != 0 {
+		t.Fatalf(
+			"%s logged %d times for a reported delete failure, want 0",
+			retentionFailedEvent,
+			count,
+		)
+	}
+
+	retentionClock.advance(time.Hour)
+	store.RunRetentionPass(t.Context())
+	if count := logOutput.count(deleteFailedEvent); count != 2 {
+		t.Fatalf("%s logged %d times after one hour, want 2", deleteFailedEvent, count)
+	}
+}
+
 func TestStateRetentionDeletesOnlyExpiredDriftChecks(t *testing.T) {
 	const upstream = "claude-code"
 	store := openRetentionStoreWithLog(

@@ -212,26 +212,27 @@ type DecodedBody struct {
 // Store is the SQLite-backed capture sink. Construct it with [Open] and release
 // it with [Close]; it is safe to share across goroutines.
 type Store struct {
-	cfg                 Config
-	log                 *slog.Logger
-	db                  *sql.DB
-	rdb                 *sql.DB
-	readPath            string
-	stateDB             *sql.DB
-	stateRDB            *sql.DB
-	legacyRDB           *sql.DB
-	records             chan queuedRecord
-	shapes              chan DriftShape
-	checks              chan DriftCheck
-	done                chan struct{}
-	closed              atomic.Bool
-	writerReady         atomic.Bool
-	writerMu            sync.Mutex
-	segmentMu           sync.RWMutex
-	segmentHour         time.Time
-	segmentPath         string
-	wg                  sync.WaitGroup
-	lastOverLimitReport time.Time
+	cfg                  Config
+	log                  *slog.Logger
+	db                   *sql.DB
+	rdb                  *sql.DB
+	readPath             string
+	stateDB              *sql.DB
+	stateRDB             *sql.DB
+	legacyRDB            *sql.DB
+	records              chan queuedRecord
+	shapes               chan DriftShape
+	checks               chan DriftCheck
+	done                 chan struct{}
+	closed               atomic.Bool
+	writerReady          atomic.Bool
+	writerMu             sync.Mutex
+	segmentMu            sync.RWMutex
+	segmentHour          time.Time
+	segmentPath          string
+	wg                   sync.WaitGroup
+	lastOverLimitReport  time.Time
+	deleteFailureReports map[string]time.Time
 }
 
 // Open opens the capture, state, and legacy state read-only pools and
@@ -393,26 +394,27 @@ func newStore(
 	legacyRDB *sql.DB,
 ) *Store {
 	return &Store{
-		cfg:                 cfg,
-		log:                 log,
-		db:                  nil,
-		rdb:                 rdb,
-		readPath:            readPath,
-		stateDB:             nil,
-		stateRDB:            stateRDB,
-		legacyRDB:           legacyRDB,
-		records:             make(chan queuedRecord, cfg.QueueDepth),
-		shapes:              make(chan DriftShape, cfg.QueueDepth),
-		checks:              make(chan DriftCheck, cfg.QueueDepth),
-		done:                make(chan struct{}),
-		closed:              atomic.Bool{},
-		writerReady:         atomic.Bool{},
-		writerMu:            sync.Mutex{},
-		segmentMu:           sync.RWMutex{},
-		segmentHour:         time.Time{},
-		segmentPath:         "",
-		wg:                  sync.WaitGroup{},
-		lastOverLimitReport: time.Time{},
+		cfg:                  cfg,
+		log:                  log,
+		db:                   nil,
+		rdb:                  rdb,
+		readPath:             readPath,
+		stateDB:              nil,
+		stateRDB:             stateRDB,
+		legacyRDB:            legacyRDB,
+		records:              make(chan queuedRecord, cfg.QueueDepth),
+		shapes:               make(chan DriftShape, cfg.QueueDepth),
+		checks:               make(chan DriftCheck, cfg.QueueDepth),
+		done:                 make(chan struct{}),
+		closed:               atomic.Bool{},
+		writerReady:          atomic.Bool{},
+		writerMu:             sync.Mutex{},
+		segmentMu:            sync.RWMutex{},
+		segmentHour:          time.Time{},
+		segmentPath:          "",
+		wg:                   sync.WaitGroup{},
+		lastOverLimitReport:  time.Time{},
+		deleteFailureReports: map[string]time.Time{},
 	}
 }
 

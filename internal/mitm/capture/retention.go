@@ -14,9 +14,11 @@ import (
 )
 
 const (
-	retentionPendingDelay        = 10 * time.Millisecond
-	currentFileOverLimitInterval = time.Hour
+	retentionPendingDelay   = 10 * time.Millisecond
+	retentionReportInterval = time.Hour
 )
+
+var errHourFileDelete = errors.New("capture: delete hour file")
 
 var databaseFileSuffixes = []string{"-wal", "-shm", ""}
 
@@ -49,7 +51,8 @@ func (s *Store) RunRetention(ctx context.Context) {
 }
 
 func (s *Store) prune(ctx context.Context) bool {
-	if err := s.pruneHourFiles(ctx); err != nil && ctx.Err() == nil {
+	err := s.pruneHourFiles(ctx)
+	if err != nil && ctx.Err() == nil && !errors.Is(err, errHourFileDelete) {
 		s.log.WarnContext(ctx, "mitm.capture.retention_failed", "err", err)
 	}
 
@@ -161,9 +164,15 @@ func (s *Store) deleteHourFile(ctx context.Context, file hourFile, reason string
 			continue
 		}
 
-		s.log.WarnContext(ctx, "mitm.capture.retention_delete_failed", "path", path, "err", err)
+		if s.deleteFailureReportDue(path) {
+			s.log.WarnContext(ctx, "mitm.capture.retention_delete_failed", "path", path, "err", err)
+		}
 
-		return 0, fmt.Errorf("capture: delete hour file %s: %w", path, err)
+		return 0, fmt.Errorf("%w %s: %w", errHourFileDelete, path, err)
+	}
+
+	for _, suffix := range databaseFileSuffixes {
+		delete(s.deleteFailureReports, file.Path+suffix)
 	}
 
 	s.log.InfoContext(
@@ -182,8 +191,7 @@ func (s *Store) deleteHourFile(ctx context.Context, file hourFile, reason string
 
 func (s *Store) reportCurrentFileOverLimit(ctx context.Context, openPath string, total int64) {
 	now := s.cfg.Now()
-	reported := !s.lastOverLimitReport.IsZero()
-	if reported && now.Sub(s.lastOverLimitReport) < currentFileOverLimitInterval {
+	if !retentionReportDue(s.lastOverLimitReport, now) {
 		return
 	}
 
@@ -198,6 +206,21 @@ func (s *Store) reportCurrentFileOverLimit(ctx context.Context, openPath string,
 		"max_bytes",
 		s.cfg.RetentionMaxBytes,
 	)
+}
+
+func (s *Store) deleteFailureReportDue(path string) bool {
+	now := s.cfg.Now()
+	if !retentionReportDue(s.deleteFailureReports[path], now) {
+		return false
+	}
+
+	s.deleteFailureReports[path] = now
+
+	return true
+}
+
+func retentionReportDue(lastReport time.Time, now time.Time) bool {
+	return lastReport.IsZero() || now.Sub(lastReport) >= retentionReportInterval
 }
 
 func captureFilesBytes(dir string, log *slog.Logger) (int64, error) {

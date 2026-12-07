@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -191,30 +192,7 @@ func TestRetentionKeepsOpenHourFileAfterClockStepsBack(t *testing.T) {
 
 		return clock.Now()
 	}
-	directory := t.TempDir()
-	opened, err := Open(
-		context.Background(),
-		Config{
-			DBPath:            filepath.Join(directory, "capture.db"),
-			Dir:               directory,
-			Now:               now,
-			RetentionResolved: true,
-			RetentionMaxAge:   7 * 24 * time.Hour,
-			RetentionMaxBytes: 1,
-			RetentionInterval: time.Hour,
-		},
-		slog.New(slog.DiscardHandler),
-	)
-	if err != nil {
-		t.Fatalf("Open: %v", err)
-	}
-
-	if err := opened.StartWriter(context.Background()); err != nil {
-		t.Fatalf("StartWriter: %v", err)
-	}
-
-	t.Cleanup(func() { _ = opened.Close(context.Background(), "test cleanup") })
-	store = opened
+	store = openRetentionLockStore(t, now)
 	laterPath := store.CurrentSegmentPath()
 	clock.set(earlierHour.Add(50 * time.Minute))
 	if err := store.rotateSegment(context.Background(), earlierHour); err != nil {
@@ -240,4 +218,105 @@ func TestRetentionKeepsOpenHourFileAfterClockStepsBack(t *testing.T) {
 			t.Fatalf("hour file %s after retention: %v", path, err)
 		}
 	}
+}
+
+func TestRetentionDelaysRotationUntilPassEnds(t *testing.T) {
+	earlierHour := time.Date(2026, time.December, 6, 10, 0, 0, 0, time.UTC)
+	laterHour := earlierHour.Add(time.Hour)
+	clock := &steppedClock{
+		mu:       sync.Mutex{},
+		current:  earlierHour.Add(50 * time.Minute),
+		upcoming: nil,
+	}
+	const (
+		phaseIdle int32 = iota
+		phaseStartRotation
+		phaseRecordRotation
+		phaseDone
+	)
+	var store *Store
+	var phase atomic.Int32
+	var rotationRecorded, rotationFinishedDuringPass atomic.Bool
+	rotated := make(chan error, 1)
+	now := func() time.Time {
+		switch {
+		case phase.CompareAndSwap(phaseStartRotation, phaseRecordRotation):
+			go func() { rotated <- store.rotateSegment(context.Background(), earlierHour) }()
+
+			for store.segmentMu.TryRLock() {
+				store.segmentMu.RUnlock()
+				runtime.Gosched()
+			}
+		case phase.CompareAndSwap(phaseRecordRotation, phaseDone):
+			rotationRecorded.Store(true)
+			select {
+			case rotationErr := <-rotated:
+				rotationFinishedDuringPass.Store(true)
+				rotated <- rotationErr
+			default:
+			}
+		}
+
+		return clock.Now()
+	}
+	store = openRetentionLockStore(t, now)
+	earlierPath := store.CurrentSegmentPath()
+	clock.set(laterHour.Add(5 * time.Minute))
+	if err := store.rotateSegment(context.Background(), laterHour); err != nil {
+		t.Fatalf("rotate to the later hour: %v", err)
+	}
+
+	phase.Store(phaseStartRotation)
+	if err := store.pruneHourFiles(context.Background()); err != nil {
+		t.Fatalf("pruneHourFiles: %v", err)
+	}
+
+	if err := <-rotated; err != nil {
+		t.Fatalf("rotate to the earlier hour during retention: %v", err)
+	}
+
+	if !rotationRecorded.Load() || rotationFinishedDuringPass.Load() {
+		t.Fatalf(
+			"rotation recorded = %t, finished during pass = %t, want recorded and waiting",
+			rotationRecorded.Load(),
+			rotationFinishedDuringPass.Load(),
+		)
+	}
+
+	if store.CurrentSegmentPath() != earlierPath {
+		t.Fatalf("open hour file = %s, want %s", store.CurrentSegmentPath(), earlierPath)
+	}
+
+	if _, err := os.Stat(earlierPath); err != nil {
+		t.Fatalf("open hour file %s after retention and rotation: %v", earlierPath, err)
+	}
+}
+
+func openRetentionLockStore(t *testing.T, now func() time.Time) *Store {
+	t.Helper()
+	directory := t.TempDir()
+	store, err := Open(
+		context.Background(),
+		Config{
+			DBPath:            filepath.Join(directory, "capture.db"),
+			Dir:               directory,
+			Now:               now,
+			RetentionResolved: true,
+			RetentionMaxAge:   7 * 24 * time.Hour,
+			RetentionMaxBytes: 1,
+			RetentionInterval: time.Hour,
+		},
+		slog.New(slog.DiscardHandler),
+	)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+
+	if err := store.StartWriter(context.Background()); err != nil {
+		t.Fatalf("StartWriter: %v", err)
+	}
+
+	t.Cleanup(func() { _ = store.Close(context.Background(), "test cleanup") })
+
+	return store
 }
