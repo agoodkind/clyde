@@ -4,7 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"runtime"
+	"slices"
+	"strconv"
 	"sync"
 	"testing"
 	"time"
@@ -143,6 +147,114 @@ func TestAuthManagerMovesToNextLoginAfterRejection(t *testing.T) {
 	}
 }
 
+func usageHeader(status string, fiveHourReset time.Time) http.Header {
+	header := http.Header{}
+	header.Set("Anthropic-Ratelimit-Unified-Status", status)
+	header.Set("Anthropic-Ratelimit-Unified-5h-Reset", strconv.FormatInt(fiveHourReset.Unix(), 10))
+	header.Set("Anthropic-Ratelimit-Unified-Reset", strconv.FormatInt(fiveHourReset.Unix(), 10))
+
+	return header
+}
+
+func usageFor(status string, fiveHourReset time.Time) loginUsage {
+	header := usageHeader(status, fiveHourReset)
+
+	return loginUsageFromHeaders(header, unifiedStatus(header))
+}
+
+func TestAuthManagerPrefersSoonestUsageReset(t *testing.T) {
+	keychain := &fakeKeychain{
+		byAccount: map[string]*oauthcredentials.Tokens{
+			"test-user": liveTokens("access-late", 2*time.Hour),
+			"":          liveTokens("access-soon", time.Hour),
+		},
+	}
+	manager := newTestAuthManager(t, keychain)
+	now := time.Now()
+
+	manager.recordLoginUsage("access-late", usageFor("allowed", now.Add(3*time.Hour)))
+	manager.recordLoginUsage("access-soon", usageFor("allowed", now.Add(time.Hour)))
+
+	token, err := manager.Token(t.Context())
+	if err != nil || token != "access-soon" {
+		t.Fatalf("Token = %q, %v; want access-soon", token, err)
+	}
+
+	manager.recordLoginUsage("access-soon", usageFor("rejected", now.Add(time.Hour)))
+
+	token, err = manager.Token(t.Context())
+	if err != nil || token != "access-late" {
+		t.Fatalf("Token after usage limit = %q, %v; want access-late", token, err)
+	}
+}
+
+func TestDoRetriesUsageLimitWithOtherLogin(t *testing.T) {
+	keychain := &fakeKeychain{
+		byAccount: map[string]*oauthcredentials.Tokens{
+			"test-user": liveTokens("access-first", 2*time.Hour),
+			"":          liveTokens("access-second", time.Hour),
+		},
+	}
+	manager := newTestAuthManager(t, keychain)
+	limitedUntil := time.Now().Add(time.Hour)
+
+	var auths []string
+	srv := httptest.NewServer(
+		http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			auths = append(auths, r.Header.Get("Authorization"))
+			if len(auths) == 1 {
+				for name, values := range usageHeader("rejected", limitedUntil) {
+					w.Header()[name] = values
+				}
+
+				w.WriteHeader(http.StatusTooManyRequests)
+
+				return
+			}
+
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{}`))
+		}),
+	)
+	t.Cleanup(srv.Close)
+
+	cli := &Client{
+		http:         srv.Client(),
+		oauth:        manager,
+		flavorLoader: newWireFlavorsLoader(),
+		cfg: Config{
+			MessagesURL:           srv.URL + "/v1/messages",
+			OAuthAnthropicVersion: "2023-06-01",
+			BetaHeader:            "REDACTED-OAUTH-BETA",
+			UserAgent:             "anthropic-test/0",
+			CCVersion:             "1.0.0",
+			CCEntrypoint:          "test",
+			CaptureStore:          seedTestWireBaseline(t),
+		},
+	}
+
+	resp, err := cli.do(
+		t.Context(),
+		Request{
+			Model: "claude-test",
+			Messages: []Message{
+				{Role: "user", Content: []ContentBlock{{Type: "text", Text: "x"}}},
+			},
+			MaxTokens: 10,
+		},
+	)
+	if err != nil {
+		t.Fatalf("do: %v", err)
+	}
+
+	_ = resp.Body.Close()
+
+	want := []string{"Bearer access-first", "Bearer access-second"}
+	if !slices.Equal(auths, want) {
+		t.Fatalf("auths = %v, want %v", auths, want)
+	}
+}
+
 func TestAuthManagerClearsRejectionsAfterNewLogin(t *testing.T) {
 	keychain := &fakeKeychain{
 		byAccount: map[string]*oauthcredentials.Tokens{
@@ -164,7 +276,7 @@ func TestAuthManagerClearsRejectionsAfterNewLogin(t *testing.T) {
 		t.Fatalf("ForceRefresh = %q, %v; want access-new", fresh, err)
 	}
 
-	if len(manager.rejected) != 0 {
-		t.Fatalf("rejected = %d entries, want 0 after a new login", len(manager.rejected))
+	if len(manager.states) != 0 {
+		t.Fatalf("rejected = %d entries, want 0 after a new login", len(manager.states))
 	}
 }

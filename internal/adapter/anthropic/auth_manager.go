@@ -30,7 +30,8 @@ type AuthManager struct {
 	oauthCfg        config.AdapterOAuth
 	platform        string
 	now             func() time.Time
-	rejected        map[string]bool
+	statesMu        sync.Mutex
+	states          map[string]loginState
 	keychainRunner  oauthcredentials.KeychainCommandRunner
 	currentUsername func() string
 }
@@ -88,7 +89,8 @@ func NewAuthManager(oauthCfg config.AdapterOAuth, credentialsDir string) *AuthMa
 		oauthCfg:        oauthCfg,
 		platform:        runtime.GOOS,
 		now:             time.Now,
-		rejected:        make(map[string]bool),
+		statesMu:        sync.Mutex{},
+		states:          make(map[string]loginState),
 		keychainRunner:  nil,
 		currentUsername: nil,
 	}
@@ -128,7 +130,8 @@ func (m *AuthManager) RejectToken(ctx context.Context, token string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	m.rejected[token] = true
+	m.updateState(token, func(state *loginState) { state.rejected = true })
+
 	if m.cached != nil && m.cached.AccessToken == token {
 		m.logCacheInvalidated(ctx, "login_rejected", nil, nil)
 		m.cached = nil
@@ -158,6 +161,29 @@ func (m *AuthManager) ForceRefresh(ctx context.Context) (string, error) {
 	}
 
 	return selected.Tokens.AccessToken, nil
+}
+
+func (m *AuthManager) recordLoginUsage(token string, usage loginUsage) {
+	if token == "" {
+		return
+	}
+
+	m.updateState(
+		token,
+		func(state *loginState) {
+			state.usage = usage
+			state.hasUsage = true
+		},
+	)
+}
+
+func (m *AuthManager) updateState(token string, update func(*loginState)) {
+	m.statesMu.Lock()
+	defer m.statesMu.Unlock()
+
+	state := m.states[token]
+	update(&state)
+	m.states[token] = state
 }
 
 func (m *AuthManager) selectedCredential(ctx context.Context) (*selectedAuthCredential, error) {
@@ -193,9 +219,9 @@ func (m *AuthManager) selectedCredential(ctx context.Context) (*selectedAuthCred
 
 func (m *AuthManager) selectFromStore(
 	ctx context.Context,
-	allowRejected bool,
+	allowExcluded bool,
 ) (*selectedAuthCredential, error) {
-	selected, err := m.readSelectedCredential(ctx, allowRejected)
+	selected, err := m.readSelectedCredential(ctx, allowExcluded)
 	if err != nil {
 		return nil, err
 	}
@@ -222,8 +248,6 @@ func (m *AuthManager) selectFromStore(
 		selected.Metadata.AccessTokenPresent,
 		"refresh_token_present",
 		selected.Metadata.RefreshTokenPresent,
-		"rejected_count",
-		len(m.rejected),
 		"store_kind_summaries",
 		authResultsSummary(selected.Results),
 	)
@@ -233,15 +257,17 @@ func (m *AuthManager) selectFromStore(
 
 func (m *AuthManager) readSelectedCredential(
 	ctx context.Context,
-	allowRejected bool,
+	allowExcluded bool,
 ) (*selectedAuthCredential, error) {
-	results := m.readCandidates(ctx)
-	return selectAuthCredential(results, m.rejected, allowRejected)
+	results := oauthcredentials.ReadCandidates(ctx, m.readOptions())
+	selection := loginSelection{states: m.currentStates(results), now: m.now()}
+
+	return selectAuthCredential(results, selection, allowExcluded)
 }
 
-func (m *AuthManager) readCandidates(ctx context.Context) []oauthcredentials.ReadResult {
-	results := oauthcredentials.ReadCandidates(ctx, m.readOptions())
-
+func (m *AuthManager) currentStates(
+	results []oauthcredentials.ReadResult,
+) map[string]loginState {
 	present := make(map[string]bool, len(results))
 	for _, result := range results {
 		if result.Tokens != nil {
@@ -249,9 +275,12 @@ func (m *AuthManager) readCandidates(ctx context.Context) []oauthcredentials.Rea
 		}
 	}
 
-	maps.DeleteFunc(m.rejected, func(token string, _ bool) bool { return !present[token] })
+	m.statesMu.Lock()
+	defer m.statesMu.Unlock()
 
-	return results
+	maps.DeleteFunc(m.states, func(token string, _ loginState) bool { return !present[token] })
+
+	return maps.Clone(m.states)
 }
 
 func (m *AuthManager) readOptions() oauthcredentials.ReadOptions {
@@ -275,6 +304,11 @@ func (m *AuthManager) cacheInvalidationReason(current *selectedAuthCredential) s
 		return "authoritative_store_missing"
 	}
 
+	if current.Metadata.Fingerprint != m.snapshot.Fingerprint &&
+		fingerprintPresent(current.Results, m.snapshot.Fingerprint) {
+		return "login_ranking_changed"
+	}
+
 	if m.snapshot.Label != current.Label {
 		return "authoritative_store_source_changed"
 	}
@@ -295,6 +329,16 @@ func (m *AuthManager) cacheInvalidationReason(current *selectedAuthCredential) s
 	}
 
 	return ""
+}
+
+func fingerprintPresent(results []oauthcredentials.ReadResult, fingerprint string) bool {
+	for _, result := range results {
+		if fingerprint != "" && result.Metadata.Fingerprint == fingerprint {
+			return true
+		}
+	}
+
+	return false
 }
 
 func (m *AuthManager) invalidateCache(ctx context.Context, err error) {
@@ -383,14 +427,30 @@ func emptyAuthCredentialSnapshot() authCredentialSnapshot {
 	}
 }
 
+type loginState struct {
+	rejected bool
+	usage    loginUsage
+	hasUsage bool
+}
+
+type loginSelection struct {
+	states map[string]loginState
+	now    time.Time
+}
+
+func (s loginSelection) excluded(candidate *oauthcredentials.ReadResult) bool {
+	state := s.states[candidate.Tokens.AccessToken]
+	return state.rejected || state.usage.blocked(s.now)
+}
+
 func selectAuthCredential(
 	results []oauthcredentials.ReadResult,
-	rejected map[string]bool,
-	allowRejected bool,
+	selection loginSelection,
+	allowExcluded bool,
 ) (*selectedAuthCredential, error) {
-	selected := bestAuthCandidate(results, rejected, false)
-	fallback := bestAuthCandidate(results, rejected, true)
-	if selected == nil && allowRejected {
+	selected := bestAuthCandidate(results, selection, false)
+	fallback := bestAuthCandidate(results, selection, true)
+	if selected == nil && allowExcluded {
 		selected = fallback
 	}
 
@@ -417,8 +477,8 @@ func selectAuthCredential(
 
 func bestAuthCandidate(
 	results []oauthcredentials.ReadResult,
-	rejected map[string]bool,
-	includeRejected bool,
+	selection loginSelection,
+	includeExcluded bool,
 ) *oauthcredentials.ReadResult {
 	var selected *oauthcredentials.ReadResult
 
@@ -428,11 +488,11 @@ func bestAuthCandidate(
 			continue
 		}
 
-		if !includeRejected && rejected[candidate.Tokens.AccessToken] {
+		if !includeExcluded && selection.excluded(candidate) {
 			continue
 		}
 
-		if selected == nil || authCandidateBetter(candidate, selected) {
+		if selected == nil || authCandidateBetter(candidate, selected, selection) {
 			selected = candidate
 		}
 	}
@@ -448,9 +508,14 @@ func authCandidateUsable(candidate *oauthcredentials.ReadResult) bool {
 func authCandidateBetter(
 	candidate *oauthcredentials.ReadResult,
 	selected *oauthcredentials.ReadResult,
+	selection loginSelection,
 ) bool {
 	if candidate.Metadata.Expired != selected.Metadata.Expired {
 		return !candidate.Metadata.Expired
+	}
+
+	if better, decided := soonerUsageReset(candidate, selected, selection); decided {
+		return better
 	}
 
 	if candidate.Metadata.RefreshTokenPresent != selected.Metadata.RefreshTokenPresent {
@@ -462,6 +527,26 @@ func authCandidateBetter(
 	}
 
 	return candidate.Metadata.ExpiresAt > selected.Metadata.ExpiresAt
+}
+
+func soonerUsageReset(
+	candidate *oauthcredentials.ReadResult,
+	selected *oauthcredentials.ReadResult,
+	selection loginSelection,
+) (bool, bool) {
+	candidateState := selection.states[candidate.Tokens.AccessToken]
+	selectedState := selection.states[selected.Tokens.AccessToken]
+	if candidateState.hasUsage != selectedState.hasUsage {
+		return candidateState.hasUsage, true
+	}
+
+	candidateReset := candidateState.usage.nextReset(selection.now)
+	selectedReset := selectedState.usage.nextReset(selection.now)
+	if candidateReset.Equal(selectedReset) {
+		return false, false
+	}
+
+	return earliestReset(candidateReset, selectedReset).Equal(candidateReset), true
 }
 
 func authResultsSummary(results []oauthcredentials.ReadResult) []string {
@@ -510,4 +595,5 @@ var (
 	_ OAuthRefresher                = (*AuthManager)(nil)
 	_ adapterprovider.AuthRefresher = (*AuthManager)(nil)
 	_ TokenRejecter                 = (*AuthManager)(nil)
+	_ usageRecorder                 = (*AuthManager)(nil)
 )
