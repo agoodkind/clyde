@@ -379,14 +379,72 @@ func legacyStateTables(
 	return tables, nil
 }
 
-func (s *Store) stateFileExists(ctx context.Context) bool {
-	_, err := os.Stat(s.statePath())
+type stateSource struct {
+	database *sql.DB
+	path     string
+}
+
+func legacyReaderDSN(path string) string {
+	return "file:" + path + "?mode=ro&_busy_timeout=5000"
+}
+
+func openLegacyReadHandle(ctx context.Context, path string, log *slog.Logger) (*sql.DB, error) {
+	if path == "" {
+		return nil, nil
+	}
+
+	timings := &openTimings{steps: nil}
+	database, err := openReadHandle(
+		ctx,
+		path,
+		legacyReaderDSN(path),
+		"open_legacy_state_read_handle",
+		log,
+		timings,
+	)
+	if err != nil {
+		return nil, err
+	}
+
+	timings.log(ctx, log, path)
+
+	return database, nil
+}
+
+func (s *Store) stateReadSource(ctx context.Context) (stateSource, bool, error) {
+	noSource := stateSource{database: nil, path: ""}
+	if s == nil || s.stateRDB == nil {
+		return noSource, false, nil
+	}
+
+	if s.fileExists(ctx, s.statePath()) {
+		return stateSource{database: s.stateRDB, path: s.statePath()}, true, nil
+	}
+
+	if s.legacyRDB == nil {
+		return noSource, false, nil
+	}
+
+	skipReason, err := legacyCopySkipReason(ctx, s.cfg.LegacyDBPath, s.log)
+	if err != nil {
+		return noSource, false, err
+	}
+
+	if skipReason != legacyCopyNotSkipped {
+		return noSource, false, nil
+	}
+
+	return stateSource{database: s.legacyRDB, path: s.cfg.LegacyDBPath}, true, nil
+}
+
+func (s *Store) fileExists(ctx context.Context, path string) bool {
+	_, err := os.Stat(path)
 	if err == nil {
 		return true
 	}
 
 	if !errors.Is(err, fs.ErrNotExist) {
-		s.log.WarnContext(ctx, "mitm.capture.stat_state_failed", "path", s.statePath(), "err", err)
+		s.log.WarnContext(ctx, "mitm.capture.stat_state_failed", "path", path, "err", err)
 
 		return true
 	}
@@ -394,7 +452,7 @@ func (s *Store) stateFileExists(ctx context.Context) bool {
 	return false
 }
 
-func (s *Store) isMissingState(ctx context.Context, err error) bool {
+func (s *Store) isMissingState(ctx context.Context, source stateSource, err error) bool {
 	if err == nil {
 		return false
 	}
@@ -403,5 +461,5 @@ func (s *Store) isMissingState(ctx context.Context, err error) bool {
 		return true
 	}
 
-	return !s.stateFileExists(ctx)
+	return !s.fileExists(ctx, source.path)
 }

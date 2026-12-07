@@ -4,6 +4,9 @@ import (
 	"context"
 	"database/sql"
 	_ "embed"
+	"errors"
+	"io/fs"
+	"os"
 	"path/filepath"
 	"testing"
 	"time"
@@ -20,15 +23,19 @@ var legacyStateExtraShapeSQL string
 //go:embed testdata/reset_user_version.sql
 var resetUserVersionSQL string
 
+//go:embed testdata/legacy_state_changed_baseline.sql
+var legacyStateChangedBaselineSQL string
+
 const (
 	legacyUpstream    = "claude-code"
 	legacyFingerprint = "legacy-shape"
 	legacySnapshot    = `{"upstream":{"name":"claude-code"},"flavors":[]}`
+	legacyUpdatedAt   = int64(1700000000000000000)
 )
 
 func execTestSQL(t *testing.T, path string, query string) {
 	t.Helper()
-	database, err := sql.Open("sqlite3", "file:"+path+"?_journal_mode=WAL")
+	database, err := sql.Open("sqlite3", "file:"+path+"?_journal_mode=WAL&_busy_timeout=5000")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -39,7 +46,7 @@ func execTestSQL(t *testing.T, path string, query string) {
 	}
 }
 
-func startLegacyStore(t *testing.T, directory string) *capture.Store {
+func openLegacyStore(t *testing.T, directory string) *capture.Store {
 	t.Helper()
 	databasePath := filepath.Join(directory, "capture.db")
 	store, err := capture.Open(
@@ -51,13 +58,35 @@ func startLegacyStore(t *testing.T, directory string) *capture.Store {
 		t.Fatal(err)
 	}
 
+	t.Cleanup(func() { _ = store.Close(context.Background(), "test cleanup") })
+
+	return store
+}
+
+func startLegacyStore(t *testing.T, directory string) *capture.Store {
+	t.Helper()
+	store := openLegacyStore(t, directory)
 	if err := store.StartWriter(context.Background()); err != nil {
 		t.Fatalf("start capture writer: %v", err)
 	}
 
-	t.Cleanup(func() { _ = store.Close(context.Background(), "test cleanup") })
-
 	return store
+}
+
+func assertLegacyBaselineCurrent(t *testing.T, store *capture.Store) {
+	t.Helper()
+	updatedAt, err := store.CurrentBaselineUpdatedAt(t.Context(), legacyUpstream)
+	if err != nil || updatedAt != legacyUpdatedAt {
+		t.Fatalf("CurrentBaselineUpdatedAt = %d, err=%v, want %d", updatedAt, err, legacyUpdatedAt)
+	}
+
+	hasShapes, err := store.HasShapes(t.Context(), legacyUpstream)
+	if err != nil || !hasShapes {
+		t.Fatalf("HasShapes = %t, err=%v, want true", hasShapes, err)
+	}
+
+	assertLegacyBaseline(t, store)
+	assertLegacyShape(t, store, 7)
 }
 
 func assertLegacyShape(t *testing.T, store *capture.Store, wantSeenCount int) {
@@ -136,4 +165,26 @@ func TestStartWriterRepeatsInterruptedLegacyCopyWithoutDuplicates(t *testing.T) 
 	repeated := startLegacyStore(t, directory)
 	assertLegacyBaseline(t, repeated)
 	assertLegacyShape(t, repeated, 7)
+}
+
+func TestDriftReadsUseLegacyCaptureDatabaseBeforeStartWriter(t *testing.T) {
+	directory := t.TempDir()
+	execTestSQL(t, filepath.Join(directory, "capture.db"), legacyStateSQL)
+
+	store := openLegacyStore(t, directory)
+	assertLegacyBaselineCurrent(t, store)
+
+	if _, err := os.Stat(capture.StatePath(directory)); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("stat state.db = %v, want not exist", err)
+	}
+}
+
+func TestDriftReadsUseStateDatabaseAfterStartWriter(t *testing.T) {
+	directory := t.TempDir()
+	legacyPath := filepath.Join(directory, "capture.db")
+	execTestSQL(t, legacyPath, legacyStateSQL)
+
+	store := startLegacyStore(t, directory)
+	execTestSQL(t, legacyPath, legacyStateChangedBaselineSQL)
+	assertLegacyBaselineCurrent(t, store)
 }

@@ -209,6 +209,7 @@ type Store struct {
 	rdb                         *sql.DB
 	stateDB                     *sql.DB
 	stateRDB                    *sql.DB
+	legacyRDB                   *sql.DB
 	records                     chan queuedRecord
 	shapes                      chan DriftShape
 	checks                      chan DriftCheck
@@ -223,8 +224,8 @@ type Store struct {
 	reclamationDeferredReported bool
 }
 
-// Open opens the capture and state read-only pools and allocates the
-// record queues.
+// Open opens the capture, state, and legacy state read-only pools and
+// allocates the record queues.
 func Open(ctx context.Context, cfg Config, log *slog.Logger) (*Store, error) {
 	cfg = cfg.withDefaults()
 	if cfg.RetentionMaxAge < 0 || cfg.RetentionMaxBytes < 0 || cfg.RetentionInterval <= 0 {
@@ -250,7 +251,14 @@ func Open(ctx context.Context, cfg Config, log *slog.Logger) (*Store, error) {
 	}
 
 	timings := &openTimings{steps: nil}
-	rdb, err := openReadHandle(ctx, cfg.DBPath, "open_read_handle", log, timings)
+	rdb, err := openReadHandle(
+		ctx,
+		cfg.DBPath,
+		readerDSN(cfg.DBPath),
+		"open_read_handle",
+		log,
+		timings,
+	)
 	if err != nil {
 		return nil, err
 	}
@@ -258,15 +266,27 @@ func Open(ctx context.Context, cfg Config, log *slog.Logger) (*Store, error) {
 	timings.log(ctx, log, cfg.DBPath)
 	statePath := StatePath(cfg.Dir)
 	stateTimings := &openTimings{steps: nil}
-	stateRDB, err := openReadHandle(ctx, statePath, "open_state_read_handle", log, stateTimings)
+	stateRDB, err := openReadHandle(
+		ctx,
+		statePath,
+		readerDSN(statePath),
+		"open_state_read_handle",
+		log,
+		stateTimings,
+	)
 	if err != nil {
 		_ = rdb.Close()
 		return nil, err
 	}
 
 	stateTimings.log(ctx, log, statePath)
+	legacyRDB, err := openLegacyReadHandle(ctx, cfg.LegacyDBPath, log)
+	if err != nil {
+		_ = errors.Join(rdb.Close(), stateRDB.Close())
+		return nil, err
+	}
 
-	return newStore(cfg, log, rdb, stateRDB), nil
+	return newStore(cfg, log, rdb, stateRDB, legacyRDB), nil
 }
 
 // StartWriter opens the state writer, copies legacy state, and starts the
@@ -329,14 +349,18 @@ func writerDSN(path string) string {
 	return "file:" + path + dsnOptions + autoVacuumOption(path)
 }
 
+func readerDSN(path string) string {
+	return "file:" + path + "?mode=ro&_journal_mode=WAL&_busy_timeout=5000"
+}
+
 func openReadHandle(
 	ctx context.Context,
 	path string,
+	rdsn string,
 	stepName string,
 	log *slog.Logger,
 	timings *openTimings,
 ) (*sql.DB, error) {
-	rdsn := "file:" + path + "?mode=ro&_journal_mode=WAL&_busy_timeout=5000"
 	var rdb *sql.DB
 	if err := timings.measure(
 		stepName,
@@ -362,7 +386,7 @@ func openReadHandle(
 	return rdb, nil
 }
 
-func newStore(cfg Config, log *slog.Logger, rdb *sql.DB, stateRDB *sql.DB) *Store {
+func newStore(cfg Config, log *slog.Logger, rdb, stateRDB, legacyRDB *sql.DB) *Store {
 	return &Store{
 		cfg:                         cfg,
 		log:                         log,
@@ -370,6 +394,7 @@ func newStore(cfg Config, log *slog.Logger, rdb *sql.DB, stateRDB *sql.DB) *Stor
 		rdb:                         rdb,
 		stateDB:                     nil,
 		stateRDB:                    stateRDB,
+		legacyRDB:                   legacyRDB,
 		records:                     make(chan queuedRecord, cfg.QueueDepth),
 		shapes:                      make(chan DriftShape, cfg.QueueDepth),
 		checks:                      make(chan DriftCheck, cfg.QueueDepth),
@@ -1047,7 +1072,7 @@ func (s *Store) Close(ctx context.Context, reason string) error {
 }
 
 func (s *Store) closeReadHandles(ctx context.Context, reason string) {
-	for _, handle := range []*sql.DB{s.rdb, s.stateRDB} {
+	for _, handle := range []*sql.DB{s.rdb, s.stateRDB, s.legacyRDB} {
 		if handle == nil {
 			continue
 		}

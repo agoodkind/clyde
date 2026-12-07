@@ -215,8 +215,9 @@ func (s *Store) writeShape(ctx context.Context, shape DriftShape) error {
 
 // HasShapes reports whether the corpus contains a shape for the upstream.
 func (s *Store) HasShapes(ctx context.Context, upstream string) (bool, error) {
-	if s == nil || s.stateRDB == nil || !s.stateFileExists(ctx) {
-		return false, nil
+	source, sourceFound, err := s.stateReadSource(ctx)
+	if err != nil || !sourceFound {
+		return false, err
 	}
 
 	query, args, err := sq.Select("1").From("drift_shapes").Where("upstream = ?", upstream).
@@ -227,17 +228,26 @@ func (s *Store) HasShapes(ctx context.Context, upstream string) (bool, error) {
 
 	var found int
 	if err == nil {
-		err = s.stateRDB.QueryRowContext(ctx, query, args...).Scan(&found)
+		err = source.database.QueryRowContext(ctx, query, args...).Scan(&found)
 	}
 
 	switch {
 	case err == nil:
 		return true, nil
-	case errors.Is(err, sql.ErrNoRows), s.isMissingState(ctx, err):
+	case errors.Is(err, sql.ErrNoRows), s.isMissingState(ctx, source, err):
 		return false, nil
 	}
 
-	s.log.WarnContext(ctx, "mitm.capture.query_has_shapes_failed", "upstream", upstream, "err", err)
+	s.log.WarnContext(
+		ctx,
+		"mitm.capture.query_has_shapes_failed",
+		"upstream",
+		upstream,
+		"path",
+		source.path,
+		"err",
+		err,
+	)
 
 	return false, fmt.Errorf("capture: query shapes for upstream %q: %w", upstream, err)
 }
@@ -386,8 +396,9 @@ func (s *Store) ShapesForUpstream(
 	ctx context.Context,
 	upstream string,
 ) ([]DriftShape, error) {
-	if s == nil || s.stateRDB == nil || !s.stateFileExists(ctx) {
-		return nil, nil
+	source, sourceFound, err := s.stateReadSource(ctx)
+	if err != nil || !sourceFound {
+		return nil, err
 	}
 
 	query, args, err := sq.Select(driftShapeColumns...).From("drift_shapes").
@@ -403,8 +414,8 @@ func (s *Store) ShapesForUpstream(
 		return nil, fmt.Errorf("capture: build drift shapes query: %w", err)
 	}
 
-	rows, err := s.stateRDB.QueryContext(ctx, query, args...)
-	if s.isMissingState(ctx, err) {
+	rows, err := source.database.QueryContext(ctx, query, args...)
+	if s.isMissingState(ctx, source, err) {
 		return nil, nil
 	}
 
@@ -414,6 +425,8 @@ func (s *Store) ShapesForUpstream(
 			"mitm.capture.query_drift_shapes_failed",
 			"upstream",
 			upstream,
+			"path",
+			source.path,
 			"err",
 			err,
 		)
@@ -457,6 +470,17 @@ func (s *Store) ShapesForUpstream(
 	}
 
 	if err := rows.Err(); err != nil {
+		s.log.WarnContext(
+			ctx,
+			"mitm.capture.iterate_drift_shapes_failed",
+			"upstream",
+			upstream,
+			"path",
+			source.path,
+			"err",
+			err,
+		)
+
 		return nil, fmt.Errorf("capture: iterate drift shapes: %w", err)
 	}
 
@@ -469,8 +493,9 @@ func (s *Store) CurrentBaseline(
 	ctx context.Context,
 	upstream string,
 ) (json.RawMessage, bool, error) {
-	if s == nil || s.stateRDB == nil || !s.stateFileExists(ctx) {
-		return nil, false, nil
+	source, sourceFound, err := s.stateReadSource(ctx)
+	if err != nil || !sourceFound {
+		return nil, false, err
 	}
 
 	query, args, err := sq.Select("snapshot").From("baselines").Where(
@@ -482,8 +507,8 @@ func (s *Store) CurrentBaseline(
 	}
 
 	var snapshot string
-	switch err := s.stateRDB.QueryRowContext(ctx, query, args...).Scan(&snapshot); {
-	case err == sql.ErrNoRows, s.isMissingState(ctx, err):
+	switch err := source.database.QueryRowContext(ctx, query, args...).Scan(&snapshot); {
+	case err == sql.ErrNoRows, s.isMissingState(ctx, source, err):
 		return nil, false, nil
 	case err != nil:
 		s.log.WarnContext(
@@ -491,6 +516,8 @@ func (s *Store) CurrentBaseline(
 			"mitm.capture.query_baseline_failed",
 			"upstream",
 			upstream,
+			"path",
+			source.path,
 			"err",
 			err,
 		)
@@ -505,8 +532,9 @@ func (s *Store) CurrentBaseline(
 // nanos), or 0 when no baseline row exists. It is the cheap cache token the
 // adapter loaders poll per request in place of a file mtime.
 func (s *Store) CurrentBaselineUpdatedAt(ctx context.Context, upstream string) (int64, error) {
-	if s == nil || s.stateRDB == nil || !s.stateFileExists(ctx) {
-		return 0, nil
+	source, sourceFound, err := s.stateReadSource(ctx)
+	if err != nil || !sourceFound {
+		return 0, err
 	}
 
 	query, args, err := sq.Select("updated_at").From("baselines").Where(
@@ -518,8 +546,8 @@ func (s *Store) CurrentBaselineUpdatedAt(ctx context.Context, upstream string) (
 	}
 
 	var updatedAt int64
-	switch err := s.stateRDB.QueryRowContext(ctx, query, args...).Scan(&updatedAt); {
-	case err == sql.ErrNoRows, s.isMissingState(ctx, err):
+	switch err := source.database.QueryRowContext(ctx, query, args...).Scan(&updatedAt); {
+	case err == sql.ErrNoRows, s.isMissingState(ctx, source, err):
 		return 0, nil
 	case err != nil:
 		s.log.WarnContext(
@@ -527,6 +555,8 @@ func (s *Store) CurrentBaselineUpdatedAt(ctx context.Context, upstream string) (
 			"mitm.capture.query_baseline_updated_at_failed",
 			"upstream",
 			upstream,
+			"path",
+			source.path,
 			"err",
 			err,
 		)
@@ -540,8 +570,9 @@ func (s *Store) CurrentBaselineUpdatedAt(ctx context.Context, upstream string) (
 // BaselineDiffs returns the deduped difference matrix for an upstream, newest
 // last-seen first.
 func (s *Store) BaselineDiffs(ctx context.Context, upstream string) ([]BaselineDiff, error) {
-	if s == nil || s.stateRDB == nil || !s.stateFileExists(ctx) {
-		return nil, nil
+	source, sourceFound, err := s.stateReadSource(ctx)
+	if err != nil || !sourceFound {
+		return nil, err
 	}
 
 	query, args, err := sq.Select(baselineDiffColumns...).From("baseline_diffs").
@@ -557,8 +588,8 @@ func (s *Store) BaselineDiffs(ctx context.Context, upstream string) ([]BaselineD
 		return nil, fmt.Errorf("capture: build baseline diffs query: %w", err)
 	}
 
-	rows, err := s.stateRDB.QueryContext(ctx, query, args...)
-	if s.isMissingState(ctx, err) {
+	rows, err := source.database.QueryContext(ctx, query, args...)
+	if s.isMissingState(ctx, source, err) {
 		return nil, nil
 	}
 
@@ -568,6 +599,8 @@ func (s *Store) BaselineDiffs(ctx context.Context, upstream string) ([]BaselineD
 			"mitm.capture.query_baseline_diffs_failed",
 			"upstream",
 			upstream,
+			"path",
+			source.path,
 			"err",
 			err,
 		)
@@ -605,6 +638,17 @@ func (s *Store) BaselineDiffs(ctx context.Context, upstream string) ([]BaselineD
 	}
 
 	if err := rows.Err(); err != nil {
+		s.log.WarnContext(
+			ctx,
+			"mitm.capture.iterate_baseline_diffs_failed",
+			"upstream",
+			upstream,
+			"path",
+			source.path,
+			"err",
+			err,
+		)
+
 		return nil, fmt.Errorf("capture: iterate baseline diffs: %w", err)
 	}
 
