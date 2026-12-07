@@ -42,7 +42,11 @@ const (
 func seedBaselineStore(t *testing.T, snap mitm.Snapshot) *capture.Store {
 	t.Helper()
 	dbPath := filepath.Join(t.TempDir(), "capture.db")
-	store, err := capture.Open(context.Background(), capture.Config{DBPath: dbPath}, nil)
+	store, err := capture.Open(
+		context.Background(),
+		capture.Config{DBPath: dbPath, Dir: filepath.Dir(dbPath)},
+		nil,
+	)
 	if err != nil {
 		t.Fatalf("open capture store: %v", err)
 	}

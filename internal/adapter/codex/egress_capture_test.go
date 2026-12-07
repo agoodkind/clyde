@@ -19,7 +19,11 @@ import (
 func openCodexCaptureStore(t *testing.T) (*capture.Store, string) {
 	t.Helper()
 	dbPath := filepath.Join(t.TempDir(), "capture.db")
-	store, err := capture.Open(context.Background(), capture.Config{DBPath: dbPath}, nil)
+	store, err := capture.Open(
+		context.Background(),
+		capture.Config{DBPath: dbPath, Dir: filepath.Dir(dbPath)},
+		nil,
+	)
 	if err != nil {
 		t.Fatalf("capture.Open: %v", err)
 	}

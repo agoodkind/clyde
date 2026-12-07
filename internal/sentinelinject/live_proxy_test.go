@@ -80,7 +80,11 @@ func TestLiveMITMProxyRewritesMessagesSSEWithoutExchangeRecording(t *testing.T) 
 	databasePath := filepath.Join(t.TempDir(), "capture.db")
 	store, err := capture.Open(
 		context.Background(),
-		capture.Config{DBPath: databasePath, RecordingDisabled: true},
+		capture.Config{
+			DBPath:            databasePath,
+			Dir:               filepath.Dir(databasePath),
+			RecordingDisabled: true,
+		},
 		nil,
 	)
 	if err != nil {

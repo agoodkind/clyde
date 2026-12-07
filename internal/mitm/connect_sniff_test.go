@@ -46,7 +46,7 @@ func TestHandleConnectSplicesUnclaimedServerFirstWithoutCapture(t *testing.T) {
 	dbPath := filepath.Join(captureDir, "capture.db")
 	store, err := capture.Open(
 		context.Background(),
-		capture.Config{DBPath: dbPath},
+		capture.Config{DBPath: dbPath, Dir: filepath.Dir(dbPath)},
 		slog.New(slog.NewTextHandler(io.Discard, nil)),
 	)
 	if err != nil {

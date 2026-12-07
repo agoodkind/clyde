@@ -24,6 +24,7 @@ func openIngressTestStore(t *testing.T) (*capture.Store, string) {
 		context.Background(),
 		capture.Config{
 			DBPath:            dbPath,
+			Dir:               filepath.Dir(dbPath),
 			MaxBodyBytes:      0,
 			RetentionMaxAge:   0,
 			RetentionMaxBytes: 0,

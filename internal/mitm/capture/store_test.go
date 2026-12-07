@@ -21,6 +21,10 @@ func openTestStore(t *testing.T, cfg Config) *Store {
 		cfg.DBPath = filepath.Join(t.TempDir(), "capture.db")
 	}
 
+	if cfg.Dir == "" {
+		cfg.Dir = filepath.Dir(cfg.DBPath)
+	}
+
 	store, err := Open(context.Background(), cfg, nil)
 	if err != nil {
 		t.Fatalf("Open: %v", err)
@@ -509,7 +513,7 @@ func TestOpenAddsDecodedTablesToExistingCaptureDatabase(t *testing.T) {
 
 func TestRecordBeforeStartWriterPersistsAfterStart(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "capture.db")
-	store, err := Open(context.Background(), Config{DBPath: path}, nil)
+	store, err := Open(context.Background(), Config{DBPath: path, Dir: filepath.Dir(path)}, nil)
 	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}
@@ -554,7 +558,7 @@ func TestWriteLoopKeepsRecordingAfterStartContextEnds(t *testing.T) {
 	const recordCount = 5
 
 	path := filepath.Join(t.TempDir(), "capture.db")
-	store, err := Open(context.Background(), Config{DBPath: path}, nil)
+	store, err := Open(context.Background(), Config{DBPath: path, Dir: filepath.Dir(path)}, nil)
 	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}
@@ -619,7 +623,11 @@ func TestStartWriterOnCurrentSchemaDoesNotWaitForWriter(t *testing.T) {
 	defer cancel()
 
 	started := time.Now()
-	second, err := Open(ctx, Config{DBPath: path, InitializeRetention: false}, nil)
+	second, err := Open(
+		ctx,
+		Config{DBPath: path, Dir: filepath.Dir(path), InitializeRetention: false},
+		nil,
+	)
 	if err != nil {
 		t.Fatalf("Open with the write lock taken by another connection: %v", err)
 	}
@@ -655,7 +663,7 @@ func TestCloseWaitsForStartWriterBlockedOnWriteLock(t *testing.T) {
 		t.Fatalf("begin immediate: %v", err)
 	}
 
-	store, err := Open(context.Background(), Config{DBPath: path}, nil)
+	store, err := Open(context.Background(), Config{DBPath: path, Dir: filepath.Dir(path)}, nil)
 	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}

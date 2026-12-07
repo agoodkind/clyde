@@ -16,7 +16,7 @@ func TestWireSeedGivesEveryModelAnInteractiveFlavor(t *testing.T) {
 	ctx := context.Background()
 	store, err := capture.Open(
 		ctx,
-		capture.Config{DBPath: filepath.Join(t.TempDir(), "capture.db")},
+		capture.Config{DBPath: filepath.Join(t.TempDir(), "capture.db"), Dir: t.TempDir()},
 		nil,
 	)
 	if err != nil {

@@ -17,13 +17,18 @@ import (
 
 type retentionTestStore struct {
 	*capture.Store
-	path string
+	path      string
+	statePath string
 }
 
 func openRetentionStore(t *testing.T, cfg capture.Config) *retentionTestStore {
 	t.Helper()
 	if cfg.DBPath == "" {
 		cfg.DBPath = filepath.Join(t.TempDir(), "capture.db")
+	}
+
+	if cfg.Dir == "" {
+		cfg.Dir = filepath.Dir(cfg.DBPath)
 	}
 
 	store, err := capture.Open(context.Background(), cfg, nil)
@@ -37,7 +42,11 @@ func openRetentionStore(t *testing.T, cfg capture.Config) *retentionTestStore {
 
 	t.Cleanup(func() { _ = store.Close(context.Background(), "test cleanup") })
 
-	return &retentionTestStore{Store: store, path: cfg.DBPath}
+	return &retentionTestStore{
+		Store:     store,
+		path:      cfg.DBPath,
+		statePath: filepath.Join(cfg.Dir, "state.db"),
+	}
 }
 
 func openRetentionVerifier(t *testing.T, path string) *sql.DB {
@@ -90,7 +99,17 @@ func runTestRetention(t *testing.T, store *retentionTestStore) func() {
 
 func waitRetention(t *testing.T, store *retentionTestStore, query string, want int) {
 	t.Helper()
-	database := openRetentionVerifier(t, store.path)
+	waitRetentionCount(t, store.path, query, want)
+}
+
+func waitStateRetention(t *testing.T, store *retentionTestStore, query string, want int) {
+	t.Helper()
+	waitRetentionCount(t, store.statePath, query, want)
+}
+
+func waitRetentionCount(t *testing.T, path string, query string, want int) {
+	t.Helper()
+	database := openRetentionVerifier(t, path)
 	deadline := time.Now().Add(10 * time.Second)
 
 	for {
@@ -248,7 +267,7 @@ func TestSizeRetentionWithoutAgePreservesNewestExchangeAndDriftShape(t *testing.
 		RequestBody: []byte(strings.Repeat("b", 128*1024)),
 	})
 	waitRetentionRows(t, store, 2)
-	waitRetention(t, store, testCountDriftShapesSQL, 1)
+	waitStateRetention(t, store, testCountDriftShapesSQL, 1)
 	runTestRetention(t, store)
 	waitRetention(t, store, testCountOldRequestsSQL, 0)
 	waitRetention(t, store, testCountNewRequestsSQL, 1)
@@ -362,6 +381,7 @@ func TestRetentionDefersPinnedReaderWithoutBlockingAndResumes(t *testing.T) {
 		context.Background(),
 		capture.Config{
 			DBPath:            databasePath,
+			Dir:               directory,
 			RetentionResolved: true,
 			RetentionMaxBytes: byteLimit,
 			RetentionInterval: time.Millisecond,
@@ -376,7 +396,11 @@ func TestRetentionDefersPinnedReaderWithoutBlockingAndResumes(t *testing.T) {
 		t.Fatalf("start capture writer: %v", err)
 	}
 
-	store := &retentionTestStore{Store: opened, path: databasePath}
+	store := &retentionTestStore{
+		Store:     opened,
+		path:      databasePath,
+		statePath: filepath.Join(directory, "state.db"),
+	}
 	t.Cleanup(func() { _ = store.Close(context.Background(), "test cleanup") })
 	stop := runTestRetention(t, store)
 	waitRetention(t, store, testInitialCompleteSQL, 1)
@@ -458,32 +482,38 @@ func TestRetentionDefersPinnedReaderWithoutBlockingAndResumes(t *testing.T) {
 	t.Logf("maintenance reported reader pin after %s", pinDuration)
 }
 
-func TestAgeRetentionPreservesDriftShapesAndBaseline(t *testing.T) {
-	store := openRetentionStore(t, capture.Config{RetentionMaxAge: time.Hour})
-	ctx := context.Background()
+func TestStateRetentionDeletesOnlyExpiredDriftChecks(t *testing.T) {
+	const upstream = "claude-code"
+	store := openRetentionStore(
+		t,
+		capture.Config{
+			RetentionResolved: true,
+			RetentionMaxAge:   time.Hour,
+			RetentionMaxBytes: 1,
+			RetentionInterval: time.Millisecond,
+		},
+	)
 	old := time.Now().Add(-48 * time.Hour)
-
 	store.RecordShape(capture.DriftShape{
 		Timestamp:   old,
-		Upstream:    "claude-code",
+		Upstream:    upstream,
 		Fingerprint: "fp-old",
 	})
 	store.RecordCheck(capture.DriftCheck{
 		Timestamp: old,
-		Upstream:  "claude-code",
+		Upstream:  upstream,
 		Diverged:  false,
 		Summary:   "ok",
 	})
-	waitRetention(t, store, testCountDriftShapesSQL, 1)
 	if err := store.PutBaseline(
-		ctx,
+		t.Context(),
 		capture.BaselineChange{
 			Timestamp: old,
-			Upstream:  "claude-code",
+			Upstream:  upstream,
 			Snapshot:  json.RawMessage(`{"upstream":{"name":"claude-code"},"flavors":[]}`),
 			Diffs: []capture.BaselineDiff{
 				{
-					Upstream:  "claude-code",
+					Upstream:  upstream,
 					Flavor:    "f",
 					Category:  "header_extra",
 					Field:     "x",
@@ -497,27 +527,23 @@ func TestAgeRetentionPreservesDriftShapesAndBaseline(t *testing.T) {
 		t.Fatalf("PutBaseline: %v", err)
 	}
 
-	waitRetention(t, store, testCountDriftChecksSQL, 1)
-	runTestRetention(t, store)
-	waitRetention(t, store, testCountDriftChecksSQL, 0)
+	waitStateRetention(t, store, testCountDriftShapesSQL, 1)
+	waitStateRetention(t, store, testCountDriftChecksSQL, 1)
+	stop := runTestRetention(t, store)
+	waitStateRetention(t, store, testCountDriftChecksSQL, 0)
+	stop()
 
-	db := openRetentionVerifier(t, store.path)
+	database := openRetentionVerifier(t, store.statePath)
 
-	for _, table := range []string{"drift_shapes", "baselines", "baseline_diffs", "drift_checks"} {
-		var n int
-		if err := db.QueryRow(strings.ReplaceAll(testCountTableSQL, "{{table}}", table)).Scan(
-			&n,
-		); err != nil {
+	for _, table := range []string{"drift_shapes", "baselines", "baseline_diffs"} {
+		var count int
+		query := strings.ReplaceAll(testCountTableSQL, "{{table}}", table)
+		if err := database.QueryRow(query).Scan(&count); err != nil {
 			t.Fatalf("count %s: %v", table, err)
 		}
 
-		want := 0
-		if table == "baselines" || table == "drift_shapes" {
-			want = 1
-		}
-
-		if n != want {
-			t.Fatalf("%s row count = %d, want %d", table, n, want)
+		if count != 1 {
+			t.Fatalf("%s row count = %d, want 1", table, count)
 		}
 	}
 }

@@ -132,6 +132,7 @@ func recordDiagnosticExchange(store *capture.Store, requestID string) {
 
 func openRecordingStore(t *testing.T, configuration capture.Config) *capture.Store {
 	t.Helper()
+	configuration.Dir = filepath.Dir(configuration.DBPath)
 	store, err := capture.Open(context.Background(), configuration, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -154,6 +155,12 @@ func assertRecordingCounts(t *testing.T, path string, expected ...int) {
 	}
 
 	defer func() { _ = database.Close() }()
+	database.SetMaxOpenConns(1)
+	statePath := "file:" + filepath.Join(filepath.Dir(path), "state.db") + "?mode=ro"
+	if _, err := database.Exec(`ATTACH DATABASE ? AS state`, statePath); err != nil {
+		t.Fatal(err)
+	}
+
 	var requests, bodies, decodedBodies, toolEvents, shapes, checks int
 	if err := database.QueryRow(recordingCountsSQL).Scan(
 		&requests,

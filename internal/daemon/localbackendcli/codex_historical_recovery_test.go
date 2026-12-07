@@ -232,7 +232,11 @@ func historyProbeWriteCapture(
 	t.Helper()
 	store, err := capture.Open(
 		context.Background(),
-		capture.Config{DBPath: databasePath, MaxBodyBytes: maxBodyBytes},
+		capture.Config{
+			DBPath:       databasePath,
+			Dir:          filepath.Dir(databasePath),
+			MaxBodyBytes: maxBodyBytes,
+		},
 		nil,
 	)
 	if err != nil {

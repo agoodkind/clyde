@@ -524,7 +524,7 @@ func TestHardResetUsesNativeInstallerAndPreservesProtectedFiles(t *testing.T) {
 
 	store, err := capture.Open(
 		t.Context(),
-		capture.Config{DBPath: cfg.MITM.CaptureStore.DBPath},
+		capture.Config{DBPath: cfg.MITM.CaptureStore.DBPath, Dir: cfg.MITM.CaptureDir},
 		slog.New(slog.NewTextHandler(io.Discard, nil)),
 	)
 	if err != nil {
@@ -656,7 +656,7 @@ func TestHardResetUsesNativeInstallerAndPreservesProtectedFiles(t *testing.T) {
 
 	store, err = capture.Open(
 		t.Context(),
-		capture.Config{DBPath: cfg.MITM.CaptureStore.DBPath},
+		capture.Config{DBPath: cfg.MITM.CaptureStore.DBPath, Dir: cfg.MITM.CaptureDir},
 		slog.New(slog.NewTextHandler(io.Discard, nil)),
 	)
 	if err != nil {

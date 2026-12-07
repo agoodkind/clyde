@@ -16,7 +16,11 @@ func openUnstartedStore(t *testing.T) *capture.Store {
 	t.Helper()
 
 	path := filepath.Join(t.TempDir(), "capture.db")
-	store, err := capture.Open(context.Background(), capture.Config{DBPath: path}, nil)
+	store, err := capture.Open(
+		context.Background(),
+		capture.Config{DBPath: path, Dir: filepath.Dir(path)},
+		nil,
+	)
 	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}
@@ -82,7 +86,7 @@ func TestDriftReadsBeforeStartWriterReturnEmpty(t *testing.T) {
 // async-committed corpus without closing the live store.
 func waitForShapeCount(t *testing.T, store *retentionTestStore, upstream string, want int) {
 	t.Helper()
-	db, err := sql.Open("sqlite3", "file:"+store.path+"?_busy_timeout=5000")
+	db, err := sql.Open("sqlite3", "file:"+store.statePath+"?_busy_timeout=5000")
 	if err != nil {
 		t.Fatalf("open shape verifier: %v", err)
 	}
@@ -120,7 +124,7 @@ func waitForShapeSeenCount(
 	t.Helper()
 	// Keep the busy timeout well under the poll deadline: a locked query returns
 	// quickly and the loop retries, rather than blocking past the deadline.
-	db, err := sql.Open("sqlite3", "file:"+store.path+"?_busy_timeout=200")
+	db, err := sql.Open("sqlite3", "file:"+store.statePath+"?_busy_timeout=200")
 	if err != nil {
 		t.Fatalf("open shape verifier: %v", err)
 	}
@@ -177,7 +181,7 @@ func TestRecordShapeDedupBumpsSeenCount(t *testing.T) {
 	// the second and third upserts.
 	waitForShapeSeenCount(t, store, "claude-code", "fp-1", 3)
 
-	db := openRetentionVerifier(t, store.path)
+	db := openRetentionVerifier(t, store.statePath)
 	var rows, seen int
 	if err := db.QueryRow(testShapeDedupCountsSQL).Scan(&rows, &seen); err != nil {
 		t.Fatalf("scan shape: %v", err)
@@ -201,7 +205,7 @@ func TestRecordShapeDistinctFingerprintAddsRow(t *testing.T) {
 	store.RecordShape(sampleShape("claude-code", "fp-2", ts))
 	waitForShapeCount(t, store, "claude-code", 2)
 
-	db := openRetentionVerifier(t, store.path)
+	db := openRetentionVerifier(t, store.statePath)
 	var rows int
 	if err := db.QueryRow(testCountClaudeShapesSQL).Scan(&rows); err != nil {
 		t.Fatalf("scan: %v", err)
@@ -305,7 +309,7 @@ func TestPutBaselineUpsertsAndDedupsDiffs(t *testing.T) {
 		t.Fatalf("PutBaseline second: %v", err)
 	}
 
-	db := openRetentionVerifier(t, store.path)
+	db := openRetentionVerifier(t, store.statePath)
 	var baselineRows int
 	if err := db.QueryRow(testCountClaudeBaselinesSQL).Scan(&baselineRows); err != nil {
 		t.Fatalf("count baselines: %v", err)
@@ -379,7 +383,7 @@ func TestRecordCheckInsertsRow(t *testing.T) {
 		Summary:   "drift",
 	})
 
-	db := openRetentionVerifier(t, store.path)
+	db := openRetentionVerifier(t, store.statePath)
 	deadline := time.Now().Add(2 * time.Second)
 
 	for {

@@ -250,7 +250,7 @@ func TestRefreshBaselineRequiresUpstreamAndStore(t *testing.T) {
 func TestRefreshBaselineBeforeWriterStartsSkipsBaselineAndCheck(t *testing.T) {
 	ctx := context.Background()
 	dbPath := filepath.Join(t.TempDir(), "capture.db")
-	seeded, err := capture.Open(ctx, capture.Config{DBPath: dbPath}, nil)
+	seeded, err := capture.Open(ctx, capture.Config{DBPath: dbPath, Dir: filepath.Dir(dbPath)}, nil)
 	if err != nil {
 		t.Fatalf("open seeded store: %v", err)
 	}
@@ -267,7 +267,7 @@ func TestRefreshBaselineBeforeWriterStartsSkipsBaselineAndCheck(t *testing.T) {
 		t.Fatalf("close seeded store: %v", err)
 	}
 
-	store, err := capture.Open(ctx, capture.Config{DBPath: dbPath}, nil)
+	store, err := capture.Open(ctx, capture.Config{DBPath: dbPath, Dir: filepath.Dir(dbPath)}, nil)
 	if err != nil {
 		t.Fatalf("open store: %v", err)
 	}
@@ -291,7 +291,8 @@ func TestRefreshBaselineBeforeWriterStartsSkipsBaselineAndCheck(t *testing.T) {
 		t.Fatalf("Close: %v", err)
 	}
 
-	verifier, err := sql.Open("sqlite3", "file:"+dbPath+"?_busy_timeout=5000")
+	statePath := filepath.Join(filepath.Dir(dbPath), "state.db")
+	verifier, err := sql.Open("sqlite3", "file:"+statePath+"?_busy_timeout=5000")
 	if err != nil {
 		t.Fatalf("open verifier: %v", err)
 	}

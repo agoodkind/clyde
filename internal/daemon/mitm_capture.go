@@ -127,17 +127,19 @@ func openMITMCaptureStore(
 	}
 
 	dbPath := cfg.MITM.CaptureStore.DBPath
-	if err := os.MkdirAll(filepath.Dir(dbPath), 0o700); err != nil {
-		log.ErrorContext(
-			ctx,
-			"daemon.capture_store_directory_failed",
-			"db_path",
-			dbPath,
-			"err",
-			err,
-		)
+	for _, directory := range []string{filepath.Dir(dbPath), cfg.MITM.CaptureDir} {
+		if err := os.MkdirAll(directory, 0o700); err != nil {
+			log.ErrorContext(
+				ctx,
+				"daemon.capture_store_directory_failed",
+				"directory",
+				directory,
+				"err",
+				err,
+			)
 
-		return nil, fmt.Errorf("create capture store directory for %s: %w", dbPath, err)
+			return nil, fmt.Errorf("create capture store directory %s: %w", directory, err)
+		}
 	}
 
 	store, err := capture.Open(
@@ -148,6 +150,8 @@ func openMITMCaptureStore(
 			RetentionResolved:   true,
 			InitializeRetention: true,
 			DBPath:              dbPath,
+			Dir:                 cfg.MITM.CaptureDir,
+			LegacyDBPath:        dbPath,
 			MaxBodyBytes:        cfg.MITM.CaptureStore.MaxBodyBytes,
 			RetentionMaxAge:     cfg.MITM.CaptureStore.RetentionMaxAge.AsDuration(),
 			RetentionMaxBytes:   cfg.MITM.CaptureStore.RetentionMaxBytes,

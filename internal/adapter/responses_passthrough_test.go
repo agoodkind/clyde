@@ -650,7 +650,11 @@ func TestResponsesPassthroughCapturesIngressAndSanitizedEgress(t *testing.T) {
 	t.Cleanup(upstream.Close)
 
 	dbPath := filepath.Join(t.TempDir(), "capture.db")
-	store, err := capture.Open(context.Background(), capture.Config{DBPath: dbPath}, nil)
+	store, err := capture.Open(
+		context.Background(),
+		capture.Config{DBPath: dbPath, Dir: filepath.Dir(dbPath)},
+		nil,
+	)
 	if err != nil {
 		t.Fatalf("open capture store: %v", err)
 	}
@@ -899,7 +903,11 @@ func TestPassthroughWithoutRecordingPreservesStreamUsage(t *testing.T) {
 	t.Cleanup(upstream.Close)
 	store, err := capture.Open(
 		context.Background(),
-		capture.Config{DBPath: filepath.Join(t.TempDir(), "capture.db"), RecordingDisabled: true},
+		capture.Config{
+			DBPath:            filepath.Join(t.TempDir(), "capture.db"),
+			Dir:               t.TempDir(),
+			RecordingDisabled: true,
+		},
 		nil,
 	)
 	if err != nil {
@@ -1968,7 +1976,11 @@ func TestStructuredOutputRetryFailureCapturesMatchingAttemptsAndUsesBoundary(t *
 	)
 	t.Cleanup(upstream.Close)
 	dbPath := filepath.Join(t.TempDir(), "retry-capture.db")
-	store, err := capture.Open(context.Background(), capture.Config{DBPath: dbPath}, nil)
+	store, err := capture.Open(
+		context.Background(),
+		capture.Config{DBPath: dbPath, Dir: filepath.Dir(dbPath)},
+		nil,
+	)
 	if err != nil {
 		t.Fatalf("open capture store: %v", err)
 	}
@@ -2093,7 +2105,11 @@ func TestStructuredOutputRetryTransportFailureCapturesRequestAttempt(t *testing.
 	t.Cleanup(upstream.Close)
 
 	dbPath := filepath.Join(t.TempDir(), "retry-transport-capture.db")
-	store, err := capture.Open(context.Background(), capture.Config{DBPath: dbPath}, nil)
+	store, err := capture.Open(
+		context.Background(),
+		capture.Config{DBPath: dbPath, Dir: filepath.Dir(dbPath)},
+		nil,
+	)
 	if err != nil {
 		t.Fatalf("open capture store: %v", err)
 	}
@@ -2254,7 +2270,11 @@ func TestResponsesPassthroughPrimaryTransportFailureCapturesSafeAttempt(t *testi
 	t.Cleanup(upstream.Close)
 
 	dbPath := filepath.Join(t.TempDir(), "primary-transport-capture.db")
-	store, err := capture.Open(context.Background(), capture.Config{DBPath: dbPath}, nil)
+	store, err := capture.Open(
+		context.Background(),
+		capture.Config{DBPath: dbPath, Dir: filepath.Dir(dbPath)},
+		nil,
+	)
 	if err != nil {
 		t.Fatalf("open capture store: %v", err)
 	}
@@ -2383,7 +2403,11 @@ func TestResponsesPassthroughBodyReadFailureCapturesPartialResponse(t *testing.T
 	t.Cleanup(upstream.Close)
 
 	dbPath := filepath.Join(t.TempDir(), "primary-read-capture.db")
-	store, err := capture.Open(context.Background(), capture.Config{DBPath: dbPath}, nil)
+	store, err := capture.Open(
+		context.Background(),
+		capture.Config{DBPath: dbPath, Dir: filepath.Dir(dbPath)},
+		nil,
+	)
 	if err != nil {
 		t.Fatalf("open capture store: %v", err)
 	}
@@ -2466,7 +2490,11 @@ func TestStructuredOutputRetryBodyReadFailureCapturesPartialResponse(t *testing.
 	t.Cleanup(upstream.Close)
 
 	dbPath := filepath.Join(t.TempDir(), "retry-read-capture.db")
-	store, err := capture.Open(context.Background(), capture.Config{DBPath: dbPath}, nil)
+	store, err := capture.Open(
+		context.Background(),
+		capture.Config{DBPath: dbPath, Dir: filepath.Dir(dbPath)},
+		nil,
+	)
 	if err != nil {
 		t.Fatalf("open capture store: %v", err)
 	}

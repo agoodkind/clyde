@@ -20,7 +20,11 @@ import (
 // tee passes bytes through unchanged.
 func TestAdapterEgressRecordedToCaptureStore(t *testing.T) {
 	dbPath := filepath.Join(t.TempDir(), "capture.db")
-	store, err := capture.Open(context.Background(), capture.Config{DBPath: dbPath}, nil)
+	store, err := capture.Open(
+		context.Background(),
+		capture.Config{DBPath: dbPath, Dir: filepath.Dir(dbPath)},
+		nil,
+	)
 	if err != nil {
 		t.Fatalf("capture.Open: %v", err)
 	}

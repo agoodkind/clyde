@@ -61,6 +61,16 @@ func (s *Store) prepareRetention(ctx context.Context) error {
 
 func (s *Store) prune(ctx context.Context) bool {
 	deadline := clock.Now().Add(100 * time.Millisecond)
+	statePending := false
+
+	stateDeleted, err := s.deleteExpiredDriftChecks(ctx)
+	if err != nil {
+		if ctx.Err() == nil {
+			s.log.WarnContext(ctx, "mitm.capture.state_retention_failed", "err", err)
+		}
+	} else {
+		statePending = stateDeleted > 0
+	}
 
 	for {
 		pending, err := s.maintainBatch(ctx)
@@ -69,11 +79,11 @@ func (s *Store) prune(ctx context.Context) bool {
 				s.log.WarnContext(ctx, "mitm.capture.retention_failed", "err", err)
 			}
 
-			return false
+			return statePending
 		}
 
 		if !pending || ctx.Err() != nil {
-			return false
+			return statePending
 		}
 
 		if clock.Now().After(deadline) {
@@ -133,7 +143,7 @@ func (s *Store) maintainBatch(ctx context.Context) (bool, error) {
 	}
 
 	sizeExceeded := s.cfg.RetentionMaxBytes > 0 && after > s.cfg.RetentionMaxBytes
-	deleted, err := s.deleteBatch(ctx, initial, cutoff, cutoffTime, oldestBefore, sizeExceeded)
+	deleted, err := s.deleteBatch(ctx, initial, cutoff, oldestBefore, sizeExceeded)
 	if err != nil {
 		s.log.WarnContext(ctx, "mitm.capture.retention_operation_failed", "err", err)
 		return false, fmt.Errorf("maintain capture retention: %w", err)
@@ -319,7 +329,6 @@ func (s *Store) deleteBatch(
 	ctx context.Context,
 	initial bool,
 	cutoff int64,
-	cutoffTime int64,
 	oldestBefore int64,
 	sizeExceeded bool,
 ) (int64, error) {
@@ -377,20 +386,6 @@ func (s *Store) deleteBatch(
 		}
 	}
 
-	historyDeleted, err := s.deleteRetentionHistory(
-		ctx,
-		tx,
-		initial,
-		cutoffTime,
-		oldestBefore,
-		sizeExceeded,
-	)
-	if err != nil {
-		return 0, err
-	}
-
-	deleted += historyDeleted
-
 	if initial && deleted == 0 {
 		if _, err := tx.ExecContext(ctx, retentionCompleteSQL); err != nil {
 			s.log.WarnContext(ctx, "mitm.capture.retention_operation_failed", "err", err)
@@ -406,51 +401,44 @@ func (s *Store) deleteBatch(
 	return deleted, nil
 }
 
-func (s *Store) deleteRetentionHistory(
-	ctx context.Context,
-	transaction *sql.Tx,
-	initial bool,
-	cutoffTime int64,
-	oldestBefore int64,
-	sizeExceeded bool,
-) (int64, error) {
-	const lastSeenColumn = "last_seen"
+func (s *Store) deleteExpiredDriftChecks(ctx context.Context) (int64, error) {
+	if s.cfg.RetentionMaxAge <= 0 {
+		return 0, nil
+	}
 
-	var deleted int64
+	const (
+		initial      = false
+		cutoffTime   = int64(0)
+		sizeExceeded = false
+	)
 
-	for _, table := range []struct{ name, column string }{
-		{name: "drift_checks", column: "ts"},
-		{name: "baseline_diffs", column: lastSeenColumn},
-	} {
-		query := strings.NewReplacer("{{table}}", table.name, "{{column}}", table.column).Replace(
-			retentionHistorySQL,
-		)
-		result, err := transaction.ExecContext(
-			ctx,
-			query,
-			initial,
-			cutoffTime,
-			initial,
-			sizeExceeded,
-			oldestBefore,
-			oldestBefore,
-			sizeExceeded,
-			initial,
-		)
-		if err != nil {
-			s.log.WarnContext(ctx, "mitm.capture.retention_operation_failed", "err", err)
+	oldestBefore := clock.Now().Add(-s.cfg.RetentionMaxAge).UnixNano()
+	query := strings.NewReplacer("{{table}}", "drift_checks", "{{column}}", "ts").Replace(
+		retentionHistorySQL,
+	)
+	result, err := s.stateDB.ExecContext(
+		ctx,
+		query,
+		initial,
+		cutoffTime,
+		initial,
+		sizeExceeded,
+		oldestBefore,
+		oldestBefore,
+		sizeExceeded,
+		initial,
+	)
+	if err != nil {
+		s.log.WarnContext(ctx, "mitm.capture.retention_operation_failed", "err", err)
 
-			return 0, fmt.Errorf("delete capture retention rows from %s: %w", table.name, err)
-		}
+		return 0, fmt.Errorf("delete expired drift checks: %w", err)
+	}
 
-		count, err := result.RowsAffected()
-		if err != nil {
-			s.log.WarnContext(ctx, "mitm.capture.retention_operation_failed", "err", err)
+	deleted, err := result.RowsAffected()
+	if err != nil {
+		s.log.WarnContext(ctx, "mitm.capture.retention_operation_failed", "err", err)
 
-			return 0, fmt.Errorf("count pruned rows from %s: %w", table.name, err)
-		}
-
-		deleted += count
+		return 0, fmt.Errorf("count expired drift checks: %w", err)
 	}
 
 	return deleted, nil

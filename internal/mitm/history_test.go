@@ -14,7 +14,8 @@ import (
 func TestBaselineOperationsUseOlderShapes(t *testing.T) {
 	const upstream = "claude-code"
 	ctx := t.Context()
-	cfg := capture.Config{DBPath: filepath.Join(t.TempDir(), "capture.db")}
+	captureDir := t.TempDir()
+	cfg := capture.Config{DBPath: filepath.Join(captureDir, "capture.db"), Dir: captureDir}
 	writer, err := capture.Open(ctx, cfg, nil)
 	if err != nil {
 		t.Fatal(err)

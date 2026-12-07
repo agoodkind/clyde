@@ -12,7 +12,7 @@ import (
 )
 
 const (
-	captureSchemaVersion = 1
+	captureSchemaVersion = 2
 	slowOpenStepAfter    = time.Second
 )
 
