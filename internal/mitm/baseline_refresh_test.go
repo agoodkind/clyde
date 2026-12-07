@@ -250,7 +250,7 @@ func TestRefreshBaselineRequiresUpstreamAndStore(t *testing.T) {
 func TestRefreshBaselineBeforeWriterStartsSkipsBaselineAndCheck(t *testing.T) {
 	ctx := context.Background()
 	dbPath := filepath.Join(t.TempDir(), "capture.db")
-	seeded, err := capture.Open(ctx, capture.Config{DBPath: dbPath, Dir: filepath.Dir(dbPath)}, nil)
+	seeded, err := capture.Open(ctx, capture.Config{Dir: filepath.Dir(dbPath)}, nil)
 	if err != nil {
 		t.Fatalf("open seeded store: %v", err)
 	}
@@ -267,7 +267,7 @@ func TestRefreshBaselineBeforeWriterStartsSkipsBaselineAndCheck(t *testing.T) {
 		t.Fatalf("close seeded store: %v", err)
 	}
 
-	store, err := capture.Open(ctx, capture.Config{DBPath: dbPath, Dir: filepath.Dir(dbPath)}, nil)
+	store, err := capture.Open(ctx, capture.Config{Dir: filepath.Dir(dbPath)}, nil)
 	if err != nil {
 		t.Fatalf("open store: %v", err)
 	}

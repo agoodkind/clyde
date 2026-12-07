@@ -65,7 +65,7 @@ func openLegacyStoreWithLogger(
 	databasePath := filepath.Join(directory, "capture.db")
 	store, err := capture.Open(
 		context.Background(),
-		capture.Config{DBPath: databasePath, Dir: directory, LegacyDBPath: databasePath},
+		capture.Config{Dir: directory, LegacyDBPath: databasePath},
 		log,
 	)
 	if err != nil {

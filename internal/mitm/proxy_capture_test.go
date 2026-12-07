@@ -59,7 +59,7 @@ func TestProxyHTTPCapturePersistsExchangeToStore(t *testing.T) {
 	dbPath := filepath.Join(captureDir, "capture.db")
 	store, err := capture.Open(
 		context.Background(),
-		capture.Config{DBPath: dbPath, Dir: filepath.Dir(dbPath), Now: fixedCaptureNow},
+		capture.Config{Dir: filepath.Dir(dbPath), Now: fixedCaptureNow},
 		slog.New(slog.NewTextHandler(io.Discard, nil)),
 	)
 	if err != nil {
@@ -193,7 +193,7 @@ func TestRecordCaptureStoreDecodesCursorBidiBodiesAcrossCapturePaths(t *testing.
 	dbPath := filepath.Join(t.TempDir(), "capture.db")
 	store, err := capture.Open(
 		context.Background(),
-		capture.Config{DBPath: dbPath, Dir: filepath.Dir(dbPath), Now: fixedCaptureNow},
+		capture.Config{Dir: filepath.Dir(dbPath), Now: fixedCaptureNow},
 		slog.New(slog.NewTextHandler(io.Discard, nil)),
 	)
 	if err != nil {
@@ -346,7 +346,7 @@ func TestProxyHTTPCaptureForwardsGzipBytesIntactWhileDecodingForStore(t *testing
 	dbPath := filepath.Join(captureDir, "capture.db")
 	store, err := capture.Open(
 		context.Background(),
-		capture.Config{DBPath: dbPath, Dir: filepath.Dir(dbPath), Now: fixedCaptureNow},
+		capture.Config{Dir: filepath.Dir(dbPath), Now: fixedCaptureNow},
 		slog.New(slog.NewTextHandler(io.Discard, nil)),
 	)
 	if err != nil {
@@ -440,7 +440,7 @@ func TestFinalizePlainHTTPCaptureUsesSnapshotCaptureRulesForStoreConcern(t *test
 	dbPath := filepath.Join(captureDir, "capture.db")
 	store, err := capture.Open(
 		context.Background(),
-		capture.Config{DBPath: dbPath, Dir: filepath.Dir(dbPath), Now: fixedCaptureNow},
+		capture.Config{Dir: filepath.Dir(dbPath), Now: fixedCaptureNow},
 		slog.New(slog.NewTextHandler(io.Discard, nil)),
 	)
 	if err != nil {

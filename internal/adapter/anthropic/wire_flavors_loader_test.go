@@ -287,10 +287,9 @@ func TestLoaderRejectsBaselineWithNoUsableFlavor(t *testing.T) {
 // baseline row) yields ErrBaselineMissing so the adapter can map it to a 503.
 func TestLoaderMissingBaselineReturnsSentinel(t *testing.T) {
 	captureDir := t.TempDir()
-	dbPath := captureDir + "/capture.db"
 	store, err := capture.Open(
 		context.Background(),
-		capture.Config{DBPath: dbPath, Dir: captureDir},
+		capture.Config{Dir: captureDir},
 		nil,
 	)
 	if err != nil {

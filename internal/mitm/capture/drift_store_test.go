@@ -18,7 +18,7 @@ func openUnstartedStore(t *testing.T) *capture.Store {
 	path := filepath.Join(t.TempDir(), "capture.db")
 	store, err := capture.Open(
 		context.Background(),
-		capture.Config{DBPath: path, Dir: filepath.Dir(path), LegacyDBPath: path},
+		capture.Config{Dir: filepath.Dir(path), LegacyDBPath: path},
 		nil,
 	)
 	if err != nil {

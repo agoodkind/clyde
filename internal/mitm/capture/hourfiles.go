@@ -206,7 +206,7 @@ func (s *Store) useSegment(ctx context.Context, database *sql.DB, hour time.Time
 	previous, previousPath := s.swapSegment(database, hour, path)
 	s.segmentMu.Unlock()
 
-	s.releasePreviousSegment(ctx, path, previous, previousPath)
+	s.releasePreviousSegment(ctx, previous, previousPath)
 }
 
 func (s *Store) swapSegment(database *sql.DB, hour time.Time, path string) (*sql.DB, string) {
@@ -219,13 +219,7 @@ func (s *Store) swapSegment(database *sql.DB, hour time.Time, path string) (*sql
 	return previous, previousPath
 }
 
-func (s *Store) releasePreviousSegment(
-	ctx context.Context,
-	path string,
-	previous *sql.DB,
-	previousPath string,
-) {
-	s.pointReadPool(ctx, path)
+func (s *Store) releasePreviousSegment(ctx context.Context, previous *sql.DB, previousPath string) {
 	if previous == nil {
 		return
 	}
@@ -259,31 +253,8 @@ func (s *Store) rotateSegment(ctx context.Context, hour time.Time) error {
 	previous, previousPath := s.swapSegment(database, hour, path)
 	s.segmentMu.Unlock()
 
-	s.releasePreviousSegment(ctx, path, previous, previousPath)
+	s.releasePreviousSegment(ctx, previous, previousPath)
 	timings.log(ctx, s.log, path)
 
 	return nil
-}
-
-func (s *Store) pointReadPool(ctx context.Context, path string) {
-	if s.readPath == path {
-		return
-	}
-
-	timings := &openTimings{steps: nil}
-	readPool, err := openReadHandle(ctx, path, "open_read_handle", s.log, timings)
-	if err != nil {
-		return
-	}
-
-	previous := s.rdb
-	s.rdb = readPool
-	s.readPath = path
-	if previous == nil {
-		return
-	}
-
-	if err := previous.Close(); err != nil {
-		s.log.WarnContext(ctx, "mitm.capture.read_handle_close_failed", "path", path, "err", err)
-	}
 }

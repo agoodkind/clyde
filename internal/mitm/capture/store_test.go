@@ -17,12 +17,8 @@ import (
 
 func openTestStore(t *testing.T, cfg Config) *Store {
 	t.Helper()
-	if cfg.DBPath == "" {
-		cfg.DBPath = filepath.Join(t.TempDir(), "capture.db")
-	}
-
 	if cfg.Dir == "" {
-		cfg.Dir = filepath.Dir(cfg.DBPath)
+		cfg.Dir = t.TempDir()
 	}
 
 	if cfg.Now == nil {
@@ -72,7 +68,7 @@ func openVerifier(t *testing.T, path string) *sql.DB {
 
 func TestRecordTextAndBinaryBodies(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "capture.db")
-	store := openTestStore(t, Config{DBPath: path})
+	store := openTestStore(t, Config{Dir: filepath.Dir(path)})
 
 	store.Record(Record{
 		Timestamp:      time.Now(),
@@ -157,7 +153,7 @@ func TestRecordTextAndBinaryBodies(t *testing.T) {
 
 func TestRecordPersistsConversationIdentity(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "capture.db")
-	store := openTestStore(t, Config{DBPath: path})
+	store := openTestStore(t, Config{Dir: filepath.Dir(path)})
 
 	store.Record(Record{
 		Timestamp:          time.Now(),
@@ -249,7 +245,7 @@ func TestOpenMigratesLegacyRequestsTableIdentityColumns(t *testing.T) {
 		t.Fatalf("close legacy db: %v", err)
 	}
 
-	store := openTestStore(t, Config{DBPath: filepath.Join(directory, "capture.db")})
+	store := openTestStore(t, Config{Dir: directory})
 	store.Record(Record{
 		Timestamp:          time.Now(),
 		Client:             "cli.claude-code",
@@ -316,7 +312,7 @@ func TestOpenMigratesLegacyRequestsTableIdentityColumns(t *testing.T) {
 
 func TestTruncation(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "capture.db")
-	store := openTestStore(t, Config{DBPath: path, MaxBodyBytes: 10})
+	store := openTestStore(t, Config{Dir: filepath.Dir(path), MaxBodyBytes: 10})
 
 	full := make([]byte, 100)
 	for i := range full {
@@ -358,7 +354,7 @@ func TestTruncation(t *testing.T) {
 
 func TestRecordPersistsLinkedDecodedRequestAndToolEvents(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "capture.db")
-	store := openTestStore(t, Config{DBPath: path})
+	store := openTestStore(t, Config{Dir: filepath.Dir(path)})
 	raw := []byte{0x0a, 0x03, 'r', 'a', 'w'}
 	store.Record(Record{
 		Timestamp:   time.Now(),
@@ -455,7 +451,7 @@ func TestRecordPersistsLinkedDecodedRequestAndToolEvents(t *testing.T) {
 
 func TestRecordPersistsFullUnsignedToolEventOrdering(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "capture.db")
-	store := openTestStore(t, Config{DBPath: path})
+	store := openTestStore(t, Config{Dir: filepath.Dir(path)})
 	ordering := ^uint64(0)
 	store.Record(Record{
 		Timestamp: time.Now(),
@@ -530,7 +526,7 @@ func TestOpenAddsDecodedTablesToExistingCaptureDatabase(t *testing.T) {
 		t.Fatalf("close legacy database: %v", err)
 	}
 
-	store := openTestStore(t, Config{DBPath: filepath.Join(directory, "capture.db")})
+	store := openTestStore(t, Config{Dir: directory})
 	if err := store.Close(context.Background(), "test"); err != nil {
 		t.Fatalf("Close: %v", err)
 	}
@@ -563,7 +559,7 @@ func TestRecordBeforeStartWriterPersistsAfterStart(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "capture.db")
 	store, err := Open(
 		context.Background(),
-		Config{DBPath: path, Dir: filepath.Dir(path), Now: fixedTestNow},
+		Config{Dir: filepath.Dir(path), Now: fixedTestNow},
 		nil,
 	)
 	if err != nil {
@@ -613,7 +609,7 @@ func TestWriteLoopKeepsRecordingAfterStartContextEnds(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "capture.db")
 	store, err := Open(
 		context.Background(),
-		Config{DBPath: path, Dir: filepath.Dir(path), Now: fixedTestNow},
+		Config{Dir: filepath.Dir(path), Now: fixedTestNow},
 		nil,
 	)
 	if err != nil {
@@ -659,7 +655,7 @@ func TestWriteLoopKeepsRecordingAfterStartContextEnds(t *testing.T) {
 
 func TestStartWriterOnCurrentSchemaDoesNotWaitForWriter(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "capture.db")
-	first := openTestStore(t, Config{DBPath: path})
+	first := openTestStore(t, Config{Dir: filepath.Dir(path)})
 	if err := first.Close(context.Background(), "test"); err != nil {
 		t.Fatalf("Close: %v", err)
 	}
@@ -683,9 +679,8 @@ func TestStartWriterOnCurrentSchemaDoesNotWaitForWriter(t *testing.T) {
 	second, err := Open(
 		ctx,
 		Config{
-			DBPath: path,
-			Dir:    filepath.Dir(path),
-			Now:    fixedTestNow,
+			Dir: filepath.Dir(path),
+			Now: fixedTestNow,
 		},
 		nil,
 	)
@@ -727,7 +722,7 @@ func TestCloseWaitsForStartWriterBlockedOnWriteLock(t *testing.T) {
 
 	store, err := Open(
 		context.Background(),
-		Config{DBPath: path, Dir: filepath.Dir(path), Now: fixedTestNow},
+		Config{Dir: filepath.Dir(path), Now: fixedTestNow},
 		nil,
 	)
 	if err != nil {
@@ -818,7 +813,7 @@ func TestOpenAddsInputEncodingToExistingDecodedToolEvents(t *testing.T) {
 		t.Fatalf("close legacy database: %v", err)
 	}
 
-	store := openTestStore(t, Config{DBPath: filepath.Join(directory, "capture.db")})
+	store := openTestStore(t, Config{Dir: directory})
 	if err := store.Close(context.Background(), "test"); err != nil {
 		t.Fatalf("Close: %v", err)
 	}
@@ -842,7 +837,7 @@ func TestConcurrentWrites(t *testing.T) {
 	const writers = 8
 	const perWriter = 32
 	path := filepath.Join(t.TempDir(), "capture.db")
-	store := openTestStore(t, Config{DBPath: path, QueueDepth: writers * perWriter})
+	store := openTestStore(t, Config{Dir: filepath.Dir(path), QueueDepth: writers * perWriter})
 	start := make(chan struct{})
 	var wg sync.WaitGroup
 	wg.Add(writers)

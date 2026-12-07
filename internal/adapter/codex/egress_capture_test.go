@@ -22,7 +22,7 @@ func openCodexCaptureStore(t *testing.T) (*capture.Store, string) {
 	dbPath := filepath.Join(t.TempDir(), "capture.db")
 	store, err := capture.Open(
 		context.Background(),
-		capture.Config{DBPath: dbPath, Dir: filepath.Dir(dbPath), Now: fixedCaptureNow},
+		capture.Config{Dir: filepath.Dir(dbPath), Now: fixedCaptureNow},
 		nil,
 	)
 	if err != nil {

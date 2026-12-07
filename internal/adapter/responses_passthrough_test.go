@@ -652,7 +652,7 @@ func TestResponsesPassthroughCapturesIngressAndSanitizedEgress(t *testing.T) {
 	dbPath := filepath.Join(t.TempDir(), "capture.db")
 	store, err := capture.Open(
 		context.Background(),
-		capture.Config{DBPath: dbPath, Dir: filepath.Dir(dbPath), Now: fixedCaptureNow},
+		capture.Config{Dir: filepath.Dir(dbPath), Now: fixedCaptureNow},
 		nil,
 	)
 	if err != nil {
@@ -904,7 +904,6 @@ func TestPassthroughWithoutRecordingPreservesStreamUsage(t *testing.T) {
 	store, err := capture.Open(
 		context.Background(),
 		capture.Config{
-			DBPath:            filepath.Join(t.TempDir(), "capture.db"),
 			Dir:               t.TempDir(),
 			RecordingDisabled: true,
 		},
@@ -1978,7 +1977,7 @@ func TestStructuredOutputRetryFailureCapturesMatchingAttemptsAndUsesBoundary(t *
 	dbPath := filepath.Join(t.TempDir(), "retry-capture.db")
 	store, err := capture.Open(
 		context.Background(),
-		capture.Config{DBPath: dbPath, Dir: filepath.Dir(dbPath), Now: fixedCaptureNow},
+		capture.Config{Dir: filepath.Dir(dbPath), Now: fixedCaptureNow},
 		nil,
 	)
 	if err != nil {
@@ -2107,7 +2106,7 @@ func TestStructuredOutputRetryTransportFailureCapturesRequestAttempt(t *testing.
 	dbPath := filepath.Join(t.TempDir(), "retry-transport-capture.db")
 	store, err := capture.Open(
 		context.Background(),
-		capture.Config{DBPath: dbPath, Dir: filepath.Dir(dbPath), Now: fixedCaptureNow},
+		capture.Config{Dir: filepath.Dir(dbPath), Now: fixedCaptureNow},
 		nil,
 	)
 	if err != nil {
@@ -2272,7 +2271,7 @@ func TestResponsesPassthroughPrimaryTransportFailureCapturesSafeAttempt(t *testi
 	dbPath := filepath.Join(t.TempDir(), "primary-transport-capture.db")
 	store, err := capture.Open(
 		context.Background(),
-		capture.Config{DBPath: dbPath, Dir: filepath.Dir(dbPath), Now: fixedCaptureNow},
+		capture.Config{Dir: filepath.Dir(dbPath), Now: fixedCaptureNow},
 		nil,
 	)
 	if err != nil {
@@ -2405,7 +2404,7 @@ func TestResponsesPassthroughBodyReadFailureCapturesPartialResponse(t *testing.T
 	dbPath := filepath.Join(t.TempDir(), "primary-read-capture.db")
 	store, err := capture.Open(
 		context.Background(),
-		capture.Config{DBPath: dbPath, Dir: filepath.Dir(dbPath), Now: fixedCaptureNow},
+		capture.Config{Dir: filepath.Dir(dbPath), Now: fixedCaptureNow},
 		nil,
 	)
 	if err != nil {
@@ -2492,7 +2491,7 @@ func TestStructuredOutputRetryBodyReadFailureCapturesPartialResponse(t *testing.
 	dbPath := filepath.Join(t.TempDir(), "retry-read-capture.db")
 	store, err := capture.Open(
 		context.Background(),
-		capture.Config{DBPath: dbPath, Dir: filepath.Dir(dbPath), Now: fixedCaptureNow},
+		capture.Config{Dir: filepath.Dir(dbPath), Now: fixedCaptureNow},
 		nil,
 	)
 	if err != nil {

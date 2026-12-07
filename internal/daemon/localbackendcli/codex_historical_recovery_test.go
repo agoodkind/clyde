@@ -235,7 +235,6 @@ func historyProbeWriteCapture(
 	store, err := capture.Open(
 		context.Background(),
 		capture.Config{
-			DBPath:       databasePath,
 			Dir:          filepath.Dir(databasePath),
 			Now:          historyProbeCaptureNow,
 			MaxBodyBytes: maxBodyBytes,

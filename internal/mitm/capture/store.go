@@ -79,8 +79,6 @@ type Config struct {
 	RecordingUntil time.Time
 	// RetentionResolved preserves explicit zero age or size limits after config loading.
 	RetentionResolved bool
-	// DBPath is the required path of the legacy SQLite capture database file.
-	DBPath string
 	// Dir is the required capture directory where StartWriter creates state.db and
 	// the capture folder of hour files.
 	Dir string
@@ -215,8 +213,6 @@ type Store struct {
 	cfg                  Config
 	log                  *slog.Logger
 	db                   *sql.DB
-	rdb                  *sql.DB
-	readPath             string
 	stateDB              *sql.DB
 	stateRDB             *sql.DB
 	legacyRDB            *sql.DB
@@ -235,8 +231,8 @@ type Store struct {
 	deleteFailureReports map[string]time.Time
 }
 
-// Open opens the capture, state, and legacy state read-only pools and
-// allocates the record queues.
+// Open opens the state and legacy state read-only pools and allocates the
+// record queues.
 func Open(ctx context.Context, cfg Config, log *slog.Logger) (*Store, error) {
 	cfg = cfg.withDefaults()
 	if cfg.RetentionMaxAge < 0 || cfg.RetentionMaxBytes < 0 || cfg.RetentionInterval <= 0 {
@@ -249,10 +245,6 @@ func Open(ctx context.Context, cfg Config, log *slog.Logger) (*Store, error) {
 		return nil, fmt.Errorf("capture: enable at least one retention limit")
 	}
 
-	if cfg.DBPath == "" {
-		return nil, fmt.Errorf("capture: DBPath is required")
-	}
-
 	if cfg.Dir == "" {
 		return nil, errDirRequired
 	}
@@ -261,32 +253,22 @@ func Open(ctx context.Context, cfg Config, log *slog.Logger) (*Store, error) {
 		log = slog.Default()
 	}
 
-	timings := &openTimings{steps: nil}
-	readPath := SegmentPath(cfg.Dir, cfg.Now())
-	rdb, err := openReadHandle(ctx, readPath, "open_read_handle", log, timings)
-	if err != nil {
-		return nil, err
-	}
-
-	timings.log(ctx, log, readPath)
 	statePath := StatePath(cfg.Dir)
 	stateTimings := &openTimings{steps: nil}
 	stateRDB, err := openReadHandle(ctx, statePath, "open_state_read_handle", log, stateTimings)
 	if err != nil {
-		_ = rdb.Close()
 		return nil, err
 	}
 
 	stateTimings.log(ctx, log, statePath)
 	legacyRDB, err := openLegacyReadHandle(ctx, cfg.LegacyDBPath, log)
 	if err != nil {
-		_ = rdb.Close()
 		_ = stateRDB.Close()
 
 		return nil, err
 	}
 
-	return newStore(cfg, log, rdb, readPath, stateRDB, legacyRDB), nil
+	return newStore(cfg, log, stateRDB, legacyRDB), nil
 }
 
 // StartWriter opens the state writer, copies legacy state, and starts the
@@ -388,8 +370,6 @@ func openReadHandle(
 func newStore(
 	cfg Config,
 	log *slog.Logger,
-	rdb *sql.DB,
-	readPath string,
 	stateRDB *sql.DB,
 	legacyRDB *sql.DB,
 ) *Store {
@@ -397,8 +377,6 @@ func newStore(
 		cfg:                  cfg,
 		log:                  log,
 		db:                   nil,
-		rdb:                  rdb,
-		readPath:             readPath,
 		stateDB:              nil,
 		stateRDB:             stateRDB,
 		legacyRDB:            legacyRDB,
@@ -1073,7 +1051,7 @@ func (s *Store) logExchangeFailure(ctx context.Context, event string, rec Record
 }
 
 func (s *Store) closeReadHandles(ctx context.Context, reason string) {
-	for _, handle := range []*sql.DB{s.rdb, s.stateRDB, s.legacyRDB} {
+	for _, handle := range []*sql.DB{s.stateRDB, s.legacyRDB} {
 		if handle == nil {
 			continue
 		}

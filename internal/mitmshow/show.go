@@ -27,6 +27,7 @@ import (
 	"goodkind.io/clyde/internal/config"
 	"goodkind.io/clyde/internal/mitm/capture"
 	"goodkind.io/clyde/internal/slogger"
+	"goodkind.io/clyde/internal/util"
 )
 
 // IDKind names one of the three correlation id shapes the show command
@@ -359,8 +360,9 @@ func searchChatDir(dir, id string, found *Correlation) Section {
 
 // searchCaptureStore returns the capture rows in every hour file that match id
 // in the request id, upstream request id, session id, or trace id column,
-// newest first. It opens each hour file read-only and immutable. A missing
-// capture folder produces an empty section.
+// newest first. It opens each hour file read-only and reads uncheckpointed rows
+// from an active write-ahead log. A missing capture folder produces an empty
+// section.
 func searchCaptureStore(
 	ctx context.Context,
 	captureDir string,
@@ -407,7 +409,8 @@ func searchCaptureFile(ctx context.Context, dbPath, id string) []CaptureRow {
 		return nil
 	}
 
-	db, openErr := sql.Open("sqlite3", "file:"+dbPath+"?mode=ro&immutable=1&_busy_timeout=5000")
+	dsn := util.SQLiteReadOnlyDSN(dbPath, !util.SQLiteHasActiveWAL(dbPath))
+	db, openErr := sql.Open("sqlite3", dsn)
 	if openErr != nil {
 		logCaptureFailure(ctx, "mitmshow.capture_open_failed", dbPath, openErr)
 

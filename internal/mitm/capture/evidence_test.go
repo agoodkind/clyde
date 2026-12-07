@@ -18,9 +18,8 @@ func writeEvidenceExchange(t *testing.T, dir string, at time.Time, requestID str
 	store, err := Open(
 		context.Background(),
 		Config{
-			DBPath: filepath.Join(dir, "capture.db"),
-			Dir:    dir,
-			Now:    func() time.Time { return at },
+			Dir: dir,
+			Now: func() time.Time { return at },
 		},
 		slog.New(slog.DiscardHandler),
 	)

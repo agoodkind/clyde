@@ -2,6 +2,8 @@ package mitmshow
 
 import (
 	"context"
+	"database/sql"
+	_ "embed"
 	"encoding/json"
 	"fmt"
 	"log/slog"
@@ -13,7 +15,11 @@ import (
 
 	"goodkind.io/clyde/internal/config"
 	"goodkind.io/clyde/internal/mitm/capture"
+	"goodkind.io/clyde/internal/util"
 )
+
+//go:embed testdata/wal_request.sql
+var walRequestSQL string
 
 func TestClassifyIDByShape(t *testing.T) {
 	cases := []struct {
@@ -312,9 +318,8 @@ func writeHourFileExchange(t *testing.T, captureDir string, record capture.Recor
 	store, err := capture.Open(
 		context.Background(),
 		capture.Config{
-			DBPath: filepath.Join(captureDir, "capture.db"),
-			Dir:    captureDir,
-			Now:    func() time.Time { return record.Timestamp },
+			Dir: captureDir,
+			Now: func() time.Time { return record.Timestamp },
 		},
 		slog.New(slog.DiscardHandler),
 	)
@@ -364,6 +369,41 @@ func TestShowFindsRequestInOlderHourFile(t *testing.T) {
 			rows[0],
 			olderTime.UnixNano(),
 		)
+	}
+}
+
+func TestShowFindsRequestInHourFileWriteAheadLog(t *testing.T) {
+	tmp := t.TempDir()
+	cfg := fixtureConfig(t, tmp)
+	hour := time.Date(2026, time.December, 6, 12, 0, 0, 0, time.UTC)
+	writeHourFileExchange(
+		t,
+		cfg.MITM.CaptureDir,
+		capture.Record{Timestamp: hour, Client: "mitm", RequestID: "checkpointed-request"},
+	)
+	hourFilePath := capture.SegmentPath(cfg.MITM.CaptureDir, hour)
+	writer, err := sql.Open("sqlite3", "file:"+hourFilePath+"?_journal_mode=WAL")
+	if err != nil {
+		t.Fatalf("open hour file writer: %v", err)
+	}
+
+	t.Cleanup(func() { _ = writer.Close() })
+	if _, err := writer.Exec(walRequestSQL); err != nil {
+		t.Fatalf("write request into the write-ahead log: %v", err)
+	}
+
+	if !util.SQLiteHasActiveWAL(hourFilePath) {
+		t.Fatalf("%s has no active write-ahead log", hourFilePath)
+	}
+
+	output, err := Lookup(context.Background(), cfg, "wal-request")
+	if err != nil {
+		t.Fatalf("Lookup: %v", err)
+	}
+
+	rows := output.Passes[0].Capture.Rows
+	if len(rows) != 1 || rows[0].RequestID != "wal-request" {
+		t.Fatalf("capture rows = %+v, want request_id wal-request", rows)
 	}
 }
 

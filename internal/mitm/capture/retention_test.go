@@ -79,12 +79,8 @@ func openRetentionStoreWithLog(
 	logger *slog.Logger,
 ) *retentionTestStore {
 	t.Helper()
-	if cfg.DBPath == "" {
-		cfg.DBPath = filepath.Join(t.TempDir(), "capture.db")
-	}
-
 	if cfg.Dir == "" {
-		cfg.Dir = filepath.Dir(cfg.DBPath)
+		cfg.Dir = t.TempDir()
 	}
 
 	if cfg.Now == nil {
@@ -219,7 +215,6 @@ func TestRetentionDeletesOldestHourFilesOverByteLimit(t *testing.T) {
 	store := openRetentionStore(
 		t,
 		capture.Config{
-			DBPath:            filepath.Join(directory, "capture.db"),
 			Dir:               directory,
 			RetentionResolved: true,
 			RetentionMaxBytes: 6_000_000,
@@ -257,7 +252,6 @@ func TestRetentionDeletesHourFilesPastMaxAge(t *testing.T) {
 	store := openRetentionStore(
 		t,
 		capture.Config{
-			DBPath:            filepath.Join(directory, "capture.db"),
 			Dir:               directory,
 			Now:               func() time.Time { return testCaptureHour.Add(30 * time.Minute) },
 			RetentionResolved: true,
@@ -284,7 +278,6 @@ func TestRetentionKeepsCurrentHourFile(t *testing.T) {
 	store := openRetentionStoreWithLog(
 		t,
 		capture.Config{
-			DBPath:            filepath.Join(directory, "capture.db"),
 			Dir:               directory,
 			Now:               retentionClock.Now,
 			RetentionResolved: true,
@@ -342,7 +335,6 @@ func TestRetentionReportsRepeatedDeleteFailureOncePerHour(t *testing.T) {
 	store := openRetentionStoreWithLog(
 		t,
 		capture.Config{
-			DBPath:            filepath.Join(directory, "capture.db"),
 			Dir:               directory,
 			Now:               retentionClock.Now,
 			RetentionResolved: true,

@@ -3,7 +3,6 @@ package mitm_test
 import (
 	"context"
 	"encoding/json"
-	"path/filepath"
 	"testing"
 	"time"
 
@@ -15,7 +14,7 @@ func TestBaselineOperationsUseOlderShapes(t *testing.T) {
 	const upstream = "claude-code"
 	ctx := t.Context()
 	captureDir := t.TempDir()
-	cfg := capture.Config{DBPath: filepath.Join(captureDir, "capture.db"), Dir: captureDir}
+	cfg := capture.Config{Dir: captureDir}
 	writer, err := capture.Open(ctx, cfg, nil)
 	if err != nil {
 		t.Fatal(err)

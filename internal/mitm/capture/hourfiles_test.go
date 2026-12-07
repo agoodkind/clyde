@@ -51,7 +51,7 @@ func TestInsertRotatesToNewHourFile(t *testing.T) {
 	directory := t.TempDir()
 	store := openTestStore(
 		t,
-		Config{DBPath: filepath.Join(directory, "capture.db"), Dir: directory, Now: clock.Now},
+		Config{Dir: directory, Now: clock.Now},
 	)
 	clock.queue(firstTime, secondTime)
 
@@ -127,7 +127,6 @@ func TestReloadAfterRotationKeepsCurrentHourRows(t *testing.T) {
 	}
 	directory := t.TempDir()
 	cfg := Config{
-		DBPath:            filepath.Join(directory, "capture.db"),
 		Dir:               directory,
 		Now:               clock.Now,
 		RetentionResolved: true,
@@ -298,7 +297,6 @@ func openRetentionLockStore(t *testing.T, now func() time.Time) *Store {
 	store, err := Open(
 		context.Background(),
 		Config{
-			DBPath:            filepath.Join(directory, "capture.db"),
 			Dir:               directory,
 			Now:               now,
 			RetentionResolved: true,

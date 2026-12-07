@@ -33,7 +33,7 @@ func TestDisabledRecordingPreservesBaselineLearning(t *testing.T) {
 				store := openRecordingStore(
 					t,
 					capture.Config{
-						DBPath:            path,
+						Dir:               filepath.Dir(path),
 						RecordingDisabled: test.disabled,
 						RecordingUntil:    test.until,
 					},
@@ -92,7 +92,7 @@ func TestRecordingExpiresWithoutReloadAndStaysExpiredAfterReopen(t *testing.T) {
 		func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "capture.db")
 			deadline := time.Now().Add(2 * time.Second)
-			configuration := capture.Config{DBPath: path, RecordingUntil: deadline}
+			configuration := capture.Config{Dir: filepath.Dir(path), RecordingUntil: deadline}
 			store := openRecordingStore(t, configuration)
 			recordDiagnosticExchange(store, "before")
 			<-time.After(time.Until(deadline))
@@ -132,7 +132,6 @@ func recordDiagnosticExchange(store *capture.Store, requestID string) {
 
 func openRecordingStore(t *testing.T, configuration capture.Config) *capture.Store {
 	t.Helper()
-	configuration.Dir = filepath.Dir(configuration.DBPath)
 	configuration.Now = testCaptureNow
 	store, err := capture.Open(context.Background(), configuration, nil)
 	if err != nil {

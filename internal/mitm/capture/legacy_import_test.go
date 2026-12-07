@@ -108,7 +108,6 @@ func legacyImportConfig(t *testing.T, directory string, fixture string, cfg Conf
 	t.Helper()
 	legacyPath := filepath.Join(directory, "capture.db")
 	execFixture(t, legacyPath, fixture)
-	cfg.DBPath = legacyPath
 	cfg.Dir = directory
 	cfg.LegacyDBPath = legacyPath
 	cfg.Now = func() time.Time { return legacyImportNow }
