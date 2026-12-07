@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -205,38 +207,22 @@ func loadWireFlavorsFromStore(
 	// flavor the egress actually selects. Only an entirely unusable
 	// baseline is an error.
 	out := make(map[string]WireFlavor, len(snap.Flavors))
+	unreplayed := map[string]bool{}
+
 	for _, shape := range snap.Flavors {
 		flavor := projectFlavorShape(shape)
-		if strings.TrimSpace(flavor.UserAgent) == "" {
-			slog.WarnContext(
-				ctx,
-				"anthropic.wire_baseline.flavor_missing_user_agent",
-				"concern",
-				wireBaselineConcern,
-				"subcomponent",
-				"anthropic",
-				"slug",
-				flavor.Slug,
-			)
-			continue
-		}
-
-		if strings.TrimSpace(flavor.AnthropicVersion) == "" {
-			slog.WarnContext(
-				ctx,
-				"anthropic.wire_baseline.flavor_missing_version",
-				"concern",
-				wireBaselineConcern,
-				"subcomponent",
-				"anthropic",
-				"slug",
-				flavor.Slug,
-			)
+		if !flavorHasIdentity(ctx, flavor) {
 			continue
 		}
 
 		out[flavor.Slug] = flavor
+
+		for _, name := range unreplayedHeaderNames(shape) {
+			unreplayed[name] = true
+		}
 	}
+
+	logUnreplayedHeaders(ctx, unreplayed)
 
 	if len(out) == 0 {
 		slog.WarnContext(
@@ -311,7 +297,7 @@ func constantHeaderValueFromShape(shape mitm.FlavorShape, name string) string {
 			continue
 		}
 
-		if h.Classification == mitm.HeaderClassConstant && len(h.ObservedValues) == 1 {
+		if isConstantSingleValueHeader(h) {
 			return h.ObservedValues[0]
 		}
 
@@ -321,25 +307,25 @@ func constantHeaderValueFromShape(shape mitm.FlavorShape, name string) string {
 	return ""
 }
 
-// wireFlavorExcludedHeaders is the set of header names projected into
-// named fields or carrying secrets / per-session state, which must not
-// appear in StaticHeaders.
-//
-// x-cc-atis is a claude-cli attestation token Clyde cannot mint. Replaying a
-// captured one is not neutral: on claude-fable-5 the upstream answers a
-// request carrying a stale token with a thinking block that has an encrypted
-// signature and no plaintext, so the reasoning text disappears. Measured over
-// five paired requests differing only in this header, fable returned 48, 48,
-// 141, 4, and 48 plaintext characters without it and 0 every time with it;
-// claude-sonnet-5 and claude-opus-5 were unaffected either way. Current
-// claude-cli sends no such header, so dropping it matches the live client.
-var wireFlavorExcludedHeaders = map[string]bool{
+var wireFlavorReplayHeaders = map[string]bool{
+	"anthropic-dangerous-direct-browser-access": true,
+	"anthropic-dispatch-id":                     true,
+	"x-app":                                     true,
+	"x-stainless-arch":                          true,
+	"x-stainless-lang":                          true,
+	"x-stainless-os":                            true,
+	string(stainlessHeaderPackageVersion):       true,
+	string(stainlessHeaderRuntime):              true,
+	string(stainlessHeaderRuntimeVersion):       true,
+	string(stainlessHeaderTimeout):              true,
+}
+
+var wireFlavorHandledHeaders = map[string]bool{
 	"user-agent":               true,
 	"anthropic-beta":           true,
 	"anthropic-version":        true,
 	"authorization":            true,
 	"x-claude-code-session-id": true,
-	"x-cc-atis":                true,
 	"content-length":           true,
 	"content-type":             true,
 	"accept":                   true,
@@ -348,21 +334,89 @@ var wireFlavorExcludedHeaders = map[string]bool{
 	"host":                     true,
 }
 
-// constantStaticHeadersFromShape returns every "constant" header except
-// the well-known ones surfaced as named fields and the secret /
-// per-session ones. Sorted by canonical Name.
+func flavorHasIdentity(ctx context.Context, flavor WireFlavor) bool {
+	if strings.TrimSpace(flavor.UserAgent) == "" {
+		slog.WarnContext(
+			ctx,
+			"anthropic.wire_baseline.flavor_missing_user_agent",
+			"concern",
+			wireBaselineConcern,
+			"subcomponent",
+			"anthropic",
+			"slug",
+			flavor.Slug,
+		)
+
+		return false
+	}
+
+	if strings.TrimSpace(flavor.AnthropicVersion) == "" {
+		slog.WarnContext(
+			ctx,
+			"anthropic.wire_baseline.flavor_missing_version",
+			"concern",
+			wireBaselineConcern,
+			"subcomponent",
+			"anthropic",
+			"slug",
+			flavor.Slug,
+		)
+
+		return false
+	}
+
+	return true
+}
+
+func logUnreplayedHeaders(ctx context.Context, unreplayed map[string]bool) {
+	if len(unreplayed) == 0 {
+		return
+	}
+
+	names := slices.Sorted(maps.Keys(unreplayed))
+	slog.WarnContext(
+		ctx,
+		"anthropic.wire_baseline.headers_not_replayed",
+		"concern",
+		wireBaselineConcern,
+		"subcomponent",
+		"anthropic",
+		"headers",
+		names,
+		"count",
+		len(names),
+	)
+}
+
+func isConstantSingleValueHeader(h mitm.Header) bool {
+	return h.Classification == mitm.HeaderClassConstant && len(h.ObservedValues) == 1
+}
+
+func unreplayedHeaderNames(shape mitm.FlavorShape) []string {
+	var out []string
+
+	for _, h := range shape.Headers {
+		name := strings.ToLower(h.Name)
+		if wireFlavorReplayHeaders[name] || wireFlavorHandledHeaders[name] {
+			continue
+		}
+
+		if isConstantSingleValueHeader(h) {
+			out = append(out, name)
+		}
+	}
+
+	return out
+}
+
 func constantStaticHeadersFromShape(shape mitm.FlavorShape) []WireHeader {
 	out := make([]WireHeader, 0, len(shape.Headers))
 	for _, h := range shape.Headers {
-		if wireFlavorExcludedHeaders[strings.ToLower(h.Name)] {
+		if !wireFlavorReplayHeaders[strings.ToLower(h.Name)] {
 			continue
 		}
 
-		if h.Classification != mitm.HeaderClassConstant {
-			continue
-		}
-
-		if len(h.ObservedValues) != 1 {
+		if !isConstantSingleValueHeader(h) {
 			continue
 		}
 

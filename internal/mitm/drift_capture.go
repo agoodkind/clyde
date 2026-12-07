@@ -203,7 +203,7 @@ func (p *Proxy) recordDriftCapture(cfg config.MITMConfig, input driftCaptureInpu
 		return
 	}
 
-	p.store.RecordShape(buildDriftShape(input, upstream))
+	p.store.RecordShape(buildDriftShape(input, upstream, defaultHeaderChurn))
 }
 
 // buildDriftShape assembles the deduped [capture.DriftShape] for one native
@@ -211,9 +211,14 @@ func (p *Proxy) recordDriftCapture(cfg config.MITMConfig, input driftCaptureInpu
 // top-level key set (no raw prompt text). The billing attestation is captured
 // only for the claude upstream; codex attestation rides through verbatim in the
 // captured x-oai-attestation request header. The fingerprint is the dedup key.
-func buildDriftShape(input driftCaptureInput, upstream driftUpstreamName) capture.DriftShape {
+func buildDriftShape(
+	input driftCaptureInput,
+	upstream driftUpstreamName,
+	churn *headerChurnTracker,
+) capture.DriftShape {
 	summary := summarizeBody(input.body)
 	requestHeaders := driftHeaderMap(input.header)
+	churn.maskChurning(string(upstream), requestHeaders)
 	bodyRaw, err := json.Marshal(captureBodySummary{
 		Mode:     summary.Mode,
 		BodyType: summary.BodyType,
@@ -308,7 +313,7 @@ func driftFingerprint(
 		// their presence so requests differing only in those values dedupe to
 		// one row instead of exploding the corpus.
 		if headerValueIsVolatile(headers[k]) {
-			b.WriteString("<volatile>")
+			b.WriteString(volatileHeaderValue)
 		} else {
 			b.WriteString(headers[k])
 		}

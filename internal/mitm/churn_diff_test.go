@@ -2,6 +2,7 @@ package mitm
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"testing"
 
@@ -18,6 +19,14 @@ func driftShapeForChurnTest(path, contentLen, sessionID, userAgent string) captu
 	header.Set("Content-Length", contentLen)
 	header.Set("X-Claude-Code-Session-Id", sessionID)
 
+	return claudeDriftShape(path, header, newHeaderChurnTracker())
+}
+
+func claudeDriftShape(
+	path string,
+	header http.Header,
+	churn *headerChurnTracker,
+) capture.DriftShape {
 	return buildDriftShape(
 		driftCaptureInput{
 			provider:    "claude",
@@ -28,7 +37,82 @@ func driftShapeForChurnTest(path, contentLen, sessionID, userAgent string) captu
 			body:        []byte(`{"model":"claude-x","messages":[]}`),
 		},
 		driftUpstreamClaudeCode,
+		churn,
 	)
+}
+
+func shapesForHeaderValues(name string, values []string) []capture.DriftShape {
+	churn := newHeaderChurnTracker()
+
+	shapes := make([]capture.DriftShape, 0, len(values))
+	for _, value := range values {
+		header := http.Header{}
+		header.Set("User-Agent", "claude-cli/2.1.337 (external, cli)")
+		header.Set("Anthropic-Version", "2023-06-01")
+		header.Set(name, value)
+		shapes = append(shapes, claudeDriftShape("/v1/messages", header, churn))
+	}
+
+	return shapes
+}
+
+func fingerprintsForHeaderValues(name string, values []string) []string {
+	shapes := shapesForHeaderValues(name, values)
+
+	fingerprints := make([]string, 0, len(shapes))
+	for _, shape := range shapes {
+		fingerprints = append(fingerprints, shape.Fingerprint)
+	}
+
+	return fingerprints
+}
+
+func TestDriftFingerprintCollapsesLearnedChurningHeader(t *testing.T) {
+	t.Parallel()
+
+	values := make([]string, 0, 20)
+
+	for i := range 20 {
+		values = append(values, fmt.Sprintf("Bash=%d", 20+i))
+	}
+
+	shapes := shapesForHeaderValues("X-Claude-Code-Prev-Tool-Durations", values)
+	last := shapes[len(shapes)-1]
+	if shapes[len(shapes)-2].Fingerprint != last.Fingerprint {
+		t.Fatalf("churning header still splits fingerprints after %d requests", len(values))
+	}
+
+	if shapes[0].Fingerprint == last.Fingerprint {
+		t.Fatal("first request already masked before the tracker had enough observations")
+	}
+
+	stored := last.RequestHeaders["x-claude-code-prev-tool-durations"]
+	if stored != volatileHeaderValue {
+		t.Fatalf("stored churning header value = %q, want %q", stored, volatileHeaderValue)
+	}
+}
+
+func TestDriftFingerprintKeepsRepeatedShortHeader(t *testing.T) {
+	t.Parallel()
+
+	values := make([]string, 0, 20)
+
+	for i := range 20 {
+		if i%2 == 0 {
+			values = append(values, "main")
+		} else {
+			values = append(values, "auxiliary")
+		}
+	}
+
+	fingerprints := fingerprintsForHeaderValues("X-Claude-Code-Request-Class", values)
+	if fingerprints[18] == fingerprints[19] {
+		t.Fatal("stable request-class values collapsed into one fingerprint")
+	}
+
+	if fingerprints[0] != fingerprints[18] {
+		t.Fatal("the same request-class value produced different fingerprints")
+	}
 }
 
 // TestDriftFingerprintCollapsesVolatilePathAndHeaders proves the corpus dedupes:

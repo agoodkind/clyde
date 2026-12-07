@@ -251,9 +251,9 @@ func testInteractiveFlavorHeadersWithBeta(betaHeader string) []mitm.Header {
 		constant("x-stainless-runtime", "node"),
 		constant("x-stainless-runtime-version", "v24.3.0"),
 		constant("x-stainless-timeout", "600"),
-		// Secret-bearing and per-session headers are excluded by the
-		// loader's projection; include them so the test exercises that
-		// exclusion path.
+		// Headers outside the replay allowlist.
+		constant("x-claude-code-request-class", "main"),
+		constant("x-claude-code-context-compacted", "auto"),
 		constant("authorization", "<redacted>"),
 		constant("x-claude-code-session-id", "abc-123"),
 		constant("x-cc-atis", testStaleAttestationToken),

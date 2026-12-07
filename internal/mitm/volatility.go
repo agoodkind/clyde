@@ -1,8 +1,10 @@
 package mitm
 
 import (
+	"hash/maphash"
 	"regexp"
 	"strings"
+	"sync"
 )
 
 // Churn detection for wire-baseline learning. A value churns when it is
@@ -39,7 +41,7 @@ func headerValueIsVolatile(value string) bool {
 		return false
 	}
 
-	if isAllDigits(v) {
+	if v == volatileHeaderValue || isAllDigits(v) {
 		return true
 	}
 
@@ -147,4 +149,85 @@ func pathSegmentIsID(seg string) bool {
 	}
 
 	return isHighEntropyToken(seg)
+}
+
+const (
+	volatileHeaderValue                = "<volatile>"
+	headerChurnMinObservations         = 16
+	headerChurnMaxDistinct             = 256
+	headerChurnObservationsPerDistinct = 2
+)
+
+type headerChurnKey struct {
+	upstream string
+	name     string
+}
+
+type headerChurnEntry struct {
+	observations int
+	distinct     map[uint64]bool
+	churning     bool
+}
+
+type headerChurnTracker struct {
+	mu      sync.Mutex
+	seed    maphash.Seed
+	entries map[headerChurnKey]*headerChurnEntry
+}
+
+var defaultHeaderChurn = newHeaderChurnTracker()
+
+func newHeaderChurnTracker() *headerChurnTracker {
+	return &headerChurnTracker{
+		mu:      sync.Mutex{},
+		seed:    maphash.MakeSeed(),
+		entries: map[headerChurnKey]*headerChurnEntry{},
+	}
+}
+
+func (t *headerChurnTracker) maskChurning(upstream string, headers map[string]string) {
+	if t == nil {
+		return
+	}
+
+	for name, value := range headers {
+		if headerValueIsVolatile(value) {
+			continue
+		}
+
+		if t.observe(upstream, name, value) {
+			headers[name] = volatileHeaderValue
+		}
+	}
+}
+
+func (t *headerChurnTracker) observe(upstream, name, value string) bool {
+	key := headerChurnKey{upstream: upstream, name: name}
+	valueHash := maphash.String(t.seed, value)
+
+	t.mu.Lock()
+	defer t.mu.Unlock()
+
+	entry, ok := t.entries[key]
+	if !ok {
+		entry = &headerChurnEntry{observations: 0, distinct: map[uint64]bool{}, churning: false}
+		t.entries[key] = entry
+	}
+
+	if entry.churning {
+		return true
+	}
+
+	entry.observations++
+	entry.distinct[valueHash] = true
+
+	distinctCount := len(entry.distinct)
+	enoughObservations := entry.observations >= headerChurnMinObservations
+	mostlyDistinct := distinctCount*headerChurnObservationsPerDistinct >= entry.observations
+	if (enoughObservations && mostlyDistinct) || distinctCount >= headerChurnMaxDistinct {
+		entry.churning = true
+		entry.distinct = nil
+	}
+
+	return entry.churning
 }
