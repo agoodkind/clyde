@@ -1015,7 +1015,9 @@ func TestDiscoverComposersReportsSharedStockFailureOnce(t *testing.T) {
 		_ = writer.Close()
 	})
 
-	current, err := parser.DiscoverCached(t.Context(), nil, nil)
+	const contentionTimeout = 10 * time.Millisecond
+	ctx := cursorstore.WithSQLiteBusyTimeout(t.Context(), contentionTimeout)
+	current, err := parser.DiscoverCached(ctx, nil, nil)
 	if err != nil {
 		t.Fatalf("failed DiscoverCached returned error: %v", err)
 	}

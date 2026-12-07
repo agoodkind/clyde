@@ -102,13 +102,7 @@ func TestExportRecoversLegacyInjectedClaudeTranscriptKinds(t *testing.T) {
 
 	settingsPath := writeSandboxSemanticSettings(t, "")
 	sandboxDaemon := startLocalProofDaemon(t, binaryPath, home, "--semantic-settings", settingsPath)
-	waitForInjectedProbeMCP(
-		t,
-		binaryPath,
-		sandboxDaemon.environment,
-		injectedProbeClaude,
-		recoveryProbeSession,
-	)
+	waitForInjectedProbeMCP(t, sandboxDaemon.environment, injectedProbeClaude, recoveryProbeSession)
 
 	chat := injectedProbeExport{
 		name:      "recovery chat",
@@ -128,16 +122,16 @@ func TestExportRecoversLegacyInjectedClaudeTranscriptKinds(t *testing.T) {
 	}
 
 	chatBodies := map[string]string{
-		"cli": injectedProbeCLI(t, binaryPath, environment, chat),
-		"mcp": injectedProbeMCPBody(t, binaryPath, sandboxDaemon.environment, chat),
+		"cli": injectedProbeCLI(t, environment, chat),
+		"mcp": injectedProbeMCPBody(t, sandboxDaemon.environment, chat),
 	}
 	for surface, body := range chatBodies {
 		assertRecoveryProbeChat(t, surface, body)
 	}
 
 	completeBodies := map[string]string{
-		"cli": injectedProbeCLI(t, binaryPath, environment, complete),
-		"mcp": injectedProbeMCPBody(t, binaryPath, sandboxDaemon.environment, complete),
+		"cli": injectedProbeCLI(t, environment, complete),
+		"mcp": injectedProbeMCPBody(t, sandboxDaemon.environment, complete),
 	}
 	encodedWrapper := strings.Trim(injectedProbeJSON(t, fixture.wrapper), `"`)
 
@@ -277,7 +271,6 @@ func TestExportPreservesCloseTagQuotationInLegacyClaudeSummaryTrailer(t *testing
 	sandboxDaemon := startLocalProofDaemon(t, binaryPath, home, "--semantic-settings", settingsPath)
 	waitForInjectedProbeMCP(
 		t,
-		binaryPath,
 		sandboxDaemon.environment,
 		injectedProbeClaude,
 		recoveryProbeCloseQuoteSession,
@@ -293,8 +286,8 @@ func TestExportPreservesCloseTagQuotationInLegacyClaudeSummaryTrailer(t *testing
 	}
 
 	bodies := map[string]string{
-		"cli": injectedProbeCLI(t, binaryPath, environment, chat),
-		"mcp": injectedProbeMCPBody(t, binaryPath, sandboxDaemon.environment, chat),
+		"cli": injectedProbeCLI(t, environment, chat),
+		"mcp": injectedProbeMCPBody(t, sandboxDaemon.environment, chat),
 	}
 	for surface, body := range bodies {
 		assertRecoveryProbeChat(t, surface, body)
@@ -322,7 +315,7 @@ func assertRecoveryProbeFilteredExportFails(
 
 	settingsPath := writeSandboxSemanticSettings(t, "")
 	sandboxDaemon := startLocalProofDaemon(t, binaryPath, home, "--semantic-settings", settingsPath)
-	waitForInjectedProbeMCP(t, binaryPath, sandboxDaemon.environment, injectedProbeClaude, session)
+	waitForInjectedProbeMCP(t, sandboxDaemon.environment, injectedProbeClaude, session)
 
 	conversationID := injectedProbeClaude + ":" + session
 	summaryUUID := injectedProbeUUID(recoveryProbeSummaryIndex)
@@ -335,7 +328,7 @@ func assertRecoveryProbeFilteredExportFails(
 		maxTokens: "",
 		output:    cliOutput,
 	}
-	stdout, stderr, err := runInjectedProbeCLI(t, binaryPath, environment, filtered)
+	stdout, stderr, err := runInjectedProbeCLI(t, environment, filtered)
 	if err == nil {
 		t.Errorf("cli chat export with corrupted provenance succeeded:\n%s", stdout)
 	}
@@ -345,7 +338,7 @@ func assertRecoveryProbeFilteredExportFails(
 
 	mcpOutput := filepath.Join(t.TempDir(), recoveryProbeExportFile)
 	filtered.output = mcpOutput
-	response, err := callInjectedProbeMCP(binaryPath, sandboxDaemon.environment, filtered)
+	response, err := callInjectedProbeMCP(t, sandboxDaemon.environment, filtered)
 	if err != nil {
 		t.Fatalf("clyde_export_transcript call failed: %v", err)
 	}

@@ -43,6 +43,7 @@ func TestDaemonUninstallIsCLIOnlyAndRequiresApply(t *testing.T) {
 	}
 
 	command := op.cobraCommand(testFactory(&output))
+	command.SetArgs([]string{})
 	if err := command.Execute(); err == nil || !strings.Contains(err.Error(), "--apply") {
 		t.Fatalf("uninstall without --apply = %v", err)
 	}

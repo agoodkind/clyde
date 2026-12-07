@@ -22,7 +22,15 @@ type resetProcess struct {
 	SupervisorSocket string
 }
 
-func hardResetProcesses(ctx context.Context, executable string) (_ []resetProcess, err error) {
+func hardResetProcesses(ctx context.Context, executable string) ([]resetProcess, error) {
+	return hardResetProcessesWithChildren(ctx, executable, childProcessIDs)
+}
+
+func hardResetProcessesWithChildren(
+	ctx context.Context,
+	executable string,
+	childrenOf func(context.Context, int) ([]int, error),
+) (_ []resetProcess, err error) {
 	defer func() {
 		if err != nil {
 			slog.WarnContext(
@@ -48,7 +56,7 @@ func hardResetProcesses(ctx context.Context, executable string) (_ []resetProces
 
 	var candidates []int
 	if supervisorPID > 0 {
-		children, err := childProcessIDs(ctx, supervisorPID)
+		children, err := childrenOf(ctx, supervisorPID)
 		if err != nil {
 			return nil, err
 		}
@@ -59,7 +67,7 @@ func hardResetProcesses(ctx context.Context, executable string) (_ []resetProces
 
 	// A previous supervisor can exit while its old generation is still draining.
 	// Only exact workers carrying this runtime's supervisor socket are ours.
-	orphans, err := childProcessIDs(ctx, 1)
+	orphans, err := childrenOf(ctx, 1)
 	if err != nil {
 		return nil, err
 	}
@@ -95,22 +103,26 @@ func hardResetProcesses(ctx context.Context, executable string) (_ []resetProces
 }
 
 func resetProcessMatches(process resetProcess, executable, socket string, supervisor bool) bool {
+	role := "worker"
+	if supervisor {
+		role = "run"
+	} else if process.SupervisorSocket != socket {
+		return false
+	}
+
+	if len(process.Arguments) != 3 || process.Arguments[1] != "daemon" ||
+		process.Arguments[2] != role {
+		return false
+	}
+
 	expected, err := filepath.EvalSymlinks(executable)
 	if err != nil {
 		return false
 	}
 
 	resolved, err := filepath.EvalSymlinks(process.Executable)
-	if err != nil || resolved != expected || len(process.Arguments) != 3 ||
-		process.Arguments[1] != "daemon" {
-		return false
-	}
 
-	if supervisor {
-		return process.Arguments[2] == "run"
-	}
-
-	return process.Arguments[2] == "worker" && process.SupervisorSocket == socket
+	return err == nil && resolved == expected
 }
 
 func readResetProcess(ctx context.Context, pid int) (resetProcess, error) {

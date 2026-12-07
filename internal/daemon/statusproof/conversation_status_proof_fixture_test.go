@@ -37,6 +37,7 @@ ingestion_enabled = true
 search_enabled = true
 milvus_address = "https://` + statusProofUser + `:` + statusProofPass + `@[::1]:1?token=` + statusProofToken + `"
 embedding_base_url = "http://` + statusProofUser + `:` + statusProofPass + `@localhost:1/v1?token=` + statusProofToken + `"
+embedding_api_key_file = "/nonexistent/clyde-status-proof-key"
 sync_interval = "2s"
 index_refresh_interval = "2s"
 

@@ -1,16 +1,13 @@
 package localbackendcli_test
 
 import (
-	"context"
-	"errors"
 	"fmt"
 	"os"
-	"os/exec"
-	"path/filepath"
 	"strings"
-	"sync"
 	"testing"
 	"time"
+
+	"goodkind.io/clyde/internal/testcli"
 )
 
 const (
@@ -21,22 +18,11 @@ const (
 	mcpExitBudget           = 4 * time.Second
 )
 
-var (
-	clydeBuildDirectory string
-	sharedClydeCLI      = sync.OnceValues(compileClydeCLI)
-)
-
 func TestMain(m *testing.M) {
 	code := m.Run()
-	if clydeBuildDirectory != "" {
-		if err := os.RemoveAll(clydeBuildDirectory); err != nil {
-			fmt.Fprintf(
-				os.Stderr,
-				"The test could not remove the shared clyde build directory %s: %v.\n",
-				clydeBuildDirectory,
-				err,
-			)
-		}
+	if err := testcli.Cleanup(); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		code = 1
 	}
 
 	os.Exit(code)
@@ -44,54 +30,8 @@ func TestMain(m *testing.M) {
 
 func buildClydeCLI(t *testing.T) string {
 	t.Helper()
-	binaryPath, err := sharedClydeCLI()
-	if err != nil {
-		t.Fatal(err)
-	}
 
-	return binaryPath
-}
-
-func compileClydeCLI() (string, error) {
-	directory, err := os.Getwd()
-	if err != nil {
-		return "", fmt.Errorf("resolve working directory: %w", err)
-	}
-
-	for {
-		if _, statErr := os.Stat(filepath.Join(directory, "go.mod")); statErr == nil {
-			break
-		}
-
-		parent := filepath.Dir(directory)
-		if parent == directory {
-			return "", errors.New("go.mod not found above the working directory")
-		}
-
-		directory = parent
-	}
-
-	clydeBuildDirectory, err = os.MkdirTemp("", "clyde-localbackendcli-")
-	if err != nil {
-		return "", fmt.Errorf("create clyde CLI build directory: %w", err)
-	}
-
-	binaryPath := filepath.Join(clydeBuildDirectory, "clyde")
-	command := exec.CommandContext(
-		context.Background(),
-		"go",
-		"build",
-		"-o",
-		binaryPath,
-		"./cmd/clyde",
-	)
-	command.Dir = directory
-	output, err := command.CombinedOutput()
-	if err != nil {
-		return "", fmt.Errorf("build clyde CLI: %w\n%s", err, output)
-	}
-
-	return binaryPath, nil
+	return testcli.Binary(t)
 }
 
 // TestMCPServeExitsPromptlyAfterStdinCloses runs one clyde_export_transcript
@@ -109,13 +49,7 @@ func TestMCPServeExitsPromptlyAfterStdinCloses(t *testing.T) {
 	)
 	settingsPath := writeSandboxSemanticSettings(t, "")
 	sandboxDaemon := startLocalProofDaemon(t, binaryPath, home, "--semantic-settings", settingsPath)
-	waitForInjectedProbeMCP(
-		t,
-		binaryPath,
-		sandboxDaemon.environment,
-		codexProbeProvider,
-		mcpExitSession,
-	)
+	waitForInjectedProbeMCP(t, sandboxDaemon.environment, codexProbeProvider, mcpExitSession)
 
 	export := injectedProbeExport{
 		name:      "chat",
@@ -127,7 +61,11 @@ func TestMCPServeExitsPromptlyAfterStdinCloses(t *testing.T) {
 		lastN:     injectedProbeLastN,
 	}
 	started := time.Now()
-	injectedProbeMCPBody(t, binaryPath, sandboxDaemon.environment, export)
+	response, err := callInjectedProbeMCPStdio(binaryPath, sandboxDaemon.environment, export)
+	if err != nil || response.Error != nil || response.Result == nil || response.Result.IsError {
+		t.Fatalf("clyde_export_transcript over stdio: %+v, %v", response, err)
+	}
+
 	if elapsed := time.Since(started); elapsed >= mcpExitBudget {
 		t.Errorf(
 			"The clyde mcp serve call and process exit took %s, longer than the budget of %s.",

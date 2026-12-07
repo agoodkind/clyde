@@ -1,10 +1,8 @@
 package daemon_test
 
 import (
-	"bytes"
 	"maps"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -12,6 +10,7 @@ import (
 
 	"goodkind.io/clyde/internal/conversation/vectorsearch"
 	"goodkind.io/clyde/internal/conversation/vectorsearch/checkpointtest"
+	testcommand "goodkind.io/clyde/internal/testcli/command"
 )
 
 const (
@@ -19,7 +18,7 @@ const (
 	checkpointsTargetID = "checkpoints-shared"
 )
 
-// checkpointsRoots contains temporary XDG directories for the built CLI.
+// checkpointsRoots contains temporary directories for the command.
 type checkpointsRoots struct {
 	home   string
 	config string
@@ -72,11 +71,14 @@ func (roots checkpointsRoots) writeRecord(
 	)
 }
 
-func (roots checkpointsRoots) run(t *testing.T, binary string) (string, string, error) {
+func (roots checkpointsRoots) run(t *testing.T) (string, error) {
 	t.Helper()
-	command := exec.CommandContext(
+	t.Setenv("HOME", roots.home)
+	t.Setenv("XDG_CONFIG_HOME", roots.config)
+	t.Setenv("XDG_STATE_HOME", roots.state)
+	t.Setenv("XDG_CACHE_HOME", filepath.Join(roots.home, "cache"))
+	output, err := testcommand.Run(
 		t.Context(),
-		binary,
 		"conversation",
 		"index",
 		"copy-shared",
@@ -86,59 +88,11 @@ func (roots checkpointsRoots) run(t *testing.T, binary string) (string, string, 
 		checkpointsTargetID,
 		"--checkpoints-only",
 	)
-	command.Env = append(
-		os.Environ(),
-		"HOME="+roots.home,
-		"XDG_CONFIG_HOME="+roots.config,
-		"XDG_STATE_HOME="+roots.state,
-		"XDG_CACHE_HOME="+filepath.Join(roots.home, "cache"),
-	)
-	var stdout bytes.Buffer
-	var stderr bytes.Buffer
-	command.Stdout = &stdout
-	command.Stderr = &stderr
-	err := command.Run()
 
-	return stdout.String(), stderr.String(), err
+	return string(output), err
 }
 
-func buildCheckpointsCLI(t *testing.T) string {
-	t.Helper()
-	directory, err := os.Getwd()
-	if err != nil {
-		t.Fatalf("resolve working directory: %v", err)
-	}
-
-	for {
-		if _, statErr := os.Stat(filepath.Join(directory, "go.mod")); statErr == nil {
-			break
-		}
-
-		parent := filepath.Dir(directory)
-		if parent == directory {
-			t.Fatalf("go.mod not found above the working directory")
-		}
-
-		directory = parent
-	}
-
-	binary := filepath.Join(t.TempDir(), "clyde")
-	command := exec.CommandContext(t.Context(), "go", "build", "-o", binary, "./cmd/clyde")
-	command.Dir = directory
-	if output, buildErr := command.CombinedOutput(); buildErr != nil {
-		t.Fatalf("build clyde CLI: %v\n%s", buildErr, output)
-	}
-
-	return binary
-}
-
-// TestCopySharedCheckpointsOnlyCopiesSavedRecords builds clyde and runs
-// copy-shared --checkpoints-only with temporary XDG directories. It checks that
-// the command refuses to run with ingestion enabled without creating the target
-// directory. With ingestion disabled, it checks the printed record count and
-// verifies that both collections store exactly the source records.
 func TestCopySharedCheckpointsOnlyCopiesSavedRecords(t *testing.T) {
-	binary := buildCheckpointsCLI(t)
 	home := t.TempDir()
 	roots := checkpointsRoots{
 		home:   home,
@@ -150,12 +104,8 @@ func TestCopySharedCheckpointsOnlyCopiesSavedRecords(t *testing.T) {
 	want := map[string]string{"codex:one": "saved-one", "codex:two": "saved-two"}
 
 	roots.writeConfig(t, true)
-	if stdout, stderr, err := roots.run(t, binary); err == nil {
-		t.Fatalf(
-			"copy-shared --checkpoints-only ran while ingestion was enabled\nstdout:\n%s\nstderr:\n%s",
-			stdout,
-			stderr,
-		)
+	if output, err := roots.run(t); err == nil {
+		t.Fatalf("copy-shared --checkpoints-only ran while ingestion was enabled\n%s", output)
 	}
 
 	if _, err := os.Stat(roots.checkpointDir(checkpointsTargetID)); !os.IsNotExist(err) {
@@ -163,18 +113,13 @@ func TestCopySharedCheckpointsOnlyCopiesSavedRecords(t *testing.T) {
 	}
 
 	roots.writeConfig(t, false)
-	stdout, stderr, err := roots.run(t, binary)
+	output, err := roots.run(t)
 	if err != nil {
-		t.Fatalf(
-			"copy-shared --checkpoints-only failed: %v\nstdout:\n%s\nstderr:\n%s",
-			err,
-			stdout,
-			stderr,
-		)
+		t.Fatalf("copy-shared --checkpoints-only failed: %v\n%s", err, output)
 	}
 
-	if want := "Copied 2 conversation fingerprint records."; !strings.Contains(stdout, want) {
-		t.Fatalf("copy-shared printed %q; expected it to contain %q", stdout, want)
+	if want := "Copied 2 conversation fingerprint records."; !strings.Contains(output, want) {
+		t.Fatalf("copy-shared printed %q; expected it to contain %q", output, want)
 	}
 
 	if got := checkpointtest.Records(t, roots.checkpointDir(checkpointsTargetID)); !maps.Equal(

@@ -9,7 +9,7 @@ import (
 	"goodkind.io/clyde/internal/daemon"
 )
 
-func runStatusProofFailedLoadStep(t *testing.T) {
+func runStatusProofFailedLoadStep(t *testing.T, proof ingestionProofDaemon) {
 	t.Helper()
 	failed := waitForStatusProof(
 		t,
@@ -36,6 +36,7 @@ func runStatusProofFailedLoadStep(t *testing.T) {
 		t.Errorf("step=d totals_failed_suppressed=%d want=0", suppressedTotal)
 	}
 
+	proof.syncIndex(t)
 	suppressed := waitForStatusProof(
 		t,
 		"d",

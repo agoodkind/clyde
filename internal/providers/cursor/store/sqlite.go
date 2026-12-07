@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
 	_ "github.com/mattn/go-sqlite3" // database/sql driver "sqlite3"
 )
@@ -42,6 +43,15 @@ type UnknownKVTableNameError struct {
 
 var readOnlyDriverName = "sqlite3"
 
+const defaultSQLiteBusyTimeout = 5 * time.Second
+
+type sqliteBusyTimeoutKey struct{}
+
+// WithSQLiteBusyTimeout sets how long Cursor database opens wait for a lock.
+func WithSQLiteBusyTimeout(ctx context.Context, timeout time.Duration) context.Context {
+	return context.WithValue(ctx, sqliteBusyTimeoutKey{}, timeout)
+}
+
 // Error renders the unsupported key-value table name.
 func (err UnknownKVTableNameError) Error() string {
 	return fmt.Sprintf("unsupported cursor kv table %q", err.TableName)
@@ -53,7 +63,7 @@ func OpenReadOnlyDatabase(ctx context.Context, path string) (*sql.DB, error) {
 		return nil, fmt.Errorf("open cursor sqlite database %s: nil context", path)
 	}
 
-	dsn := readOnlyDatabaseDSN(path)
+	dsn := readOnlyDatabaseDSN(ctx, path)
 	db, err := sql.Open(readOnlyDriverName, dsn)
 	if err != nil {
 		logger := discoveryReadLogger(ctx)
@@ -91,17 +101,22 @@ func OpenReadOnlyDatabase(ctx context.Context, path string) (*sql.DB, error) {
 	return db, nil
 }
 
-func readOnlyDatabaseDSN(path string) string {
+func readOnlyDatabaseDSN(ctx context.Context, path string) string {
 	normalizedPath := strings.ReplaceAll(path, `\`, "/")
 	normalizedPath = filepath.ToSlash(normalizedPath)
 	if len(normalizedPath) >= 2 && normalizedPath[1] == ':' {
 		normalizedPath = "/" + normalizedPath
 	}
 
+	timeout, hasTimeout := ctx.Value(sqliteBusyTimeoutKey{}).(time.Duration)
+	if !hasTimeout {
+		timeout = defaultSQLiteBusyTimeout
+	}
+
 	return (&url.URL{
 		Scheme:   "file",
 		Path:     normalizedPath,
-		RawQuery: "mode=ro&_busy_timeout=5000",
+		RawQuery: fmt.Sprintf("mode=ro&_busy_timeout=%d", timeout.Milliseconds()),
 	}).String()
 }
 

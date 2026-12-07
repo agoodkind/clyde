@@ -135,7 +135,7 @@ func searchLocalContract(
 
 func TestLocalSearchRanksEveryAllowedPassage(t *testing.T) {
 	sessions := []string{localtest.RawTextReadableSession, localtest.RawTextUnreadableSession}
-	localtest.StartRawTextDaemon(
+	localtest.StartRawTextDaemonWithIngestion(
 		t,
 		localBackendDaemonConfig,
 		func(t *testing.T, projectDir string) {

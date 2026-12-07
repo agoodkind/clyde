@@ -17,8 +17,8 @@ import (
 
 const (
 	budgetSessionID      = "7d1f0c2a-3b4e-4f5a-8b6c-9d0e1f2a3b4c"
-	budgetLargeMessages  = 6
-	budgetWordsPerLine   = 6000
+	budgetLargeMessages  = 3
+	budgetWordsPerLine   = 400
 	budgetNewestLine     = "newest short transcript line"
 	budgetTranscriptFile = budgetSessionID + ".jsonl"
 	budgetAnthropicKey   = "CLYDE_ANTHROPIC_API_KEY"
@@ -27,9 +27,8 @@ const (
 
 // TestExportTranscriptLocalMaxTokensKeepsNewestContentAcrossBudgets checks
 // exports of a synthetic conversation through ExportTranscriptLocal. The
-// conversation has six lines of about 6000 generated words each, followed by
-// a short newest line. Each large line exceeds every token budget in the test.
-// For budgets of 2000, 5000, and 10000 tokens, the test checks that each export
+// conversation has several long lines followed by a short newest line. Each
+// long line exceeds every token budget in the test. The test checks that each export
 // stays within budget, is a suffix of the uncapped export, and keeps the newest
 // line. It also checks that each larger budget returns more bytes.
 func TestExportTranscriptLocalMaxTokensKeepsNewestContentAcrossBudgets(t *testing.T) {
@@ -58,7 +57,7 @@ func TestExportTranscriptLocalMaxTokensKeepsNewestContentAcrossBudgets(t *testin
 
 	previousLength := 0
 
-	for _, budget := range []int{2000, 5000, 10000} {
+	for _, budget := range []int{150, 350, 700} {
 		options.MaxTokens = strconv.Itoa(budget)
 		cappedResult, err := daemon.ExportTranscriptLocal(t.Context(), conversationID, options)
 		if err != nil {

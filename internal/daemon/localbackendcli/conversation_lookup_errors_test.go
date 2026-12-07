@@ -1,12 +1,10 @@
 package localbackendcli_test
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -38,7 +36,7 @@ func TestConversationLookupErrorsAreConcise(t *testing.T) {
 	home := t.TempDir()
 	writeExportProbeRollout(t, home, exportProbeCompactedRollout, exportProbeCompactedBody())
 	d := startLocalProofDaemon(t, binaryPath, home)
-	waitForExportProbe(t, binaryPath, d.environment, exportProbeCompactedRollout)
+	waitForExportProbe(t, d.environment, exportProbeCompactedRollout)
 	conversationID := "codex:" + exportProbeCompactedRollout
 
 	for _, selector := range []string{
@@ -254,11 +252,11 @@ func lookupProbeCLI(
 		}
 	}
 
-	command := exec.CommandContext(ctx, d.binaryPath, arguments...)
-	command.Env = d.environment
-	output, err := command.CombinedOutput()
+	restore := useProofProviderEnvironment(t, d.environment)
+	defer restore()
+	stdout, stderr, err := d.runConversationCommand(ctx, arguments...)
 
-	return string(output), err
+	return stdout + stderr, err
 }
 
 func lookupProbeMCP(
@@ -291,45 +289,13 @@ func lookupProbeMCP(
 		t.Fatal(err)
 	}
 
-	ctx, cancel := context.WithTimeout(t.Context(), localProofCommandTimeout)
-	defer cancel()
-	command := exec.CommandContext(ctx, d.binaryPath, "mcp", "serve")
-	command.Env = d.environment
-	var stderr bytes.Buffer
-	command.Stderr = &stderr
-	stdin, err := command.StdinPipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	stdout, err := command.StdoutPipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	if err := command.Start(); err != nil {
-		t.Fatal(err)
-	}
-
-	messages := strings.Join(
-		[]string{localProofInitializeRequest, localProofInitializedMessage, string(call)},
-		"\n",
-	) + "\n"
-	_, writeErr := stdin.Write([]byte(messages))
-	response, readErr := readExportProbeResponse(stdout)
-	closeErr := stdin.Close()
-	waitErr := command.Wait()
-	if failure := errors.Join(writeErr, readErr, closeErr, waitErr); failure != nil {
-		t.Fatalf("MCP %s failed: %v\n%s", operation, failure, stderr.String())
+	var response exportProbeRPCResponse
+	if err := callLocalProofMCP(t, d.environment, call, &response); err != nil {
+		t.Fatalf("MCP %s failed: %v", operation, err)
 	}
 
 	if response.Error != nil || response.Result == nil {
-		t.Fatalf(
-			"MCP %s did not return a tool result: %+v\n%s",
-			operation,
-			response,
-			stderr.String(),
-		)
+		t.Fatalf("MCP %s did not return a tool result: %+v", operation, response)
 	}
 
 	return *response.Result

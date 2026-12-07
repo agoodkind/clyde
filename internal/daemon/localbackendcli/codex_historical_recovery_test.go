@@ -526,7 +526,6 @@ func TestExportRecoversHistoricalCodexTranscripts(t *testing.T) {
 			func(t *testing.T) {
 				waitForInjectedProbeMCP(
 					t,
-					binaryPath,
 					sandboxDaemon.environment,
 					codexProbeProvider,
 					testCase.session,
@@ -591,8 +590,8 @@ func assertHistoryProbeExports(
 	}
 
 	bodies := map[string]string{
-		"cli": injectedProbeCLI(t, binaryPath, cliEnvironment, chat),
-		"mcp": injectedProbeMCPBody(t, binaryPath, mcpEnvironment, chat),
+		"cli": injectedProbeCLI(t, cliEnvironment, chat),
+		"mcp": injectedProbeMCPBody(t, mcpEnvironment, chat),
 	}
 	for surface, body := range bodies {
 		label := surface + " " + testCase.name
@@ -680,13 +679,7 @@ func TestExportReconstructsSuccessiveCodexCompactions(t *testing.T) {
 		t.Run(
 			name,
 			func(t *testing.T) {
-				waitForInjectedProbeMCP(
-					t,
-					binaryPath,
-					sandboxDaemon.environment,
-					codexProbeProvider,
-					session,
-				)
+				waitForInjectedProbeMCP(t, sandboxDaemon.environment, codexProbeProvider, session)
 				if name == "replaced window" {
 					assertCodexProbeFilteredExportFails(
 						t,
@@ -709,8 +702,8 @@ func TestExportReconstructsSuccessiveCodexCompactions(t *testing.T) {
 					lastN:     codexProbeFullLastN,
 				}
 				bodies := map[string]string{
-					"cli": injectedProbeCLI(t, binaryPath, environment, chat),
-					"mcp": injectedProbeMCPBody(t, binaryPath, sandboxDaemon.environment, chat),
+					"cli": injectedProbeCLI(t, environment, chat),
+					"mcp": injectedProbeMCPBody(t, sandboxDaemon.environment, chat),
 				}
 				want := []string{historyProbeSummary, historyProbeUser, historyProbeAssistant}
 				if name == "nested live" {

@@ -2,7 +2,6 @@ package localbackendcli_test
 
 import (
 	"context"
-	"os/exec"
 	"strconv"
 	"strings"
 	"testing"
@@ -15,7 +14,8 @@ const (
 	localProofCollectionLabel = "clyde-conversations"
 )
 
-// assertLocalProofPublicText searches with the real clyde binary in JSON format and selects the first matching conversation ID.
+// assertLocalProofPublicText selects the first matching conversation ID from
+// the JSON command output.
 // It checks clyde conversation search text and clyde_search MCP text for that ID, and clyde daemon status text for backend=local.
 // It rejects U+1F50D, U+1F50E, trace_id=, and clyde-conversations in all three outputs.
 func assertLocalProofPublicText(t *testing.T, d *localProofDaemon) {
@@ -54,7 +54,7 @@ func assertLocalProofPublicText(t *testing.T, d *localProofDaemon) {
 		t.Errorf("conversation search text does not contain %q:\n%s", firstConversation, searchText)
 	}
 
-	statusText := d.status(t)
+	statusText := d.statusInProcess(t)
 	assertLocalProofOmitsTrace(t, "daemon status", statusText)
 	if !strings.Contains(statusText, "backend=local") {
 		t.Errorf("daemon status text does not contain %q:\n%s", "backend=local", statusText)
@@ -81,21 +81,16 @@ func assertLocalProofPublicText(t *testing.T, d *localProofDaemon) {
 	}
 }
 
-// runCLIText runs the clyde binary with the given arguments and the daemon's
-// environment. It returns the combined stdout and stderr text.
-// It fails the test when the command fails.
 func (d *localProofDaemon) runCLIText(t *testing.T, arguments ...string) string {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), localProofCommandTimeout)
 	defer cancel()
-	command := exec.CommandContext(ctx, d.binaryPath, arguments...)
-	command.Env = d.environment
-	output, err := command.CombinedOutput()
+	stdout, stderr, err := d.runConversationCommand(ctx, arguments...)
 	if err != nil {
-		t.Fatalf("clyde %s: %v\n%s", strings.Join(arguments, " "), err, output)
+		t.Fatalf("clyde %s: %v\n%s%s", strings.Join(arguments, " "), err, stdout, stderr)
 	}
 
-	return string(output)
+	return stdout + stderr
 }
 
 func assertLocalProofOmitsTrace(t *testing.T, surface string, text string) {

@@ -25,7 +25,7 @@ func (r *runtimeServices) startSemanticBackends(
 	}
 
 	if len(cfg.Conversation.Semantic.Backends) == 0 {
-		r.semantic = startConversationSemanticRuntime(ctx, cfg, log, r.group)
+		r.semantic = startConversationSemanticRuntime(ctx, cfg, log, r.group, r.controlStorage)
 		return
 	}
 
@@ -40,6 +40,7 @@ func (r *runtimeServices) startSemanticBackends(
 				&backendConfig,
 				log.With("backend", backend),
 				r.group,
+				r.controlStorage,
 			),
 			freshness: newConversationSemanticFreshness(),
 		}

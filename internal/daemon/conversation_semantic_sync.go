@@ -362,6 +362,7 @@ func startConversationSemanticSync(
 	group *livetrack.Group,
 	contentKinds conversation.ContentKindSet,
 	interval time.Duration,
+	requests <-chan ConversationPassRequest,
 ) bool {
 	if resolveClient == nil {
 		return false
@@ -413,6 +414,19 @@ func startConversationSemanticSync(
 				)
 			}
 		}()
+		if requests != nil {
+			runRequestedConversationPasses(
+				workerCtx,
+				requests,
+				func(passCtx context.Context) error {
+					worker.runBacklog(passCtx)
+					return nil
+				},
+			)
+
+			return
+		}
+
 		worker.run(workerCtx)
 	}()
 

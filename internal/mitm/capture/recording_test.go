@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"path/filepath"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"goodkind.io/clyde/internal/mitm/capture"
@@ -86,27 +87,30 @@ func TestDisabledRecordingPreservesBaselineLearning(t *testing.T) {
 }
 
 func TestRecordingExpiresWithoutReloadAndStaysExpiredAfterReopen(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "capture.db")
-	deadline := time.Now().Add(2 * time.Second)
-	configuration := capture.Config{DBPath: path, RecordingUntil: deadline}
-	store := openRecordingStore(t, configuration)
-	recordDiagnosticExchange(store, "before")
-	timer := time.NewTimer(time.Until(deadline) + time.Millisecond)
-	defer timer.Stop()
-	<-timer.C
-	recordDiagnosticExchange(store, "after")
-	if err := store.Close(context.Background(), "test expiration"); err != nil {
-		t.Fatal(err)
-	}
+	synctest.Test(
+		t,
+		func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "capture.db")
+			deadline := time.Now().Add(2 * time.Second)
+			configuration := capture.Config{DBPath: path, RecordingUntil: deadline}
+			store := openRecordingStore(t, configuration)
+			recordDiagnosticExchange(store, "before")
+			<-time.After(time.Until(deadline))
+			recordDiagnosticExchange(store, "after")
+			if err := store.Close(context.Background(), "test expiration"); err != nil {
+				t.Fatal(err)
+			}
 
-	assertRecordingCounts(t, path, 1, 2, 1, 1, 0, 0)
-	reopened := openRecordingStore(t, configuration)
-	recordDiagnosticExchange(reopened, "reopened")
-	if err := reopened.Close(context.Background(), "test reopen"); err != nil {
-		t.Fatal(err)
-	}
+			assertRecordingCounts(t, path, 1, 2, 1, 1, 0, 0)
+			reopened := openRecordingStore(t, configuration)
+			recordDiagnosticExchange(reopened, "reopened")
+			if err := reopened.Close(context.Background(), "test reopen"); err != nil {
+				t.Fatal(err)
+			}
 
-	assertRecordingCounts(t, path, 1, 2, 1, 1, 0, 0)
+			assertRecordingCounts(t, path, 1, 2, 1, 1, 0, 0)
+		},
+	)
 }
 
 func recordDiagnosticExchange(store *capture.Store, requestID string) {

@@ -40,7 +40,9 @@ func TestOpenAIConformanceUpstreamFailureStatusByListener(t *testing.T) {
 					test.upstreamStatus,
 					`{"error":{"message":"upstream said no"}}`,
 				)
-				listeners := startConformanceServer(t, upstream)
+				cfg := baseConfig()
+				disableCodexTestRetries(&cfg)
+				listeners := startConformanceServerWithConfig(t, upstream, cfg)
 				body := `{"model":"gpt-future","messages":[{"role":"user","content":"hi"}]}`
 
 				openAI := postConformance(t, listeners.openAI+"/v1/chat/completions", body)

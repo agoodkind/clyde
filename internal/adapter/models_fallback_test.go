@@ -2,6 +2,13 @@ package adapter
 
 import "goodkind.io/clyde/internal/config"
 
+func disableCodexTestRetries(cfg *config.AdapterConfig) {
+	cfg.Retry.Policies = []config.AdapterRetryPolicy{
+		{Name: "codex.responses.overloaded", Enabled: new(bool)},
+		{Name: "codex.responses.transport", Enabled: new(bool)},
+	}
+}
+
 func validClientIdentity() config.AdapterClientIdentity {
 	return config.AdapterClientIdentity{
 		BetaHeader:              "x",

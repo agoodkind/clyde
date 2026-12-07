@@ -19,6 +19,7 @@ import (
 	"goodkind.io/clyde/internal/cli"
 	"goodkind.io/clyde/internal/cli/output"
 	"goodkind.io/clyde/internal/clispec"
+	"goodkind.io/clyde/internal/config"
 	"goodkind.io/clyde/internal/daemon"
 	"goodkind.io/clyde/internal/sandbox"
 )
@@ -92,6 +93,77 @@ func StartRawTextDaemon(
 	prepare ...func(*testing.T, string),
 ) {
 	t.Helper()
+	startRawTextDaemon(t, context.Background(), daemonConfig, prepare...)
+}
+
+// StartRawTextDaemonWithIngestion runs local discovery and ingestion.
+//
+// The fixture starts the daemon and waits for both production workers to
+// finish their requested passes.
+//
+// Prepare additional artifacts before discovery with:
+//
+//	localtest.StartRawTextDaemonWithIngestion(t, config, writeArtifacts)
+func StartRawTextDaemonWithIngestion(
+	t *testing.T,
+	daemonConfig string,
+	prepare func(*testing.T, string),
+) {
+	t.Helper()
+	refresh := make(chan daemon.ConversationPassRequest)
+	ingest := make(chan daemon.ConversationPassRequest)
+	ctx := daemon.WithConversationPassRequests(
+		t.Context(),
+		refresh,
+		func(backend config.ConversationSemanticBackend) <-chan daemon.ConversationPassRequest {
+			if backend == config.ConversationSemanticBackendLocal {
+				return ingest
+			}
+
+			return nil
+		},
+	)
+	startRawTextDaemon(t, ctx, daemonConfig, prepare)
+	RunConversationPass(t, refresh)
+	RunConversationPass(t, ingest)
+}
+
+// RunConversationPass requests a pass and waits for its result.
+//
+// Pass a worker's request channel to use the worker's normal refresh or sync
+// operation. A failed pass fails the test.
+//
+// Request a raw index refresh with:
+//
+//	localtest.RunConversationPass(t, refresh)
+func RunConversationPass(t *testing.T, requests chan<- daemon.ConversationPassRequest) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), RawTextSearchTimeout)
+	defer cancel()
+	completed := make(chan error, 1)
+	select {
+	case requests <- completed:
+	case <-ctx.Done():
+		t.Fatalf("send conversation pass request: %v", ctx.Err())
+	}
+
+	select {
+	case err := <-completed:
+		if err != nil {
+			t.Fatalf("run conversation pass: %v", err)
+		}
+	case <-ctx.Done():
+		t.Fatalf("wait for conversation pass: %v", ctx.Err())
+	}
+}
+
+func startRawTextDaemon(
+	t *testing.T,
+	parent context.Context,
+	daemonConfig string,
+	prepare ...func(*testing.T, string),
+) {
+	t.Helper()
 	roots, err := sandbox.NewRoots()
 	if err != nil {
 		t.Fatalf("create sandbox roots: %v", err)
@@ -153,7 +225,7 @@ func StartRawTextDaemon(
 		fixture(t, projectDir)
 	}
 
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(parent)
 	done := make(chan error, 1)
 	go func() {
 		defer func() {

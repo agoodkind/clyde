@@ -291,37 +291,33 @@ func TestRetentionRepairsExistingDecodedOrphans(t *testing.T) {
 
 func TestSizeRetentionConvergesAfterConcurrentCaptureBurst(t *testing.T) {
 	const byteLimit int64 = 1_000_000
+	const burstCount = 100
 	store := openRetentionStore(
 		t,
 		capture.Config{
 			RetentionResolved: true,
 			RetentionMaxBytes: byteLimit,
-			RetentionInterval: time.Second,
+			RetentionInterval: 10 * time.Millisecond,
 			QueueDepth:        1024,
 		},
 	)
 	stop := runTestRetention(t, store)
 	waitRetention(t, store, testInitialCompleteSQL, 1)
-	finished := make(chan struct{})
-	go func() {
-		defer close(finished)
+	body := []byte(strings.Repeat("b", 64*1024))
 
-		for index := range 100 {
-			store.Record(capture.Record{
-				Timestamp:   time.Now(),
-				RequestID:   fmt.Sprintf("burst-%03d", index),
-				RequestBody: []byte(strings.Repeat("b", 64*1024)),
-			})
-			time.Sleep(5 * time.Millisecond)
-		}
-
+	for index := range burstCount {
 		store.Record(capture.Record{
 			Timestamp:   time.Now(),
-			RequestID:   "burst-complete",
-			RequestBody: []byte("keep"),
+			RequestID:   fmt.Sprintf("burst-%03d", index),
+			RequestBody: body,
 		})
-	}()
-	<-finished
+	}
+
+	store.Record(capture.Record{
+		Timestamp:   time.Now(),
+		RequestID:   "burst-complete",
+		RequestBody: []byte("keep"),
+	})
 	waitRetention(t, store, testCountBurstCompleteSQL, 1)
 	deadline := time.Now().Add(10 * time.Second)
 
@@ -333,8 +329,9 @@ func TestSizeRetentionConvergesAfterConcurrentCaptureBurst(t *testing.T) {
 
 		if time.Now().After(deadline) {
 			t.Fatalf(
-				"database files total %d bytes after 100 captures at 200 captures/second; limit=%d",
+				"database files total %d bytes after %d captures, want at most %d bytes",
 				bytes,
+				burstCount,
 				byteLimit,
 			)
 		}

@@ -12,7 +12,9 @@ import (
 	"testing"
 	"time"
 
+	"goodkind.io/clyde/internal/config"
 	"goodkind.io/clyde/internal/daemon"
+	"goodkind.io/clyde/internal/daemon/localtest"
 	"goodkind.io/clyde/internal/sandbox"
 )
 
@@ -44,8 +46,7 @@ const (
 
 	ingestionProofReplacedTextStaysStored = true
 
-	ingestionProofGrowthWindow       = time.Minute
-	ingestionProofUnreadableDeferral = 15 * time.Second
+	ingestionProofGrowthWindow = time.Minute
 
 	ingestionProofSearchLimit    = 20
 	ingestionProofListLimit      = 50
@@ -79,6 +80,8 @@ type ingestionProofDaemon struct {
 	projectDir string
 	stagingDir string
 	stop       func()
+	refresh    chan daemon.ConversationPassRequest
+	sync       chan daemon.ConversationPassRequest
 }
 
 func ingestionProofTranscript(session string, number int, messages []ingestionProofMessage) string {
@@ -147,10 +150,19 @@ func (proof ingestionProofDaemon) install(
 
 func startIngestionProofDaemon(t *testing.T) ingestionProofDaemon {
 	t.Helper()
-	return startIngestionProofDaemonWithConfig(t, ingestionProofDaemonConfig)
+	return startIngestionProofFixture(t, ingestionProofDaemonConfig, true)
 }
 
 func startIngestionProofDaemonWithConfig(t *testing.T, daemonConfig string) ingestionProofDaemon {
+	t.Helper()
+	return startIngestionProofFixture(t, daemonConfig, false)
+}
+
+func startIngestionProofFixture(
+	t *testing.T,
+	daemonConfig string,
+	manual bool,
+) ingestionProofDaemon {
 	t.Helper()
 	roots, err := sandbox.NewRoots()
 	if err != nil {
@@ -208,14 +220,52 @@ func startIngestionProofDaemonWithConfig(t *testing.T, daemonConfig string) inge
 		ingestionProofFirstAge,
 	)
 
-	proof.stop = runIngestionProofDaemon(t)
+	if manual {
+		proof.refresh = make(chan daemon.ConversationPassRequest)
+		proof.sync = make(chan daemon.ConversationPassRequest)
+	}
+
+	proof.stop = proof.start(t)
 
 	return proof
 }
 
+func (proof ingestionProofDaemon) start(t *testing.T) func() {
+	t.Helper()
+	ctx := daemon.WithConversationPassRequests(
+		t.Context(),
+		proof.refresh,
+		func(backend config.ConversationSemanticBackend) <-chan daemon.ConversationPassRequest {
+			if backend == config.ConversationSemanticBackendLocal {
+				return proof.sync
+			}
+
+			return nil
+		},
+	)
+
+	return runIngestionProofDaemonWithContext(t, ctx)
+}
+
+func (proof ingestionProofDaemon) refreshIndex(t *testing.T) {
+	t.Helper()
+	localtest.RunConversationPass(t, proof.refresh)
+}
+
+func (proof ingestionProofDaemon) syncIndex(t *testing.T) {
+	t.Helper()
+	localtest.RunConversationPass(t, proof.sync)
+}
+
 func runIngestionProofDaemon(t *testing.T) func() {
 	t.Helper()
-	ctx, cancel := context.WithCancel(context.Background())
+
+	return runIngestionProofDaemonWithContext(t, t.Context())
+}
+
+func runIngestionProofDaemonWithContext(t *testing.T, parent context.Context) func() {
+	t.Helper()
+	ctx, cancel := context.WithCancel(parent)
 	done := make(chan error, 1)
 	go func() {
 		done <- daemon.RunContext(ctx, slog.Default())

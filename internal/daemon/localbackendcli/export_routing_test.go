@@ -2,18 +2,15 @@ package localbackendcli_test
 
 import (
 	"bufio"
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 	"unicode/utf8"
 )
 
@@ -121,7 +118,7 @@ func TestExportFiltersCompactionAndRoutesMCPOutput(t *testing.T) {
 	t.Run(
 		"chat export omits saved tool and reasoning context",
 		func(t *testing.T) {
-			body := exportProbeCLI(t, binaryPath, environment, exportProbeCompactedRollout, "chat")
+			body := exportProbeCLI(t, environment, exportProbeCompactedRollout, "chat")
 
 			for _, kept := range []string{
 				exportProbeSummary,
@@ -162,13 +159,7 @@ func TestExportFiltersCompactionAndRoutesMCPOutput(t *testing.T) {
 		"saved tool calls and outputs without encrypted content",
 		func(t *testing.T) {
 			for _, only := range []string{"tool_outputs", "all"} {
-				body := exportProbeCLI(
-					t,
-					binaryPath,
-					environment,
-					exportProbeCompactedRollout,
-					only,
-				)
+				body := exportProbeCLI(t, environment, exportProbeCompactedRollout, only)
 
 				for _, kept := range []string{
 					exportProbeCallName,
@@ -190,13 +181,7 @@ func TestExportFiltersCompactionAndRoutesMCPOutput(t *testing.T) {
 				}
 			}
 
-			body := exportProbeCLI(
-				t,
-				binaryPath,
-				environment,
-				exportProbeCompactedRollout,
-				"tool_outputs",
-			)
+			body := exportProbeCLI(t, environment, exportProbeCompactedRollout, "tool_outputs")
 
 			for _, omitted := range []string{exportProbeToolDefinition, exportProbeRawKey} {
 				if strings.Contains(body, omitted) {
@@ -209,13 +194,7 @@ func TestExportFiltersCompactionAndRoutesMCPOutput(t *testing.T) {
 	t.Run(
 		"explicit selections keep their saved context",
 		func(t *testing.T) {
-			calls := exportProbeCLI(
-				t,
-				binaryPath,
-				environment,
-				exportProbeCompactedRollout,
-				"tool_calls",
-			)
+			calls := exportProbeCLI(t, environment, exportProbeCompactedRollout, "tool_calls")
 			if !strings.Contains(calls, exportProbeCallName) ||
 				strings.Contains(calls, exportProbeToolOutput) {
 				t.Errorf(
@@ -224,13 +203,7 @@ func TestExportFiltersCompactionAndRoutesMCPOutput(t *testing.T) {
 				)
 			}
 
-			summaries := exportProbeCLI(
-				t,
-				binaryPath,
-				environment,
-				exportProbeCompactedRollout,
-				"tools",
-			)
+			summaries := exportProbeCLI(t, environment, exportProbeCompactedRollout, "tools")
 			if !strings.Contains(summaries, exportProbeCallName) ||
 				strings.Contains(summaries, exportProbeCallArguments) ||
 				strings.Contains(summaries, exportProbeToolOutput) {
@@ -240,13 +213,7 @@ func TestExportFiltersCompactionAndRoutesMCPOutput(t *testing.T) {
 				)
 			}
 
-			thinking := exportProbeCLI(
-				t,
-				binaryPath,
-				environment,
-				exportProbeCompactedRollout,
-				"thinking",
-			)
+			thinking := exportProbeCLI(t, environment, exportProbeCompactedRollout, "thinking")
 			if !strings.Contains(thinking, exportProbeReasoning) ||
 				!strings.Contains(thinking, exportProbeReasoningText) ||
 				strings.Contains(thinking, exportProbeCipher) {
@@ -256,25 +223,20 @@ func TestExportFiltersCompactionAndRoutesMCPOutput(t *testing.T) {
 				)
 			}
 
-			prompts := exportProbeCLI(
-				t,
-				binaryPath,
-				environment,
-				exportProbeCompactedRollout,
-				"system_prompts",
-			)
+			prompts := exportProbeCLI(t, environment, exportProbeCompactedRollout, "system_prompts")
 			if !strings.Contains(prompts, exportProbeDeveloperPrompt) {
 				t.Errorf("system prompt export does not contain the developer prompt\n%s", prompts)
 			}
 		},
 	)
 
-	sizes := writeExportProbeSizedRollouts(t, binaryPath, environment, home)
+	sizes := writeExportProbeSizedRollouts(t, environment, home)
 	settingsPath := writeSandboxSemanticSettings(t, "")
 	sandboxDaemon := startLocalProofDaemon(t, binaryPath, home, "--semantic-settings", settingsPath)
 	mcpTemp := t.TempDir()
-	mcpEnvironment := append(append([]string{}, sandboxDaemon.environment...), "TMPDIR="+mcpTemp)
-	waitForExportProbe(t, binaryPath, mcpEnvironment, exportProbeAboveRollout)
+	t.Setenv("TMPDIR", mcpTemp)
+	mcpEnvironment := sandboxDaemon.environment
+	waitForExportProbe(t, mcpEnvironment, exportProbeAboveRollout)
 
 	t.Run(
 		"inline MCP export returns bodies up to the limit",
@@ -300,13 +262,7 @@ func TestExportFiltersCompactionAndRoutesMCPOutput(t *testing.T) {
 					extra:   exportProbeDestination{Output: "", Stdout: true},
 				},
 			} {
-				result := mustExportProbeMCP(
-					t,
-					binaryPath,
-					mcpEnvironment,
-					testCase.rollout,
-					testCase.extra,
-				)
+				result := mustExportProbeMCP(t, mcpEnvironment, testCase.rollout, testCase.extra)
 				want := sizes[testCase.rollout]
 				if result.text() != want {
 					t.Errorf(
@@ -338,13 +294,7 @@ func TestExportFiltersCompactionAndRoutesMCPOutput(t *testing.T) {
 				{Output: "-", Stdout: false},
 				{Output: "", Stdout: true},
 			} {
-				result := mustExportProbeMCP(
-					t,
-					binaryPath,
-					mcpEnvironment,
-					exportProbeAboveRollout,
-					extra,
-				)
+				result := mustExportProbeMCP(t, mcpEnvironment, exportProbeAboveRollout, extra)
 				assertExportProbeReceipt(t, result, sizes[exportProbeAboveRollout])
 				path := result.StructuredContent.Path
 				if !strings.HasPrefix(path, mcpTemp+string(filepath.Separator)) {
@@ -368,7 +318,6 @@ func TestExportFiltersCompactionAndRoutesMCPOutput(t *testing.T) {
 				path := filepath.Join(t.TempDir(), "export.txt")
 				result := mustExportProbeMCP(
 					t,
-					binaryPath,
 					mcpEnvironment,
 					rollout,
 					exportProbeDestination{Output: path, Stdout: false},
@@ -386,18 +335,11 @@ func TestExportFiltersCompactionAndRoutesMCPOutput(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "compacted.txt")
 			result := mustExportProbeMCP(
 				t,
-				binaryPath,
 				mcpEnvironment,
 				exportProbeCompactedRollout,
 				exportProbeDestination{Output: path, Stdout: false},
 			)
-			cliBody := exportProbeCLI(
-				t,
-				binaryPath,
-				environment,
-				exportProbeCompactedRollout,
-				"chat",
-			)
+			cliBody := exportProbeCLI(t, environment, exportProbeCompactedRollout, "chat")
 			assertExportProbeReceipt(t, result, cliBody)
 		},
 	)
@@ -407,7 +349,7 @@ func TestExportFiltersCompactionAndRoutesMCPOutput(t *testing.T) {
 		func(t *testing.T) {
 			missing := filepath.Join(t.TempDir(), "missing", "export.txt")
 			response, err := callExportProbeMCP(
-				binaryPath,
+				t,
 				mcpEnvironment,
 				exportProbeBelowRollout,
 				exportProbeDestination{Output: missing, Stdout: false},
@@ -433,7 +375,7 @@ func TestExportFiltersCompactionAndRoutesMCPOutput(t *testing.T) {
 
 			conflict := filepath.Join(t.TempDir(), "conflict.txt")
 			response, err = callExportProbeMCP(
-				binaryPath,
+				t,
 				mcpEnvironment,
 				exportProbeBelowRollout,
 				exportProbeDestination{Output: conflict, Stdout: true},
@@ -535,7 +477,6 @@ func writeExportProbeRollout(t *testing.T, home string, id string, body string) 
 // body by rollout ID.
 func writeExportProbeSizedRollouts(
 	t *testing.T,
-	binaryPath string,
 	environment []string,
 	home string,
 ) map[string]string {
@@ -548,7 +489,7 @@ func writeExportProbeSizedRollouts(
 		exportProbeTextBody(exportProbeSizingRollout, sizingText),
 	)
 	overhead := len(
-		exportProbeCLI(t, binaryPath, environment, exportProbeSizingRollout, "chat"),
+		exportProbeCLI(t, environment, exportProbeSizingRollout, "chat"),
 	) - len(sizingText)
 	multibyte := strings.Repeat(exportProbeMultibyteRune, exportProbeMultibyteCount)
 	targets := map[string]int{
@@ -566,7 +507,7 @@ func writeExportProbeSizedRollouts(
 			id,
 			exportProbeTextBody(id, multibyte+strings.Repeat("a", padding)),
 		)
-		body := exportProbeCLI(t, binaryPath, environment, id, "chat")
+		body := exportProbeCLI(t, environment, id, "chat")
 		if len(body) != target || !utf8.ValidString(body) || !strings.Contains(body, multibyte) {
 			t.Fatalf(
 				"sized rollout export has the wrong length or is not valid utf-8 %s: %d, %d",
@@ -584,7 +525,6 @@ func writeExportProbeSizedRollouts(
 
 func exportProbeCLI(
 	t *testing.T,
-	binaryPath string,
 	environment []string,
 	id string,
 	only string,
@@ -592,9 +532,10 @@ func exportProbeCLI(
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), localProofCommandTimeout)
 	defer cancel()
-	command := exec.CommandContext(
+	restore := useProofProviderEnvironment(t, environment)
+	defer restore()
+	stdout, stderr, err := runProofConversationCommand(
 		ctx,
-		binaryPath,
 		"conversation",
 		"export",
 		"codex:"+id,
@@ -605,55 +546,26 @@ func exportProbeCLI(
 		exportProbeFormat,
 		"--stdout",
 	)
-	command.Env = environment
-	var stderr bytes.Buffer
-	command.Stderr = &stderr
-	output, err := command.Output()
 	if err != nil {
-		t.Fatalf("clyde conversation export failed %s %s: %v\n%s", id, only, err, stderr.String())
+		t.Fatalf("clyde conversation export failed %s %s: %v\n%s", id, only, err, stderr)
 	}
 
-	return string(output)
+	return stdout
 }
 
-func waitForExportProbe(t *testing.T, binaryPath string, environment []string, id string) {
+func waitForExportProbe(t *testing.T, environment []string, id string) {
 	t.Helper()
-	deadline := time.Now().Add(localProofReadyTimeout)
-
-	for {
-		response, err := callExportProbeMCP(
-			binaryPath,
-			environment,
-			id,
-			exportProbeDestination{Output: filepath.Join(t.TempDir(), "ready.txt"), Stdout: false},
-		)
-		if err == nil && response.Error == nil && response.Result != nil &&
-			!response.Result.IsError {
-			return
-		}
-
-		if time.Now().After(deadline) {
-			t.Fatalf(
-				"sandbox daemon did not export the conversation before the timeout %s: %v %+v",
-				id,
-				err,
-				response,
-			)
-		}
-
-		time.Sleep(localProofPollDelay)
-	}
+	waitForProofConversation(t, environment, "codex:"+id)
 }
 
 func mustExportProbeMCP(
 	t *testing.T,
-	binaryPath string,
 	environment []string,
 	id string,
 	extra exportProbeDestination,
 ) exportProbeToolResult {
 	t.Helper()
-	response, err := callExportProbeMCP(binaryPath, environment, id, extra)
+	response, err := callExportProbeMCP(t, environment, id, extra)
 	if err != nil {
 		t.Fatalf("clyde_export_transcript call failed %s %v: %v", id, extra, err)
 	}
@@ -726,17 +638,15 @@ func assertExportProbeMode(t *testing.T, path string, want os.FileMode) {
 	}
 }
 
-// callExportProbeMCP starts clyde mcp serve, sends an initialize request, and
-// calls clyde_export_transcript once for a Codex rollout. The call selects chat,
-// full history, plain text, and the given destination. The function returns the
-// JSON-RPC response.
+// callExportProbeMCP requests the full chat history for a Codex rollout and
+// returns the MCP JSON-RPC response for the given destination.
 func callExportProbeMCP(
-	binaryPath string,
+	t *testing.T,
 	environment []string,
 	id string,
 	extra exportProbeDestination,
 ) (exportProbeRPCResponse, error) {
-	var empty exportProbeRPCResponse
+	var response exportProbeRPCResponse
 	arguments := exportProbeArguments{
 		ConversationID: "codex:" + id,
 		Only:           []string{"chat"},
@@ -752,42 +662,12 @@ func callExportProbeMCP(
 		Params:  exportProbeToolCall{Name: exportProbeToolName, Arguments: arguments},
 	})
 	if err != nil {
-		return empty, fmt.Errorf("encode clyde_export_transcript call: %w", err)
+		return response, fmt.Errorf("encode clyde_export_transcript call: %w", err)
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), localProofCommandTimeout)
-	defer cancel()
-	command := exec.CommandContext(ctx, binaryPath, "mcp", "serve")
-	command.Env = environment
-	var stderr bytes.Buffer
-	command.Stderr = &stderr
-	stdin, err := command.StdinPipe()
-	if err != nil {
-		return empty, fmt.Errorf("open clyde mcp serve stdin: %w", err)
-	}
+	err = callLocalProofMCP(t, environment, call, &response)
 
-	stdout, err := command.StdoutPipe()
-	if err != nil {
-		return empty, fmt.Errorf("open clyde mcp serve stdout: %w", err)
-	}
-
-	if err := command.Start(); err != nil {
-		return empty, fmt.Errorf("start clyde mcp serve: %w", err)
-	}
-
-	messages := strings.Join(
-		[]string{localProofInitializeRequest, localProofInitializedMessage, string(call)},
-		"\n",
-	) + "\n"
-	_, writeErr := stdin.Write([]byte(messages))
-	response, readErr := readExportProbeResponse(stdout)
-	closeErr := stdin.Close()
-	waitErr := command.Wait()
-	if failure := errors.Join(writeErr, readErr, closeErr); failure != nil {
-		return empty, fmt.Errorf("clyde mcp serve: %w (%v)\n%s", failure, waitErr, stderr.String())
-	}
-
-	return response, nil
+	return response, err
 }
 
 func readExportProbeResponse(stdout io.Reader) (exportProbeRPCResponse, error) {

@@ -4,11 +4,11 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"iter"
 	"net"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
@@ -69,13 +69,9 @@ func (p *statusCountingParser) Stream(
 	}
 }
 
-func TestDaemonStatusCommandReadsPassiveRuntime(t *testing.T) {
-	buildStarted := time.Now()
-	binary := buildConversationSearchCLI(t)
-	info, err := os.Stat(binary)
-	if err != nil || info.ModTime().Before(buildStarted.Truncate(time.Second)) {
-		t.Fatalf("fresh CLI build: %v, %v", info, err)
-	}
+// CheckStatusCommandReadsPassiveRuntime verifies that status reads leave the index and retries alone.
+func CheckStatusCommandReadsPassiveRuntime(t *testing.T, run cliTestRun) {
+	t.Helper()
 
 	for _, directions := range []struct{ ingestion, search bool }{
 		{false, false},
@@ -144,15 +140,14 @@ func TestDaemonStatusCommandReadsPassiveRuntime(t *testing.T) {
 
 				var attempts atomic.Int64
 				if enabled {
-					unreachable := cfg.Conversation.Semantic
-					unreachable.MilvusAddress = "[::1]:1"
-					unreachable.CollectionID = "status-test"
-					connector := semanticConnectorFor(unreachable)
 					semantic, group := newTestSemanticRuntime(
 						t,
 						func(ctx context.Context) (semanticConnection, error) {
 							attempts.Add(1)
-							return connector(ctx)
+
+							return semanticConnection{}, errors.New(
+								"fixture semantic engine unavailable",
+							)
 						},
 					)
 					semantic.retryDelay = func(uint32) time.Duration { return time.Hour }
@@ -206,16 +201,13 @@ func TestDaemonStatusCommandReadsPassiveRuntime(t *testing.T) {
 					t.Fatal(err)
 				}
 
-				for i := 0; i < 3; i++ {
-					command := exec.CommandContext(t.Context(), binary, "daemon", "status")
-					command.Env = environmentWithOverrides(
-						"HOME="+t.TempDir(),
-						"XDG_CONFIG_HOME="+configRoot,
-						"XDG_RUNTIME_DIR="+t.TempDir(),
-						"XDG_STATE_HOME="+t.TempDir(),
-						"CLYDE_DEBUG_PPROF_ADDR=[::1]:9999",
-					)
-					output, err := command.CombinedOutput()
+				t.Setenv("HOME", t.TempDir())
+				t.Setenv("XDG_CONFIG_HOME", configRoot)
+				t.Setenv("XDG_RUNTIME_DIR", t.TempDir())
+				t.Setenv("CLYDE_DEBUG_PPROF_ADDR", "[::1]:9999")
+
+				for range 3 {
+					output, err := run(t.Context(), "daemon", "status")
 					if err != nil {
 						t.Fatalf("status: %v\n%s", err, output)
 					}
@@ -242,21 +234,7 @@ func TestDaemonStatusCommandReadsPassiveRuntime(t *testing.T) {
 					}
 
 					// JSON must carry the same daemon-owned flags as the text view.
-					command = exec.CommandContext(
-						t.Context(),
-						binary,
-						"daemon",
-						"status",
-						"--output-format",
-						"json",
-					)
-					command.Env = environmentWithOverrides(
-						"HOME="+t.TempDir(),
-						"XDG_CONFIG_HOME="+configRoot,
-						"XDG_RUNTIME_DIR="+t.TempDir(),
-						"XDG_STATE_HOME="+t.TempDir(),
-					)
-					output, err = command.CombinedOutput()
+					output, err = run(t.Context(), "daemon", "status", "--output-format", "json")
 					if err != nil {
 						t.Fatalf("JSON status: %v\n%s", err, output)
 					}
@@ -276,9 +254,8 @@ func TestDaemonStatusCommandReadsPassiveRuntime(t *testing.T) {
 					}
 				}
 
-				historyCommand := exec.CommandContext(
+				history, err := run(
 					t.Context(),
-					binary,
 					"daemon",
 					"status",
 					"--since",
@@ -286,13 +263,6 @@ func TestDaemonStatusCommandReadsPassiveRuntime(t *testing.T) {
 					"--output-format",
 					"json",
 				)
-				historyCommand.Env = environmentWithOverrides(
-					"HOME="+t.TempDir(),
-					"XDG_CONFIG_HOME="+configRoot,
-					"XDG_RUNTIME_DIR="+t.TempDir(),
-					"XDG_STATE_HOME="+t.TempDir(),
-				)
-				history, err := historyCommand.CombinedOutput()
 				if err != nil {
 					t.Fatalf("historical status: %v\n%s", err, history)
 				}

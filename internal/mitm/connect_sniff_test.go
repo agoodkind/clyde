@@ -25,7 +25,15 @@ import (
 // no-capture behavior on that branch.
 func TestHandleConnectSplicesUnclaimedServerFirstWithoutCapture(t *testing.T) {
 	payload := []byte("SERVER-FIRST-NON-TLS-STREAM-PAYLOAD-DO-NOT-CAPTURE")
-	upstreamAddr, stopUpstream := startSlowDripUpstream(t, payload, time.Millisecond)
+	releaseUpstream := make(chan struct{})
+	close(releaseUpstream)
+	const firstChunkSize = 16
+	upstreamAddr, stopUpstream := startGatedUpstream(
+		t,
+		payload[:firstChunkSize],
+		payload[firstChunkSize:],
+		releaseUpstream,
+	)
 	defer stopUpstream()
 
 	listener, err := net.Listen("tcp", "[::1]:0")

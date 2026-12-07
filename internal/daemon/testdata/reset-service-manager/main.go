@@ -9,14 +9,31 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"syscall"
 	"time"
+
+	"goodkind.io/clyde/internal/daemonsupervisor"
+)
+
+type oldDaemonRole string
+
+const (
+	oldDaemonSupervisor   oldDaemonRole = "run"
+	oldDaemonWorker       oldDaemonRole = "worker"
+	launchdPlistArguments               = 3
+)
+
+var (
+	errOldDaemonRole  = errors.New("unexpected old daemon role")
+	errOldWorkerReady = errors.New("open old worker readiness descriptor")
 )
 
 func main() {
@@ -28,56 +45,60 @@ func main() {
 
 func run() error {
 	root := os.Getenv("CLYDE_RESET_TEST_ROOT")
-	if !strings.HasPrefix(root, "/tmp/clyde-reset-") {
+	if filepath.Dir(root) != "/tmp" || !strings.HasPrefix(filepath.Base(root), "clyde-reset-") {
 		return errors.New("fixture root is not isolated")
 	}
+
+	if len(os.Args) == 3 && os.Args[1] == "daemon" {
+		return runOldDaemon(root, oldDaemonRole(os.Args[2]))
+	}
+
 	command := filepath.Base(os.Args[0])
 	args := os.Args[1:]
 	if command == "systemctl" && len(args) > 0 && args[0] == "--user" {
 		args = args[1:]
 	}
+
 	if len(args) == 0 {
 		return errors.New("missing fixture command")
 	}
-	action := args[0]
-	file, err := os.OpenFile(filepath.Join(root, "commands"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+
+	fixture, err := os.OpenRoot(root)
 	if err != nil {
+		slog.Error("reset_fixture.command_root.failed", "err", err)
+
+		return fmt.Errorf("open service command fixture root: %w", err)
+	}
+
+	defer func() {
+		if err := fixture.Close(); err != nil {
+			slog.Error("reset_fixture.command_root.close_failed", "err", err)
+		}
+	}()
+	if err := recordServiceCommand(fixture, command, args); err != nil {
 		return err
 	}
-	_, writeErr := fmt.Fprintln(file, command, strings.Join(args, " "))
-	closeErr := file.Close()
-	if writeErr != nil {
-		return writeErr
-	}
-	if closeErr != nil {
-		return closeErr
-	}
-	if os.Getenv("CLYDE_RESET_TEST_FAIL") == action {
-		return errors.New("recording manager injected failure")
-	}
+
+	action := args[0]
 	switch action {
 	case "print", "status":
-		if _, err := os.Stat(filepath.Join(root, "installed")); err == nil {
-			_, _ = fmt.Fprintln(os.Stdout, "fixture daemon is running")
-			return nil
+		status := "fixture old registration"
+		if _, err := fixture.Stat("installed"); err == nil {
+			status = "fixture daemon is running"
 		}
-		if os.Getenv("CLYDE_RESET_TEST_ABSENT") == "1" {
-			_, _ = fmt.Fprintln(os.Stderr, "Could not find service")
-			os.Exit(113)
-		}
-		_, _ = fmt.Fprintln(os.Stdout, "fixture old registration")
+
+		_, _ = fmt.Fprintln(os.Stdout, status)
+
 		return nil
 	case "show":
-		if os.Getenv("CLYDE_RESET_TEST_ABSENT") == "1" {
-			_, _ = fmt.Fprintln(os.Stdout, "not-found")
-		} else {
-			_, _ = fmt.Fprintln(os.Stdout, "loaded")
-		}
+		_, _ = fmt.Fprintln(os.Stdout, "loaded")
+
 		return nil
 	case "bootout":
-		if len(args) == 3 {
+		if len(args) == launchdPlistArguments {
 			return nil
 		}
+
 		return removeFixtureService(root)
 	case "stop":
 		return removeFixtureService(root)
@@ -95,6 +116,92 @@ func run() error {
 	default:
 		return fmt.Errorf("unexpected service manager command %q", action)
 	}
+}
+
+func recordServiceCommand(fixture *os.Root, command string, args []string) error {
+	file, err := fixture.OpenFile("commands", os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		slog.Error("reset_fixture.command_log.open_failed", "err", err)
+
+		return fmt.Errorf("open service command log: %w", err)
+	}
+
+	_, writeErr := fmt.Fprintln(file, command, strings.Join(args, " "))
+	if err := errors.Join(writeErr, file.Close()); err != nil {
+		slog.Error("reset_fixture.command_log.write_failed", "err", err)
+
+		return fmt.Errorf("save service command: %w", err)
+	}
+
+	return nil
+}
+
+func runOldDaemon(root string, role oldDaemonRole) error {
+	switch role {
+	case oldDaemonSupervisor:
+		return runOldSupervisor(root)
+	case oldDaemonWorker:
+		return runOldWorker()
+	default:
+		slog.Error("reset_fixture.role_invalid", "role", role, "err", errOldDaemonRole)
+
+		return fmt.Errorf("%w %q", errOldDaemonRole, role)
+	}
+}
+
+func runOldSupervisor(root string) error {
+	fixture, err := os.OpenRoot(root)
+	if err != nil {
+		slog.Error("reset_fixture.root_open_failed", "err", err)
+
+		return fmt.Errorf("open old supervisor fixture root: %w", err)
+	}
+
+	defer func() {
+		if err := fixture.Close(); err != nil {
+			slog.Error("reset_fixture.root_close_failed", "err", err)
+		}
+	}()
+	runtimePath := filepath.Join("run", "clyde")
+	if err := fixture.MkdirAll(runtimePath, 0o700); err != nil {
+		slog.Error("reset_fixture.runtime_create_failed", "err", err)
+
+		return fmt.Errorf("create old supervisor runtime: %w", err)
+	}
+
+	err = daemonsupervisor.SuperviseContext(context.Background(), slog.Default(), filepath.Join(root, runtimePath))
+	if err != nil {
+		slog.Error("reset_fixture.supervisor_failed", "err", err)
+
+		return fmt.Errorf("run old fixture supervisor: %w", err)
+	}
+
+	return nil
+}
+
+func runOldWorker() error {
+	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer cancel()
+	readyFD, err := strconv.Atoi(os.Getenv(daemonsupervisor.EnvReadyFD))
+	if err != nil {
+		slog.Error("reset_fixture.ready_descriptor_failed", "err", err)
+
+		return fmt.Errorf("read old worker readiness descriptor: %w", err)
+	}
+
+	ready := os.NewFile(uintptr(readyFD), "ready")
+	if ready == nil {
+		return errOldWorkerReady
+	}
+
+	_, writeErr := ready.WriteString("ready\n")
+	if err := errors.Join(writeErr, ready.Close()); err != nil {
+		return err
+	}
+
+	<-ctx.Done()
+
+	return nil
 }
 
 func removeFixtureService(root string) error {

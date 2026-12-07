@@ -8,6 +8,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"goodkind.io/clyde/internal/daemon/localtest"
 )
 
 func explicitBackendSurface(surface localProofSurface, backend string) localProofSurface {
@@ -68,19 +70,8 @@ func assertBackendError(t *testing.T, surface localProofSurface, backend string,
 
 func seedBackendLocalIndex(t *testing.T, binaryPath string, home string, localRoot string) {
 	t.Helper()
-	settingsPath := writeSandboxSemanticSettings(t, "")
-	seed := startLocalProofDaemon(
-		t,
-		binaryPath,
-		home,
-		"--local",
-		"--local-root",
-		localRoot,
-		"--ingestion-enabled",
-		"--search-enabled",
-		"--semantic-settings",
-		settingsPath,
-	)
+	seed, pass := startScheduledLocalProofDaemon(t, binaryPath, home, localRoot)
+	pass()
 	waitForLocalProofRows(t, seed)
 
 	for _, surface := range seed.surfaces() {
@@ -105,16 +96,15 @@ func seedBackendLocalIndex(t *testing.T, binaryPath string, home string, localRo
 }
 
 func TestSearchBackendCLIAndMCP(t *testing.T) {
-	t.Parallel()
-
 	binaryPath := buildClydeCLI(t)
 	home := writeLocalProofHome(t)
 	localRoot := filepath.Join(t.TempDir(), "local-index")
 	seedBackendLocalIndex(t, binaryPath, home, localRoot)
 	before := localProofStoreDigests(t, localRoot)
+	milvusAddress := localtest.RejectMilvusConnections(t)
 	settingsPath := writeSandboxSemanticSettings(
 		t,
-		fmt.Sprintf("milvus_address = %q\nlocal_root = %q\n", localProofRefusedAddress, localRoot),
+		fmt.Sprintf("milvus_address = %q\nlocal_root = %q\n", milvusAddress, localRoot),
 	)
 	daemon := startLocalProofDaemon(
 		t,
@@ -158,11 +148,7 @@ func TestSearchBackendCLIAndMCP(t *testing.T) {
 			missingRoot := filepath.Join(t.TempDir(), "absent-index")
 			settings := writeSandboxSemanticSettings(
 				t,
-				fmt.Sprintf(
-					"milvus_address = %q\nlocal_root = %q\n",
-					localProofRefusedAddress,
-					missingRoot,
-				),
+				fmt.Sprintf("milvus_address = %q\nlocal_root = %q\n", milvusAddress, missingRoot),
 			)
 
 			missing := startLocalProofDaemon(
@@ -194,11 +180,7 @@ func TestSearchBackendCLIAndMCP(t *testing.T) {
 			emptyRoot := t.TempDir()
 			settings := writeSandboxSemanticSettings(
 				t,
-				fmt.Sprintf(
-					"milvus_address = %q\nlocal_root = %q\n",
-					localProofRefusedAddress,
-					emptyRoot,
-				),
+				fmt.Sprintf("milvus_address = %q\nlocal_root = %q\n", milvusAddress, emptyRoot),
 			)
 
 			empty := startLocalProofDaemon(

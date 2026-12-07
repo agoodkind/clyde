@@ -853,7 +853,7 @@ func SeedBaseline(
 // error. An Unavailable code means the daemon is not running, so the message
 // names the rpc target and how to check the daemon.
 func daemonRPCError(ctx context.Context, operation string, err error) error {
-	target := daemonGRPCAddress()
+	target := controlAddress(ctx)
 	if status.Code(err) == codes.Unavailable {
 		slog.WarnContext(
 			ctx,
@@ -894,7 +894,7 @@ func daemonRPCError(ctx context.Context, operation string, err error) error {
 }
 
 func connectDaemon(ctx context.Context) (*daemonClient, error) {
-	target := daemonGRPCAddress()
+	target := controlAddress(ctx)
 	conn, err := grpc.NewClient(
 		target,
 		grpc.WithTransportCredentials(insecure.NewCredentials()),
@@ -924,6 +924,22 @@ func connectDaemon(ctx context.Context) (*daemonClient, error) {
 		conn: conn,
 		rpc:  clydev1.NewClydeServiceClient(conn),
 	}, nil
+}
+
+type controlSocketKey struct{}
+
+// WithControlSocket directs daemon client calls to an explicit Unix socket.
+// Callers can use separate sandbox daemons without sharing process configuration.
+func WithControlSocket(ctx context.Context, socketPath string) context.Context {
+	return context.WithValue(ctx, controlSocketKey{}, socketPath)
+}
+
+func controlAddress(ctx context.Context) string {
+	if path, ok := ctx.Value(controlSocketKey{}).(string); ok {
+		return "unix://" + path
+	}
+
+	return daemonGRPCAddress()
 }
 
 func daemonGRPCAddress() string {

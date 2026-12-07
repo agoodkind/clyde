@@ -27,19 +27,13 @@ func TestExportPreservesOriginalByteCountedSummaryWithAllContent(t *testing.T) {
 		session:  injectedProbeSession,
 		only:     injectedProbeAll,
 	}
-	body := injectedProbeCLI(
-		t,
-		buildClydeCLI(t),
-		environmentWith(localProofProviderEnvironment(t, home)...),
-		export,
-	)
+	body := injectedProbeCLI(t, environmentWith(localProofProviderEnvironment(t, home)...), export)
 	if !strings.Contains(body, strings.Trim(injectedProbeJSON(t, wrapper), `"`)) {
 		t.Fatalf("complete export changed the historical wrapper:\n%s", body)
 	}
 }
 
 func TestExportRecoversMatchingByteCountedSummaryFromForkParent(t *testing.T) {
-	binary := buildClydeCLI(t)
 	home := t.TempDir()
 	project := filepath.Join(
 		home,
@@ -109,7 +103,6 @@ func TestExportRecoversMatchingByteCountedSummaryFromForkParent(t *testing.T) {
 		}
 		stdout, stderr, err := runInjectedProbeCLI(
 			t,
-			binary,
 			environmentWith(localProofProviderEnvironment(t, home)...),
 			export,
 		)

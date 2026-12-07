@@ -292,6 +292,8 @@ func TestStoreCloseEndsRequestsWaitingForCollectionLock(t *testing.T) {
 			t.Run(
 				fmt.Sprintf("%s loaded=%t", name, loaded),
 				func(t *testing.T) {
+					t.Parallel()
+
 					root := t.TempDir()
 					store, model := openCollection(t, root)
 					row := testRow(t, model, "kept", "claude:first", "row before the lock")

@@ -120,6 +120,11 @@ make test
 make lint
 ```
 
+Run `go run ./internal/testcli/testsuite --make` to measure
+test execution without reusing test results. The command runs `make test` and
+reports separate timings for building Clyde, building the service manager
+fixture, and starting Clyde once before the suite runs.
+
 Use `make deploy` when the local daemon install and reload path needs to be
 validated.
 

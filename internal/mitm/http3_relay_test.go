@@ -74,7 +74,7 @@ func TestProviderHTTP3InterceptsAndCapturesStreamingRequest(t *testing.T) {
 			_, _ = w.Write([]byte("h3 streamed response"))
 		}),
 	)
-	defer upstream.Close()
+	t.Cleanup(upstream.Close)
 	defer releaseUpstreamResponse()
 
 	captureDir := t.TempDir()
@@ -89,9 +89,11 @@ func TestProviderHTTP3InterceptsAndCapturesStreamingRequest(t *testing.T) {
 	}
 
 	proxy := startHTTP3MITMTestProxy(t, captureDir, providerHost, upstream, store)
-	defer proxy.shutdown()
+	// The HTTP/3 client closes before the proxy drains its tunnels.
+	t.Cleanup(proxy.shutdown)
 
 	bodyReader, bodyWriter := io.Pipe()
+	defer func() { _ = bodyWriter.Close() }()
 	req, err := http.NewRequest(
 		http.MethodPost,
 		"https://"+providerHost+"/aiserver.v1.AiService/BidiAppend",

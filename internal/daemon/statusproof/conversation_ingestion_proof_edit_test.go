@@ -32,6 +32,8 @@ func runIngestionProofEditedMessageStep(t *testing.T, proof ingestionProofDaemon
 		},
 		ingestionProofThirdAge,
 	)
+	proof.refreshIndex(t)
+	proof.syncIndex(t)
 	waitForIngestionProofMatch(
 		t,
 		"d",
@@ -84,12 +86,8 @@ func (proof ingestionProofDaemon) installUnloadable(t *testing.T, step string) {
 		t.Fatalf("step=%s operation=link_transcript path=%s err=%v", step, link, err)
 	}
 
-	backdateIngestionProofLink(
-		t,
-		step,
-		link,
-		ingestionProofGrowthWindow-ingestionProofUnreadableDeferral,
-	)
+	backdateIngestionProofLink(t, step, link, ingestionProofGrowthWindow)
+	proof.refreshIndex(t)
 	waitForIngestionProofListing(t, step, ingestionProofUnreadableSession)
 	if err := os.Remove(target); err != nil {
 		t.Fatalf("step=%s operation=remove_transcript path=%s err=%v", step, target, err)
@@ -103,8 +101,6 @@ func (proof ingestionProofDaemon) installUnloadable(t *testing.T, step string) {
 			err,
 		)
 	}
-
-	backdateIngestionProofLink(t, step, link, ingestionProofGrowthWindow)
 }
 
 func backdateIngestionProofLink(t *testing.T, step string, link string, age time.Duration) {
@@ -123,7 +119,8 @@ func backdateIngestionProofLink(t *testing.T, step string, link string, age time
 func runIngestionProofUnloadableTranscriptStep(t *testing.T, proof ingestionProofDaemon) {
 	t.Helper()
 	proof.installUnloadable(t, "e")
-	runStatusProofFailedLoadStep(t)
+	proof.syncIndex(t)
+	runStatusProofFailedLoadStep(t, proof)
 	waitForIngestionProofFreshness(
 		t,
 		"e",

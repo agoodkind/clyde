@@ -60,7 +60,7 @@ func TestOpenReadOnlyDatabaseRejectsNilContext(t *testing.T) {
 }
 
 func TestReadOnlyDatabaseDSNOmitsImmutableAndNormalizesWindowsPaths(t *testing.T) {
-	dsn := readOnlyDatabaseDSN(`C:\Users\alice\state.vscdb`)
+	dsn := readOnlyDatabaseDSN(t.Context(), `C:\Users\alice\state.vscdb`)
 
 	if strings.Contains(dsn, "immutable=1") {
 		t.Fatalf("readOnlyDatabaseDSN() = %q, want immutable flag omitted", dsn)

@@ -7,8 +7,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
+	"goodkind.io/clyde/internal/conversation"
 	"goodkind.io/clyde/internal/sandbox"
 )
 
@@ -189,47 +189,28 @@ func deletedSourceSnapshot(
 	return snapshot
 }
 
-// waitForDeletedSourceDelta waits until CLI search returns a match for the delta session.
-func waitForDeletedSourceDelta(t *testing.T, sandboxDaemon *localProofDaemon) {
+// waitForDeletedSourceDelta waits for the daemon to index the delta session.
+func waitForDeletedSourceDelta(t *testing.T, sandboxDaemon *localProofDaemon, source string) {
 	t.Helper()
 	deltaID := localProofProviderClaude + ":" + deletedSourceDeltaSession
-	request := localProofSearchRequest{
-		Query:           localProofQuery,
-		Provider:        "",
-		Workspace:       "",
-		Roles:           "",
-		After:           "",
-		Before:          "",
-		Limit:           localProofMaxLimit,
-		Offset:          0,
-		IncludeArchived: true,
-	}
-	surface := sandboxDaemon.surfaces()[0]
-	deadline := time.Now().Add(localProofReadyTimeout)
-
-	for {
-		result, err := surface.search(request)
-		if err == nil {
-			for _, match := range result.Matches {
-				if match.Conversation.ID == deltaID {
-					return
-				}
-			}
-		}
-
-		if time.Now().After(deadline) {
-			t.Fatalf(
-				"delta conversation %s did not appear in search results within %s; last result: %+v; last error: %v; daemon stderr: %s",
-				deltaID,
-				localProofReadyTimeout,
-				result,
-				err,
-				sandboxDaemon.stderr.String(),
-			)
-		}
-
-		time.Sleep(localProofPollDelay)
-	}
+	waitForLocalProofSearch(
+		t,
+		sandboxDaemon,
+		conversation.SearchConversationsOptions{
+			Query:           localProofQuery,
+			Limit:           localProofMaxLimit,
+			IncludeArchived: true,
+		},
+		func(result conversation.SearchConversationsResult) bool {
+			return result.Source.String() == source &&
+				slices.ContainsFunc(
+					result.Matches,
+					func(match conversation.SearchMatch) bool {
+						return match.Record.ID == deltaID
+					},
+				)
+		},
+	)
 }
 
 // requireDeletedSourceMatchesKept fails for each deleted conversation match that a case returned before deletion but does not return at the given stage.
@@ -271,8 +252,6 @@ func requireDeletedSourceMatchesKept(
 
 // TestLocalBackendKeepsDeletedSourceSearchable checks that CLI and MCP search retain deleted transcript matches after a rescan and daemon restart.
 func TestLocalBackendKeepsDeletedSourceSearchable(t *testing.T) {
-	t.Parallel()
-
 	localRoot := filepath.Join(t.TempDir(), "local-index")
 	settingsPath := writeSandboxSemanticSettings(t, "")
 	checkDeletedSourceSearchable(
@@ -287,17 +266,26 @@ func TestLocalBackendKeepsDeletedSourceSearchable(t *testing.T) {
 			settingsPath,
 		},
 		localProofSourceLocal,
+		localRoot,
 	)
 }
 
 // checkDeletedSourceSearchable checks that CLI and MCP searches report the given source and retain deleted conversation matches and values after a rescan and restart.
-func checkDeletedSourceSearchable(t *testing.T, flags []string, source string) {
+func checkDeletedSourceSearchable(t *testing.T, flags []string, source, localRoot string) {
 	t.Helper()
 	binaryPath := buildClydeCLI(t)
 	home := writeLocalProofHome(t)
 
-	first := startLocalProofDaemon(t, binaryPath, home, append(slices.Clone(flags), "--keep")...)
-	t.Cleanup(func() { _ = os.RemoveAll(first.roots.Base) })
+	var first *localProofDaemon
+	var pass func()
+	if localRoot != "" {
+		first, pass = startScheduledLocalProofDaemon(t, binaryPath, home, localRoot)
+		pass()
+	} else {
+		first = startLocalProofDaemon(t, binaryPath, home, append(slices.Clone(flags), "--keep")...)
+		t.Cleanup(func() { _ = os.RemoveAll(first.roots.Base) })
+	}
+
 	waitForProofRowsFrom(t, first, source)
 	before := deletedSourceSnapshot(t, first)
 	alphaID := localProofProviderClaude + ":" + localProofAlphaSession
@@ -352,7 +340,11 @@ func checkDeletedSourceSearchable(t *testing.T, flags []string, source string) {
 		deltaBody,
 	)
 
-	waitForDeletedSourceDelta(t, first)
+	if pass != nil {
+		pass()
+	}
+
+	waitForDeletedSourceDelta(t, first, source)
 	deletedIDs := []string{alphaID, archivedID}
 	requireDeletedSourceMatchesKept(
 		t,
@@ -370,7 +362,7 @@ func checkDeletedSourceSearchable(t *testing.T, flags []string, source string) {
 		home,
 		append(slices.Clone(flags), "--root", first.roots.Base)...,
 	)
-	waitForDeletedSourceDelta(t, second)
+	waitForDeletedSourceDelta(t, second, source)
 	requireDeletedSourceMatchesKept(
 		t,
 		"after the restart",
@@ -402,7 +394,7 @@ func checkDeletedSourceSearchable(t *testing.T, flags []string, source string) {
 		home,
 		append(slices.Clone(flags), "--root", restoredBase)...,
 	)
-	waitForDeletedSourceDelta(t, restored)
+	waitForDeletedSourceDelta(t, restored, source)
 	requireDeletedSourceMatchesKept(
 		t,
 		"after a restore of the retained records file",
