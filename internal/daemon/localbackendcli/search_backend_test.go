@@ -70,19 +70,8 @@ func assertBackendError(t *testing.T, surface localProofSurface, backend string,
 
 func seedBackendLocalIndex(t *testing.T, binaryPath string, home string, localRoot string) {
 	t.Helper()
-	settingsPath := writeSandboxSemanticSettings(t, "")
-	seed := startLocalProofDaemon(
-		t,
-		binaryPath,
-		home,
-		"--local",
-		"--local-root",
-		localRoot,
-		"--ingestion-enabled",
-		"--search-enabled",
-		"--semantic-settings",
-		settingsPath,
-	)
+	seed, pass := startScheduledLocalProofDaemon(t, binaryPath, home, localRoot)
+	pass()
 	waitForLocalProofRows(t, seed)
 
 	for _, surface := range seed.surfaces() {
@@ -107,8 +96,6 @@ func seedBackendLocalIndex(t *testing.T, binaryPath string, home string, localRo
 }
 
 func TestSearchBackendCLIAndMCP(t *testing.T) {
-	t.Parallel()
-
 	binaryPath := buildClydeCLI(t)
 	home := writeLocalProofHome(t)
 	localRoot := filepath.Join(t.TempDir(), "local-index")

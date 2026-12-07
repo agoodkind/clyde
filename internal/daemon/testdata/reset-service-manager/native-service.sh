@@ -3,21 +3,21 @@
 set -euo pipefail
 umask 077
 
-root=${CLYDE_RESET_TEST_ROOT:?The reset fixture requires CLYDE_RESET_TEST_ROOT.}
-if [[ "$root" != /tmp/clyde-reset-* || "${root#/tmp/}" == */* ]]; then
+FIXTURE_ROOT=${CLYDE_RESET_TEST_ROOT:?The reset fixture requires CLYDE_RESET_TEST_ROOT.}
+if [[ "$FIXTURE_ROOT" != /tmp/clyde-reset-* || "${FIXTURE_ROOT#/tmp/}" == */* ]]; then
     printf '%s\n' 'The reset fixture root must be a direct child of /tmp.' >&2
     exit 1
 fi
 
-manager=${0##*/}
-if [[ "$manager" == systemctl && ${1:-} == --user ]]; then
+MANAGER=${0##*/}
+if [[ "$MANAGER" == systemctl && ${1:-} == --user ]]; then
     shift
 fi
 
-printf '%s %s\n' "$manager" "$*" >> "$root/commands"
+printf '%s %s\n' "$MANAGER" "$*" >> "$FIXTURE_ROOT/commands"
 case ${1:-} in
     print|status)
-        if [[ -e "$root/installed" ]]; then
+        if [[ -e "$FIXTURE_ROOT/installed" ]]; then
             printf '%s\n' 'fixture daemon is running'
         else
             printf '%s\n' 'fixture old registration'

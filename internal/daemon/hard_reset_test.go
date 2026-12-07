@@ -4,12 +4,14 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -584,6 +586,15 @@ func TestHardResetUsesNativeInstallerAndPreservesProtectedFiles(t *testing.T) {
 	var outputBuffer bytes.Buffer
 	operations := nativeResetOperations()
 	operations.executable = func() (string, error) { return bin, nil }
+	operations.processes = func(ctx context.Context, executable string) ([]resetProcess, error) {
+		return hardResetProcessesWithChildren(
+			ctx,
+			executable,
+			func(ctx context.Context, pid int) ([]int, error) {
+				return resetFixtureChildren(ctx, root, pid)
+			},
+		)
+	}
 	err = hardResetWithOperations(
 		t.Context(),
 		&outputBuffer,
@@ -712,6 +723,35 @@ func TestHardResetUsesNativeInstallerAndPreservesProtectedFiles(t *testing.T) {
 	if process, err := readResetProcess(t.Context(), latePID); err == nil {
 		t.Fatalf("worker spawned during teardown survived: %d", process.PID)
 	}
+}
+
+// resetFixtureChildren checks real parentage for fixture processes and avoids
+// reading executable and environment details for unrelated processes.
+func resetFixtureChildren(ctx context.Context, root string, parentPID int) ([]int, error) {
+	children, err := childProcessIDs(ctx, parentPID)
+	if err != nil || parentPID != 1 {
+		return children, err
+	}
+
+	body, err := os.ReadFile(filepath.Join(root, "late-pid"))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+
+	if err != nil {
+		return nil, fmt.Errorf("read late fixture worker PID: %w", err)
+	}
+
+	worker, err := strconv.Atoi(string(body))
+	if err != nil {
+		return nil, fmt.Errorf("parse late fixture worker PID: %w", err)
+	}
+
+	if !slices.Contains(children, worker) {
+		return nil, fmt.Errorf("late fixture worker %d did not reparent to PID 1", worker)
+	}
+
+	return []int{worker}, nil
 }
 
 func startResetFixtureDaemon(t *testing.T, bin string) int {
