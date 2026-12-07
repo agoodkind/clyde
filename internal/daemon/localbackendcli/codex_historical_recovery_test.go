@@ -25,7 +25,7 @@ const (
 	historyProbeLater     = "historyprobe later answer"
 	historyProbePrompt    = "historyprobe compaction prompt"
 	historyProbeSession   = "019e0000-3a00-7010-bd9f-a6ee715591"
-	historyProbeConfig    = "[mitm.capture_store]\ndb_path = %q\n"
+	historyProbeConfig    = "[mitm]\ncapture_dir = %q\n"
 	historyProbeBaseTime  = "2026-07-01T11:00:02.000Z"
 	historyProbeUserTail  = "retained user chat"
 	historyProbeNested    = "historyprobe nested quotation"
@@ -533,13 +533,13 @@ func TestExportRecoversHistoricalCodexTranscripts(t *testing.T) {
 	}
 
 	configRoot := filepath.Join(t.TempDir(), "config")
-	writeHistoryProbeConfig(t, configRoot, segmentPath)
+	writeHistoryProbeConfig(t, configRoot, filepath.Dir(databasePath))
 	environment := environmentWith(
 		append(localProofProviderEnvironment(t, home), "XDG_CONFIG_HOME="+configRoot)...,
 	)
 	settingsPath := writeSandboxSemanticSettings(t, "")
 	sandboxDaemon := startLocalProofDaemon(t, binaryPath, home, "--semantic-settings", settingsPath)
-	writeHistoryProbeConfig(t, sandboxDaemon.roots.Config, segmentPath)
+	writeHistoryProbeConfig(t, sandboxDaemon.roots.Config, filepath.Dir(databasePath))
 
 	for _, testCase := range cases {
 		t.Run(
@@ -563,14 +563,14 @@ func TestExportRecoversHistoricalCodexTranscripts(t *testing.T) {
 	}
 }
 
-func writeHistoryProbeConfig(t *testing.T, root string, databasePath string) {
+func writeHistoryProbeConfig(t *testing.T, root string, captureDir string) {
 	t.Helper()
 	directory := filepath.Join(root, "clyde")
 	if err := os.MkdirAll(directory, 0o700); err != nil {
 		t.Fatalf("The test could not create the config directory: %v", err)
 	}
 
-	body := fmt.Sprintf(historyProbeConfig, databasePath)
+	body := fmt.Sprintf(historyProbeConfig, captureDir)
 	if err := os.WriteFile(
 		filepath.Join(directory, "config.toml"),
 		[]byte(body),

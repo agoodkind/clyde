@@ -50,8 +50,9 @@ func TestLiveStorageRetentionPreservesResponsesStream(t *testing.T) {
 
 	excluded := writeLiveRetentionExcludedFiles(t, h)
 	paths := writeLiveRetentionLogs(t, h)
-	logBytes, captureBytes := waitLiveRetentionDuringStream(t, h, stream, oldProbe)
-	t.Logf("retained log bytes = %d, capture database/WAL/SHM bytes = %d", logBytes, captureBytes)
+	oldHourFile := writeLiveRetentionOldHourFile(t, h)
+	logBytes, captureBytes := waitLiveRetentionDuringStream(t, h, stream, oldHourFile)
+	t.Logf("retained log bytes = %d, capture file bytes = %d", logBytes, captureBytes)
 	for _, path := range paths {
 		assertLiveRetentionJSONL(t, path)
 	}
@@ -151,10 +152,27 @@ func writeLiveRetentionLogs(t *testing.T, h *harness) []string {
 	return paths
 }
 
-func waitLiveRetentionDuringStream(t *testing.T, h *harness, stream *responsesStream, oldProbe string) (int64, int64) {
+func writeLiveRetentionOldHourFile(t *testing.T, h *harness) string {
+	t.Helper()
+	hour := time.Now().UTC().Add(-2 * time.Hour).Format("2006010215")
+	path := filepath.Join(h.stateRoot, "mitm", "capture", "capture-"+hour+".db")
+	file, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := file.Truncate(liveCaptureRetentionBudget + 1); err != nil {
+		_ = file.Close()
+		t.Fatal(err)
+	}
+	if err := file.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func waitLiveRetentionDuringStream(t *testing.T, h *harness, stream *responsesStream, oldHourFile string) (int64, int64) {
 	t.Helper()
 	deadline := time.Now().Add(liveRetentionTimeout)
-	databasePath := filepath.Join(h.stateRoot, "mitm", "capture.db")
 	var logBytes, captureBytes int64
 	for {
 		select {
@@ -167,16 +185,14 @@ func waitLiveRetentionDuringStream(t *testing.T, h *harness, stream *responsesSt
 		if err != nil {
 			t.Fatal(err)
 		}
-		captureBytes = liveRetentionCaptureBytes(t, databasePath)
-		oldCaptures, err := readResponsesCaptures(databasePath, oldProbe)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if logBytes <= liveLogRetentionBudget+liveLogRetentionAllowance && captureBytes <= liveCaptureRetentionBudget && len(oldCaptures) == 0 {
+		captureBytes = liveRetentionCaptureBytes(t, h.stateRoot)
+		_, statErr := os.Stat(oldHourFile)
+		oldHourFileDeleted := os.IsNotExist(statErr)
+		if logBytes <= liveLogRetentionBudget+liveLogRetentionAllowance && captureBytes <= liveCaptureRetentionBudget && oldHourFileDeleted {
 			return logBytes, captureBytes
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("retention did not finish during stream: log bytes = %d, capture bytes = %d, old capture rows = %d", logBytes, captureBytes, len(oldCaptures))
+			t.Fatalf("retention did not finish during stream: log bytes = %d, capture bytes = %d, old hour file deleted = %t", logBytes, captureBytes, oldHourFileDeleted)
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
@@ -204,12 +220,19 @@ func liveRetentionLogBytes(root string) (int64, error) {
 	return total, err
 }
 
-func liveRetentionCaptureBytes(t *testing.T, path string) int64 {
+func liveRetentionCaptureBytes(t *testing.T, stateRoot string) int64 {
 	t.Helper()
+	captureDir := filepath.Join(stateRoot, "mitm")
+	var paths []string
+	for _, segmentPath := range captureSegmentPaths(stateRoot) {
+		paths = append(paths, segmentPath, segmentPath+"-wal", segmentPath+"-shm")
+	}
+	statePath := filepath.Join(captureDir, "state.db")
+	paths = append(paths, statePath, statePath+"-wal", statePath+"-shm")
 	var total int64
-	for _, suffix := range []string{"", "-wal", "-shm"} {
-		info, err := os.Stat(path + suffix)
-		if os.IsNotExist(err) && suffix != "" {
+	for _, path := range paths {
+		info, err := os.Stat(path)
+		if os.IsNotExist(err) {
 			continue
 		}
 		if err != nil {

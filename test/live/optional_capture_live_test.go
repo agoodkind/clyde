@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"net/http"
 	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -28,10 +27,9 @@ func TestLiveAdapterEgressRecordingWithoutMITM(t *testing.T) {
 		t.Fatalf("forwarded response status = %d, contains probe = %t", response.statusCode, strings.Contains(response.body, probe))
 	}
 	_ = upstream.waitForRequest(t, 10*time.Second)
-	databasePath := filepath.Join(h.stateRoot, "mitm", "capture.db")
 	deadline := time.Now().Add(5 * time.Second)
 	for {
-		captures, err := readResponsesCaptures(databasePath, probe)
+		captures, err := readResponsesCaptures(h.stateRoot, probe)
 		if err == nil && len(captures) == 1 {
 			if captures[0].client != "adapter.passthrough" {
 				t.Fatalf("capture client = %s, want adapter.passthrough", captures[0].client)
@@ -160,15 +158,22 @@ func writeOptionalCaptureDeadline(t *testing.T, h *harness, deadline string) {
 
 func assertOptionalCaptureCounts(t *testing.T, h *harness, expectedRequests int) {
 	t.Helper()
-	path := filepath.Join(h.stateRoot, "mitm", "capture.db")
-	database, err := sql.Open("sqlite3", "file:"+path+"?mode=ro&_busy_timeout=5000")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = database.Close() }()
 	var requests, bodies, decoded, tools int
-	if err := database.QueryRow(optionalCaptureCountsSQL).Scan(&requests, &bodies, &decoded, &tools); err != nil {
-		t.Fatal(err)
+	for _, path := range captureSegmentPaths(h.stateRoot) {
+		database, err := sql.Open("sqlite3", "file:"+path+"?mode=ro&_busy_timeout=5000")
+		if err != nil {
+			t.Fatal(err)
+		}
+		var fileRequests, fileBodies, fileDecoded, fileTools int
+		err = database.QueryRow(optionalCaptureCountsSQL).Scan(&fileRequests, &fileBodies, &fileDecoded, &fileTools)
+		_ = database.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+		requests += fileRequests
+		bodies += fileBodies
+		decoded += fileDecoded
+		tools += fileTools
 	}
 	if requests != expectedRequests || bodies != 2*expectedRequests || decoded != 0 || tools != 0 {
 		t.Fatalf("capture counts: requests=%d bodies=%d decoded=%d tools=%d; expected requests=%d", requests, bodies, decoded, tools, expectedRequests)

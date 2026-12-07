@@ -89,6 +89,16 @@ func listHourFiles(dir string, log *slog.Logger) ([]hourFile, error) {
 	return files, nil
 }
 
+// SegmentDirectory returns the hour file folder in a capture directory.
+//
+// The capture writer creates hour files in this folder, and the daemon hard
+// reset deletes it.
+//
+//	SegmentDirectory("/var/state/clyde/mitm") == "/var/state/clyde/mitm/capture"
+func SegmentDirectory(dir string) string {
+	return hourFileDirectory(dir)
+}
+
 // SegmentPaths returns the capture hour file paths in a capture directory.
 //
 // SegmentPaths sorts the paths newest first and returns an empty list when the

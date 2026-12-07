@@ -14,6 +14,7 @@ import (
 
 	"goodkind.io/clyde/internal/config"
 	"goodkind.io/clyde/internal/logevent"
+	"goodkind.io/clyde/internal/mitm/capture"
 )
 
 const defaultLargestFileLimit = 3
@@ -339,8 +340,15 @@ func collectIndexedInventory(
 		builders,
 		categoryMITMCaptureStore,
 		stateRoot,
-		filepath.Join(captureRoot, "capture.db"),
+		capture.StatePath(captureRoot),
 	)
+	segmentPaths, segmentErr := capture.SegmentPaths(captureRoot)
+	if segmentErr == nil {
+		for _, segmentPath := range segmentPaths {
+			addIndexedLocation(builders, categoryMITMCaptureStore, stateRoot, segmentPath)
+		}
+	}
+
 	addIndexedLocation(
 		builders,
 		categoryMITMProfileProcessLogs,
@@ -588,6 +596,11 @@ func isLockFile(lowerPath string, base string) bool {
 }
 
 func isMITMCaptureStorePath(lowerPath string) bool {
+	if strings.HasPrefix(lowerPath, "mitm/capture/") ||
+		strings.HasPrefix(lowerPath, "mitm/state.db") {
+		return true
+	}
+
 	return strings.HasPrefix(lowerPath, "mitm/") && strings.HasSuffix(lowerPath, "/capture.db")
 }
 

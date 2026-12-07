@@ -332,6 +332,7 @@ func TestHardResetDefaultInventoryIncludesHooksLogsAndLocks(t *testing.T) {
 		capture.StatePath(cfg.MITM.CaptureDir),
 		capture.StatePath(cfg.MITM.CaptureDir) + "-wal",
 		capture.StatePath(cfg.MITM.CaptureDir) + "-shm",
+		capture.SegmentDirectory(cfg.MITM.CaptureDir),
 	}
 	for _, path := range want {
 		found := false

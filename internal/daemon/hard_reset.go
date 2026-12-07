@@ -442,13 +442,24 @@ func stateResetTargets(state string, runtime string, fallbackLogRoot string) []r
 
 func captureResetTargets(cfg *config.Config, roots []string) ([]resetTarget, error) {
 	captureFiles := []struct {
-		path     string
-		suffixes []string
+		path       string
+		suffixes   []string
+		removeTree bool
 	}{
-		{path: cfg.MITM.CaptureStore.DBPath, suffixes: []string{"", "-wal", "-shm", "-journal"}},
 		{
-			path:     capture.StatePath(cfg.MITM.CaptureDir),
-			suffixes: []string{"", "-wal", "-shm"},
+			path:       cfg.MITM.CaptureStore.DBPath,
+			suffixes:   []string{"", "-wal", "-shm", "-journal"},
+			removeTree: false,
+		},
+		{
+			path:       capture.StatePath(cfg.MITM.CaptureDir),
+			suffixes:   []string{"", "-wal", "-shm"},
+			removeTree: false,
+		},
+		{
+			path:       capture.SegmentDirectory(cfg.MITM.CaptureDir),
+			suffixes:   []string{""},
+			removeTree: true,
 		},
 	}
 	targets := make([]resetTarget, 0)
@@ -476,7 +487,15 @@ func captureResetTargets(cfg *config.Config, roots []string) ([]resetTarget, err
 		}
 
 		for _, suffix := range captureFile.suffixes {
-			targets = append(targets, resetFileTarget(captureFile.path+suffix, root))
+			targets = append(
+				targets,
+				resetTarget{
+					Path:           captureFile.path + suffix,
+					Root:           root,
+					RemoveTree:     captureFile.removeTree,
+					AllowProtected: false,
+				},
+			)
 		}
 	}
 
