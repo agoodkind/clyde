@@ -23,6 +23,10 @@ When a Cursor request comes in, we apply the identity learned for that exact mod
 
 A model Clyde has never seen has no identity to replay, so the request fails with a clear 503 that names the model. Seeding it is not a config edit, it is one ordinary session: run `claude` or `codex` once with that model through the MITM, and within about a minute the baseline has learned it and the model works.
 
+## Headers the adapter replays
+
+The adapter sends the learned user agent, version, and beta flags, plus a fixed list of Claude Code identity headers such as `x-app` and the `x-stainless-*` headers. Headers such as `x-claude-code-request-class` and `x-claude-code-context-compacted` describe one captured request, and the adapter leaves them out. When the baseline contains a constant header outside the list, the daemon logs `anthropic.wire_baseline.headers_not_replayed` with the header name, and the adapter does not send that header until someone adds it to the list.
+
 ## Stripping flags on purpose
 
 Faithful replay is the default, but you can name capability flags to drop from the outbound request through the `strip_wire_flags` list in config. It is provider-neutral, so the same list applies to whichever capability header a given provider sends, and an empty list replays the learned identity untouched. The flag names are vendor-specific, so they live in your local config and never in the repo.
