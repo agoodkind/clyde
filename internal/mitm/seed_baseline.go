@@ -2,14 +2,200 @@ package mitm
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
+	"net/url"
 	"strings"
 
 	"goodkind.io/clyde/internal/clock"
 	"goodkind.io/clyde/internal/mitm/capture"
+	"goodkind.io/clyde/internal/wireseed"
 )
+
+// SeedBuiltinBaselines writes each registered seed into an empty shape corpus
+// and builds a baseline for any upstream that does not have one.
+func SeedBuiltinBaselines(ctx context.Context, store *capture.Store, seeds []wireseed.Seed) error {
+	for _, seed := range seeds {
+		if err := seedBuiltinBaseline(ctx, store, seed); err != nil {
+			return err
+		}
+	}
+
+	return nil
+}
+
+const builtinSeedProvider = "builtin-seed"
+
+var errUnknownSeedProvider = errors.New("unknown seed provider")
+
+func dropSeedShapesWithLiveModels(shapes []capture.DriftShape) []capture.DriftShape {
+	liveModels := map[string]bool{}
+
+	for _, shape := range shapes {
+		if shape.Provider != builtinSeedProvider {
+			liveModels[shapeModelID(shape)] = true
+		}
+	}
+
+	kept := make([]capture.DriftShape, 0, len(shapes))
+	for _, shape := range shapes {
+		if shape.Provider == builtinSeedProvider && liveModels[shapeModelID(shape)] {
+			continue
+		}
+
+		kept = append(kept, shape)
+	}
+
+	return kept
+}
+
+func shapeModelID(shape capture.DriftShape) string {
+	features, ok := requestFeaturesFromRawRequest(rawRequestFromShape(shape))
+	if !ok {
+		return ""
+	}
+
+	return features.ModelID
+}
+
+func seedFailure(ctx context.Context, provider string, err error) error {
+	slog.WarnContext(
+		ctx,
+		"mitm.baseline.builtin_seed_failed",
+		"concern",
+		"providers.mitm.lifecycle",
+		"component",
+		"daemon",
+		"provider",
+		provider,
+		"err",
+		err,
+	)
+
+	return fmt.Errorf("builtin baseline seed for provider %q: %w", provider, err)
+}
+
+func seedBuiltinBaseline(ctx context.Context, store *capture.Store, seed wireseed.Seed) error {
+	upstream, ok := driftUpstreamForProvider(seed.Provider)
+	if !ok {
+		return seedFailure(ctx, seed.Provider, errUnknownSeedProvider)
+	}
+
+	hasShapes, err := store.HasShapes(ctx, string(upstream))
+	if err != nil {
+		return seedFailure(ctx, seed.Provider, err)
+	}
+
+	if !hasShapes {
+		if err := insertSeedShapes(ctx, store, seed, upstream); err != nil {
+			return err
+		}
+	}
+
+	baselineUpdatedAt, err := store.CurrentBaselineUpdatedAt(ctx, string(upstream))
+	if err != nil {
+		return seedFailure(ctx, seed.Provider, err)
+	}
+
+	if baselineUpdatedAt != 0 {
+		return nil
+	}
+
+	result, err := SeedBaseline(ctx, store, string(upstream), nil, nil)
+	if err != nil {
+		return seedFailure(ctx, seed.Provider, err)
+	}
+
+	slog.InfoContext(
+		ctx,
+		"mitm.baseline.builtin_seeded",
+		"concern",
+		"providers.mitm.lifecycle",
+		"component",
+		"daemon",
+		"upstream",
+		result.Upstream,
+		"flavors",
+		result.Flavors,
+		"seed_shapes_inserted",
+		!hasShapes,
+	)
+
+	return nil
+}
+
+func insertSeedShapes(
+	ctx context.Context,
+	store *capture.Store,
+	seed wireseed.Seed,
+	upstream driftUpstreamName,
+) error {
+	for _, shape := range seed.Shapes {
+		driftShape, err := seedDriftShape(ctx, seed.Provider, upstream, shape)
+		if err != nil {
+			return err
+		}
+
+		if err := store.InsertShape(ctx, driftShape); err != nil {
+			return seedFailure(ctx, seed.Provider, err)
+		}
+	}
+
+	return nil
+}
+
+func seedDriftShape(
+	ctx context.Context,
+	provider string,
+	upstream driftUpstreamName,
+	shape wireseed.Shape,
+) (capture.DriftShape, error) {
+	parsed, err := url.Parse(shape.URL)
+	if err != nil {
+		return capture.DriftShape{}, seedFailure(ctx, provider, err)
+	}
+
+	header := http.Header{}
+
+	for _, h := range shape.Headers {
+		header.Set(h.Name, h.Value)
+	}
+
+	fields := rawCaptureFields{}
+
+	for _, key := range shape.BodyKeys {
+		fields[key] = json.RawMessage("null")
+	}
+
+	model, err := json.Marshal(shape.Model)
+	if err != nil {
+		return capture.DriftShape{}, seedFailure(ctx, provider, err)
+	}
+
+	fields["model"] = model
+
+	body, err := json.Marshal(fields)
+	if err != nil {
+		return capture.DriftShape{}, seedFailure(ctx, provider, err)
+	}
+
+	input := driftCaptureInput{
+		provider:    provider,
+		method:      shape.Method,
+		path:        parsed.Path,
+		upstreamURL: shape.URL,
+		header:      header,
+		body:        body,
+	}
+
+	driftShape := buildDriftShape(input, upstream, nil)
+	driftShape.Provider = builtinSeedProvider
+
+	return driftShape, nil
+}
 
 // SeedBaselineResult reports the outcome of seeding a wire baseline from the
 // capture store's deduped shape corpus.

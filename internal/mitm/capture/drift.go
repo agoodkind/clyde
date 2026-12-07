@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"time"
 
@@ -140,6 +141,11 @@ func (s *Store) RecordCheck(check DriftCheck) {
 }
 
 func (s *Store) insertShape(ctx context.Context, shape DriftShape) {
+	_ = s.InsertShape(ctx, shape)
+}
+
+// InsertShape upserts one native-request shape synchronously.
+func (s *Store) InsertShape(ctx context.Context, shape DriftShape) error {
 	ts := shape.Timestamp.UnixNano()
 	query, args, err := sq.Insert("drift_shapes").
 		Columns(
@@ -178,20 +184,11 @@ func (s *Store) insertShape(ctx context.Context, shape DriftShape) {
 			seen_count=drift_shapes.seen_count+1`,
 		).
 		ToSql()
-	if err != nil {
-		s.log.WarnContext(
-			ctx,
-			"mitm.capture.build_shape_insert_failed",
-			"upstream",
-			shape.Upstream,
-			"err",
-			err,
-		)
-
-		return
+	if err == nil {
+		_, err = s.db.ExecContext(ctx, query, args...)
 	}
 
-	if _, err := s.db.ExecContext(ctx, query, args...); err != nil {
+	if err != nil {
 		s.log.WarnContext(
 			ctx,
 			"mitm.capture.insert_shape_failed",
@@ -200,7 +197,40 @@ func (s *Store) insertShape(ctx context.Context, shape DriftShape) {
 			"err",
 			err,
 		)
+
+		return fmt.Errorf("capture: insert shape for upstream %q: %w", shape.Upstream, err)
 	}
+
+	return nil
+}
+
+// HasShapes reports whether the corpus contains a shape for the upstream.
+func (s *Store) HasShapes(ctx context.Context, upstream string) (bool, error) {
+	if s == nil || s.rdb == nil {
+		return false, nil
+	}
+
+	query, args, err := sq.Select("1").From("drift_shapes").Where("upstream = ?", upstream).
+		Limit(
+			1,
+		).
+		ToSql()
+
+	var found int
+	if err == nil {
+		err = s.rdb.QueryRowContext(ctx, query, args...).Scan(&found)
+	}
+
+	switch {
+	case err == nil:
+		return true, nil
+	case errors.Is(err, sql.ErrNoRows):
+		return false, nil
+	}
+
+	s.log.WarnContext(ctx, "mitm.capture.query_has_shapes_failed", "upstream", upstream, "err", err)
+
+	return false, fmt.Errorf("capture: query shapes for upstream %q: %w", upstream, err)
 }
 
 func (s *Store) insertCheck(ctx context.Context, check DriftCheck) {

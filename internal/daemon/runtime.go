@@ -34,6 +34,7 @@ import (
 	"goodkind.io/clyde/internal/responsehook"
 	"goodkind.io/clyde/internal/sentinelinject"
 	"goodkind.io/clyde/internal/tokencount"
+	"goodkind.io/clyde/internal/wireseed"
 )
 
 type runtimeServices struct {
@@ -261,6 +262,24 @@ func startCaptureStore(
 
 	runtime.captureStore = store
 	runtime.addCaptureStoreCloseHook(store)
+
+	seeds := wireseed.Registry{}
+	seeds.Register(claudemitm.WireSeed)
+
+	if err := mitm.SeedBuiltinBaselines(ctx, store, seeds.Seeds()); err != nil {
+		log.WarnContext(
+			ctx,
+			"daemon.builtin_baseline_seed_failed",
+			"concern",
+			"process.daemon.lifecycle",
+			"component",
+			"daemon",
+			"err",
+			err,
+		)
+
+		return fmt.Errorf("seed builtin wire baselines: %w", err)
+	}
 
 	return nil
 }

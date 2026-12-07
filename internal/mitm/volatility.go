@@ -186,6 +186,10 @@ func newHeaderChurnTracker() *headerChurnTracker {
 }
 
 func (t *headerChurnTracker) maskChurning(upstream string, headers map[string]string) {
+	if t == nil {
+		return
+	}
+
 	for name, value := range headers {
 		if headerValueIsVolatile(value) {
 			continue

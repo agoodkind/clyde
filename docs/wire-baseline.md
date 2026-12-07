@@ -2,7 +2,9 @@
 
 When Cursor (or any Agent chat interface) sends a chat through Clyde's OpenAI Chat Completions Endpoint, the request has to leave us looking exactly like the real native client the provider expects. If our outbound request does not match their expected shape, they can reject it outright, bill it against the wrong plan, or miss the prompt cache and make every turn slower and more expensive. So Clyde learns what the provider client puts on the wire and replays it.
 
-We never hand-write that wire shape, we learn it from the genuine article. When you run real `claude` or `codex` through Clyde's MITM proxy (see [Cursor](cursor.md) for how that traffic is routed), the proxy records the request's wire shape for the baseline: the headers, the beta flags, and the body field set, with secrets and prompt stripped so that the baseline itself holds only the field set. That recording becomes a per-upstream baseline, one learned identity per model, and it keeps itself current as the real clients change. There is nothing to configure and no snapshot to maintain by hand.
+Clyde learns that wire shape from the genuine article. When you run real `claude` or `codex` through Clyde's MITM proxy (see [Cursor](cursor.md) for how that traffic is routed), the proxy records the request's wire shape for the baseline: the headers, the beta flags, and the body field set. The proxy strips secrets and prompt text before it writes the shape. That recording becomes a per-upstream baseline, one learned identity per model, and it keeps itself current as the real clients change. There is nothing to configure.
+
+A fresh install starts from a built-in seed instead of an empty baseline. [wireseed.go](../internal/providers/claude/mitmcontrib/wireseed.go) records the Claude Code request shapes captured for each model, without billing attestations or tool lists. When the daemon opens a capture store that has no Claude Code shapes, it writes those seed shapes and builds the first baseline from them. Live captures add to the same shape corpus, and each later baseline includes both the seed shapes and the learned ones.
 
 ```mermaid
 flowchart LR
@@ -41,7 +43,7 @@ A periodic check compares fresh captured traffic against the saved baseline and 
 
 ## Seeding by hand
 
-The baseline normally learns itself from live traffic. When you already have a capture and want to seed from it directly, `clyde mitm baseline seed` reads that file and writes the baseline for the upstream.
+The baseline normally learns itself from live traffic. To rebuild it right away from the shapes already in the capture store, run `clyde mitm baseline seed --upstream claude-code`.
 
 
 

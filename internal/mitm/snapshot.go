@@ -139,6 +139,7 @@ func ExtractSnapshotFromShapes(
 		opts.EnumThreshold = defaultEnumThreshold
 	}
 
+	shapes = dropSeedShapesWithLiveModels(shapes)
 	if len(shapes) == 0 {
 		return Snapshot{}, errNoSnapshotRecords
 	}
