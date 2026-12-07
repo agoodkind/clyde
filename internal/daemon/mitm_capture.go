@@ -38,6 +38,7 @@ func startCaptureWriter(
 			}
 
 			seedBuiltinBaselines(workerContext, store, log)
+			runLegacyCaptureImport(workerContext, store, log)
 			store.RunRetention(workerContext)
 		},
 	)
@@ -102,6 +103,21 @@ func seedBuiltinBaselines(ctx context.Context, store *capture.Store, log *slog.L
 		log.WarnContext(
 			ctx,
 			"daemon.builtin_baseline_seed_failed",
+			"concern",
+			"process.daemon.lifecycle",
+			"component",
+			"daemon",
+			"err",
+			err,
+		)
+	}
+}
+
+func runLegacyCaptureImport(ctx context.Context, store *capture.Store, log *slog.Logger) {
+	if err := store.RunLegacyImport(ctx); err != nil {
+		log.WarnContext(
+			ctx,
+			"mitm.capture.legacy_import_failed",
 			"concern",
 			"process.daemon.lifecycle",
 			"component",

@@ -14,12 +14,17 @@ import (
 )
 
 const (
-	stateSchemaVersion = 1
-	stateFileName      = "state.db"
+	stateTablesSchemaVersion       = 1
+	stateLegacyImportSchemaVersion = 2
+	stateSchemaVersion             = stateLegacyImportSchemaVersion
+	stateFileName                  = "state.db"
 )
 
 //go:embed state_schema.sql
 var stateSchemaSQL string
+
+//go:embed sql/state_migration_2.sql
+var stateMigration2SQL string
 
 //go:embed sql/state_attach_legacy.sql
 var stateAttachLegacySQL string
@@ -33,6 +38,11 @@ var stateLegacyTablesSQL string
 //go:embed sql/state_copy_legacy_table.sql
 var stateCopyLegacyTableSQL string
 
+type stateMigration struct {
+	version int
+	query   string
+}
+
 type legacyCopySkip string
 
 const (
@@ -43,6 +53,11 @@ const (
 )
 
 var stateTableNames = []string{"drift_shapes", "baselines", "baseline_diffs", "drift_checks"}
+
+var stateMigrations = []stateMigration{
+	{version: stateTablesSchemaVersion, query: stateSchemaSQL},
+	{version: stateLegacyImportSchemaVersion, query: stateMigration2SQL},
+}
 
 // StatePath returns the state database path inside a capture directory.
 //
@@ -114,7 +129,7 @@ func openStateWriter(
 		if err := timings.measure(
 			"apply_state_schema",
 			func() error {
-				return applyStateSchema(ctx, database, path, log)
+				return applyStateSchema(ctx, database, path, version, log)
 			},
 		); err != nil {
 			_ = database.Close()
@@ -130,11 +145,52 @@ func openStateWriter(
 	return database, nil
 }
 
-func applyStateSchema(ctx context.Context, database *sql.DB, path string, log *slog.Logger) error {
-	if _, err := database.ExecContext(ctx, stateSchemaSQL); err != nil {
-		log.WarnContext(ctx, "mitm.capture.apply_state_schema_failed", "path", path, "err", err)
+func applyStateSchema(
+	ctx context.Context,
+	database *sql.DB,
+	path string,
+	version int,
+	log *slog.Logger,
+) error {
+	for _, migration := range stateMigrations {
+		if migration.version <= version {
+			continue
+		}
 
-		return fmt.Errorf("capture: apply state schema to %s: %w", path, err)
+		if _, err := database.ExecContext(ctx, migration.query); err != nil {
+			log.WarnContext(
+				ctx,
+				"mitm.capture.apply_state_schema_failed",
+				"path",
+				path,
+				"version",
+				migration.version,
+				"err",
+				err,
+			)
+
+			return fmt.Errorf(
+				"capture: apply state schema %d to %s: %w",
+				migration.version,
+				path,
+				err,
+			)
+		}
+	}
+
+	if version == 0 {
+		return nil
+	}
+
+	return writeStateUserVersion(ctx, database, log)
+}
+
+func writeStateUserVersion(ctx context.Context, database *sql.DB, log *slog.Logger) error {
+	pragma := fmt.Sprintf("PRAGMA user_version = %d", stateSchemaVersion)
+	if _, err := database.ExecContext(ctx, pragma); err != nil {
+		log.WarnContext(ctx, "mitm.capture.write_state_user_version_failed", "err", err)
+
+		return fmt.Errorf("capture: write state user_version: %w", err)
 	}
 
 	return nil
@@ -160,17 +216,8 @@ func copyLegacyState(
 		return err
 	}
 
-	connection, err := state.Conn(ctx)
-	if err != nil {
-		log.WarnContext(ctx, "mitm.capture.reserve_state_connection_failed", "err", err)
-
-		return fmt.Errorf("capture: reserve state connection: %w", err)
-	}
-
-	defer func() { _ = connection.Close() }()
-
 	if skipReason == legacyCopyNotSkipped {
-		if err := copyLegacyTables(ctx, connection, legacyPath, log); err != nil {
+		if err := copyLegacyTables(ctx, state, legacyPath, log); err != nil {
 			return err
 		}
 	} else {
@@ -184,14 +231,7 @@ func copyLegacyState(
 		)
 	}
 
-	pragma := fmt.Sprintf("PRAGMA user_version = %d", stateSchemaVersion)
-	if _, err := connection.ExecContext(ctx, pragma); err != nil {
-		log.WarnContext(ctx, "mitm.capture.write_state_user_version_failed", "err", err)
-
-		return fmt.Errorf("capture: write state user_version: %w", err)
-	}
-
-	return nil
+	return writeStateUserVersion(ctx, state, log)
 }
 
 func legacyCopySkipReason(
@@ -234,10 +274,19 @@ func legacyCopySkipReason(
 
 func copyLegacyTables(
 	ctx context.Context,
-	connection *sql.Conn,
+	state *sql.DB,
 	legacyPath string,
 	log *slog.Logger,
 ) error {
+	connection, err := state.Conn(ctx)
+	if err != nil {
+		log.WarnContext(ctx, "mitm.capture.reserve_state_connection_failed", "err", err)
+
+		return fmt.Errorf("capture: reserve state connection: %w", err)
+	}
+
+	defer func() { _ = connection.Close() }()
+
 	if _, err := connection.ExecContext(
 		ctx,
 		stateAttachLegacySQL,
