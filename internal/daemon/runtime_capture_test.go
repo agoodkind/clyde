@@ -67,8 +67,8 @@ func TestStartRuntimeOpensCaptureStoreForAdapterIngressWithoutMITM(t *testing.T)
 		t.Fatal("capture store is nil with adapter.capture_ingress enabled and MITM disabled")
 	}
 
-	if _, err := os.Stat(dbPath); err != nil {
-		t.Fatalf("capture database: %v", err)
+	if _, err := os.Stat(filepath.Dir(dbPath)); err != nil {
+		t.Fatalf("capture database directory: %v", err)
 	}
 }
 

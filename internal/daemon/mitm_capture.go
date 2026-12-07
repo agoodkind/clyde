@@ -6,10 +6,111 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"time"
 
+	"goodkind.io/clyde/internal/clock"
 	"goodkind.io/clyde/internal/config"
+	"goodkind.io/clyde/internal/mitm"
 	"goodkind.io/clyde/internal/mitm/capture"
+	claudemitm "goodkind.io/clyde/internal/providers/claude/mitmcontrib"
+	"goodkind.io/clyde/internal/wireseed"
 )
+
+func startCaptureWriter(
+	ctx context.Context,
+	runtime *runtimeServices,
+	cfg *config.Config,
+	log *slog.Logger,
+) {
+	store := runtime.captureStore
+	if store == nil {
+		return
+	}
+
+	runtime.startWorker(
+		ctx,
+		log,
+		"capture_store.writer",
+		"mitm.capture.writer_panic",
+		func(workerContext context.Context) {
+			if !openCaptureWriter(workerContext, store, cfg, log) {
+				return
+			}
+
+			seedBuiltinBaselines(workerContext, store, log)
+			store.RunRetention(workerContext)
+		},
+	)
+}
+
+func openCaptureWriter(
+	ctx context.Context,
+	store *capture.Store,
+	cfg *config.Config,
+	log *slog.Logger,
+) bool {
+	waitStartedAt := clock.Now()
+	deadline := time.NewTimer(predecessorExitMaxWait)
+	defer deadline.Stop()
+
+	predecessorExited := awaitSupervisedPredecessorExit(ctx, log, deadline.C)
+	waited := clock.Since(waitStartedAt)
+	if ctx.Err() != nil {
+		return false
+	}
+
+	if err := store.StartWriter(ctx); err != nil {
+		log.ErrorContext(
+			ctx,
+			"mitm.capture.writer_start_failed",
+			"concern",
+			"process.daemon.lifecycle",
+			"component",
+			"daemon",
+			"db_path",
+			cfg.MITM.CaptureStore.DBPath,
+			"err",
+			err,
+		)
+
+		return false
+	}
+
+	log.InfoContext(
+		ctx,
+		"mitm.capture.writer_started",
+		"concern",
+		"process.daemon.lifecycle",
+		"component",
+		"daemon",
+		"db_path",
+		cfg.MITM.CaptureStore.DBPath,
+		"waited_ms",
+		waited.Milliseconds(),
+		"predecessor_exited",
+		predecessorExited,
+	)
+
+	return true
+}
+
+func seedBuiltinBaselines(ctx context.Context, store *capture.Store, log *slog.Logger) {
+	seeds := wireseed.Registry{}
+	seeds.Register(claudemitm.WireSeed)
+
+	if err := mitm.SeedBuiltinBaselines(ctx, store, seeds.Seeds()); err != nil {
+		log.WarnContext(
+			ctx,
+			"daemon.builtin_baseline_seed_failed",
+			"concern",
+			"process.daemon.lifecycle",
+			"component",
+			"daemon",
+			"err",
+			err,
+		)
+	}
+}
 
 // openMITMCaptureStore maps the typed capture-store config into the capture
 // package's Config and opens the shared SQLite sink on the daemon-lifetime

@@ -718,6 +718,10 @@ func (s *controlServer) SeedBaseline(
 			err,
 		)
 
+		if errors.Is(err, capture.ErrWriterNotReady) {
+			return nil, status.Error(codes.FailedPrecondition, "capture writer not started")
+		}
+
 		return nil, status.Errorf(codes.InvalidArgument, "seed baseline: %v", err)
 	}
 

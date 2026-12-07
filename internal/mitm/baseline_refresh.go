@@ -2,6 +2,7 @@ package mitm
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"strings"
@@ -164,18 +165,23 @@ func initializeBaseline(
 		ExtraFlavors:   nil,
 		FlavorReports:  nil,
 	}
-	if err := putBaseline(
-		ctx,
-		store,
-		outcome.Upstream,
-		candidate,
-		report,
-		outcome.StartedAt,
-	); err != nil {
-		return outcome, err
+	err := putBaseline(ctx, store, outcome.Upstream, candidate, report, outcome.StartedAt)
+
+	return skipUnstartedWriter(outcome, err)
+}
+
+func skipUnstartedWriter(
+	outcome BaselineRefreshOutcome,
+	err error,
+) (BaselineRefreshOutcome, error) {
+	if errors.Is(err, capture.ErrWriterNotReady) {
+		outcome.Created = false
+		outcome.Updated = false
+
+		return outcome, nil
 	}
 
-	return outcome, nil
+	return outcome, err
 }
 
 func updateBaselineIfDiverged(
@@ -199,18 +205,9 @@ func updateBaselineIfDiverged(
 		Summary:   outcome.Summary,
 	})
 	outcome.Updated = true
-	if err := putBaseline(
-		ctx,
-		store,
-		outcome.Upstream,
-		candidate,
-		report,
-		outcome.StartedAt,
-	); err != nil {
-		return outcome, err
-	}
+	err := putBaseline(ctx, store, outcome.Upstream, candidate, report, outcome.StartedAt)
 
-	return outcome, nil
+	return skipUnstartedWriter(outcome, err)
 }
 
 // putBaseline serializes the candidate snapshot, flattens the diff report into
@@ -248,6 +245,19 @@ func putBaseline(
 		Diffs:     diffs,
 	}
 	if err := store.PutBaseline(ctx, change); err != nil {
+		if errors.Is(err, capture.ErrWriterNotReady) {
+			slog.DebugContext(
+				ctx,
+				"mitm.baseline.writer_not_ready",
+				"concern",
+				"providers.mitm.wire",
+				"upstream",
+				upstream,
+			)
+
+			return fmt.Errorf("baseline refresh: put baseline: %w", err)
+		}
+
 		slog.WarnContext(
 			ctx,
 			"mitm.baseline.put_baseline_failed",
