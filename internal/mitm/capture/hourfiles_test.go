@@ -2,8 +2,11 @@ package capture
 
 import (
 	"context"
+	"log/slog"
+	"os"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -64,7 +67,7 @@ func TestInsertRotatesToNewHourFile(t *testing.T) {
 		t.Fatalf("Close: %v", err)
 	}
 
-	files, err := listHourFiles(directory)
+	files, err := listHourFiles(directory, slog.Default())
 	if err != nil {
 		t.Fatalf("listHourFiles: %v", err)
 	}
@@ -168,5 +171,73 @@ func TestReloadAfterRotationKeepsCurrentHourRows(t *testing.T) {
 
 	if requestCount != 3 {
 		t.Fatalf("requests after reload and retention = %d, want 3", requestCount)
+	}
+}
+
+func TestRetentionKeepsOpenHourFileAfterClockStepsBack(t *testing.T) {
+	laterHour := time.Date(2026, time.December, 6, 11, 0, 0, 0, time.UTC)
+	earlierHour := laterHour.Add(-time.Hour)
+	clock := &steppedClock{mu: sync.Mutex{}, current: laterHour.Add(5 * time.Minute), upcoming: nil}
+	var store *Store
+	var checkLock, lockChecked, lockFree atomic.Bool
+	now := func() time.Time {
+		if checkLock.CompareAndSwap(true, false) {
+			lockChecked.Store(true)
+			if store.segmentMu.TryLock() {
+				lockFree.Store(true)
+				store.segmentMu.Unlock()
+			}
+		}
+
+		return clock.Now()
+	}
+	directory := t.TempDir()
+	opened, err := Open(
+		context.Background(),
+		Config{
+			DBPath:            filepath.Join(directory, "capture.db"),
+			Dir:               directory,
+			Now:               now,
+			RetentionResolved: true,
+			RetentionMaxAge:   7 * 24 * time.Hour,
+			RetentionMaxBytes: 1,
+			RetentionInterval: time.Hour,
+		},
+		slog.New(slog.DiscardHandler),
+	)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+
+	if err := opened.StartWriter(context.Background()); err != nil {
+		t.Fatalf("StartWriter: %v", err)
+	}
+
+	t.Cleanup(func() { _ = opened.Close(context.Background(), "test cleanup") })
+	store = opened
+	laterPath := store.CurrentSegmentPath()
+	clock.set(earlierHour.Add(50 * time.Minute))
+	if err := store.rotateSegment(context.Background(), earlierHour); err != nil {
+		t.Fatalf("rotate to the earlier hour: %v", err)
+	}
+
+	earlierPath := store.CurrentSegmentPath()
+	checkLock.Store(true)
+	if err := store.pruneHourFiles(context.Background()); err != nil {
+		t.Fatalf("pruneHourFiles: %v", err)
+	}
+
+	if !lockChecked.Load() || lockFree.Load() {
+		t.Fatalf(
+			"segment lock checked = %t, free during deletion = %t, want checked and held",
+			lockChecked.Load(),
+			lockFree.Load(),
+		)
+	}
+
+	for _, path := range []string{earlierPath, laterPath} {
+		if _, err := os.Stat(path); err != nil {
+			t.Fatalf("hour file %s after retention: %v", path, err)
+		}
 	}
 }

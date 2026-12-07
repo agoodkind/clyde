@@ -18,7 +18,7 @@ const (
 	currentFileOverLimitInterval = time.Hour
 )
 
-var databaseFileSuffixes = []string{"", "-wal", "-shm"}
+var databaseFileSuffixes = []string{"-wal", "-shm", ""}
 
 // RunRetention performs bounded maintenance until ctx or Close stops it.
 // The caller owns the worker and must join it before closing the store.
@@ -67,14 +67,15 @@ func (s *Store) prune(ctx context.Context) bool {
 
 func (s *Store) pruneHourFiles(ctx context.Context) error {
 	s.segmentMu.RLock()
+	defer s.segmentMu.RUnlock()
+
 	openHour := s.segmentHour
 	openPath := s.segmentPath
-	s.segmentMu.RUnlock()
 	if openPath == "" {
 		return nil
 	}
 
-	files, err := listHourFiles(s.cfg.Dir)
+	files, err := listHourFiles(s.cfg.Dir, s.log)
 	if err != nil {
 		return err
 	}
@@ -95,7 +96,7 @@ func (s *Store) pruneHourFiles(ctx context.Context) error {
 		return nil
 	}
 
-	total, err := captureFilesBytes(s.cfg.Dir)
+	total, err := captureFilesBytes(s.cfg.Dir, s.log)
 	if err != nil {
 		return err
 	}
@@ -148,7 +149,7 @@ func (s *Store) deleteExpiredHourFiles(
 }
 
 func (s *Store) deleteHourFile(ctx context.Context, file hourFile, reason string) (int64, error) {
-	size, err := databaseFilesBytes(file.Path)
+	size, err := databaseFilesBytes(file.Path, s.log)
 	if err != nil {
 		return 0, err
 	}
@@ -199,19 +200,19 @@ func (s *Store) reportCurrentFileOverLimit(ctx context.Context, openPath string,
 	)
 }
 
-func captureFilesBytes(dir string) (int64, error) {
-	files, err := listHourFiles(dir)
+func captureFilesBytes(dir string, log *slog.Logger) (int64, error) {
+	files, err := listHourFiles(dir, log)
 	if err != nil {
 		return 0, err
 	}
 
-	total, err := databaseFilesBytes(StatePath(dir))
+	total, err := databaseFilesBytes(StatePath(dir), log)
 	if err != nil {
 		return 0, err
 	}
 
 	for _, file := range files {
-		size, err := databaseFilesBytes(file.Path)
+		size, err := databaseFilesBytes(file.Path, log)
 		if err != nil {
 			return 0, err
 		}
@@ -222,7 +223,7 @@ func captureFilesBytes(dir string) (int64, error) {
 	return total, nil
 }
 
-func databaseFilesBytes(path string) (int64, error) {
+func databaseFilesBytes(path string, log *slog.Logger) (int64, error) {
 	var total int64
 
 	for _, suffix := range databaseFileSuffixes {
@@ -232,7 +233,7 @@ func databaseFilesBytes(path string) (int64, error) {
 		}
 
 		if err != nil {
-			slog.Warn("mitm.capture.retention_stat_failed", "path", path+suffix, "err", err)
+			log.Warn("mitm.capture.retention_stat_failed", "path", path+suffix, "err", err)
 
 			return 0, fmt.Errorf("capture: stat %s: %w", path+suffix, err)
 		}

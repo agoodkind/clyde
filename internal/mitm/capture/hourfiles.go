@@ -57,7 +57,7 @@ func parseHourFileName(name string) (time.Time, bool) {
 	return hour, true
 }
 
-func listHourFiles(dir string) ([]hourFile, error) {
+func listHourFiles(dir string, log *slog.Logger) ([]hourFile, error) {
 	directory := hourFileDirectory(dir)
 	entries, err := os.ReadDir(directory)
 	if errors.Is(err, fs.ErrNotExist) {
@@ -65,7 +65,7 @@ func listHourFiles(dir string) ([]hourFile, error) {
 	}
 
 	if err != nil {
-		slog.Warn("mitm.capture.list_hour_files_failed", "path", directory, "err", err)
+		log.Warn("mitm.capture.list_hour_files_failed", "path", directory, "err", err)
 
 		return nil, fmt.Errorf("capture: list hour files in %s: %w", directory, err)
 	}
@@ -97,7 +97,7 @@ func listHourFiles(dir string) ([]hourFile, error) {
 //	<dir>/capture/capture-2026120611.db
 //	<dir>/capture/capture-2026120610.db
 func SegmentPaths(dir string) ([]string, error) {
-	files, err := listHourFiles(dir)
+	files, err := listHourFiles(dir, slog.Default())
 	if err != nil {
 		return nil, err
 	}
@@ -189,13 +189,28 @@ func (s *Store) openSegment(
 
 func (s *Store) useSegment(ctx context.Context, database *sql.DB, hour time.Time, path string) {
 	s.segmentMu.Lock()
+	previous, previousPath := s.swapSegment(database, hour, path)
+	s.segmentMu.Unlock()
+
+	s.releasePreviousSegment(ctx, path, previous, previousPath)
+}
+
+func (s *Store) swapSegment(database *sql.DB, hour time.Time, path string) (*sql.DB, string) {
 	previous := s.db
 	previousPath := s.segmentPath
 	s.db = database
 	s.segmentHour = hour
 	s.segmentPath = path
-	s.segmentMu.Unlock()
 
+	return previous, previousPath
+}
+
+func (s *Store) releasePreviousSegment(
+	ctx context.Context,
+	path string,
+	previous *sql.DB,
+	previousPath string,
+) {
 	s.pointReadPool(ctx, path)
 	if previous == nil {
 		return
@@ -219,12 +234,18 @@ func (s *Store) useSegment(ctx context.Context, database *sql.DB, hour time.Time
 
 func (s *Store) rotateSegment(ctx context.Context, hour time.Time) error {
 	timings := &openTimings{steps: nil}
+	s.segmentMu.Lock()
 	database, path, err := s.openSegment(ctx, hour, timings)
 	if err != nil {
+		s.segmentMu.Unlock()
+
 		return err
 	}
 
-	s.useSegment(ctx, database, hour, path)
+	previous, previousPath := s.swapSegment(database, hour, path)
+	s.segmentMu.Unlock()
+
+	s.releasePreviousSegment(ctx, path, previous, previousPath)
 	timings.log(ctx, s.log, path)
 
 	return nil
