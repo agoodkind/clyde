@@ -66,6 +66,10 @@ func TestProxyHTTPCapturePersistsExchangeToStore(t *testing.T) {
 		t.Fatalf("open capture store: %v", err)
 	}
 
+	if err := store.StartWriter(context.Background()); err != nil {
+		t.Fatalf("start capture writer: %v", err)
+	}
+
 	proxy := newHTTPProxyForCaptureTest(t, captureDir, store, upstream)
 	req := httptest.NewRequest(
 		http.MethodPost,
@@ -194,6 +198,10 @@ func TestRecordCaptureStoreDecodesCursorBidiBodiesAcrossCapturePaths(t *testing.
 	)
 	if err != nil {
 		t.Fatalf("open capture store: %v", err)
+	}
+
+	if err := store.StartWriter(context.Background()); err != nil {
+		t.Fatalf("start capture writer: %v", err)
 	}
 
 	t.Cleanup(func() { _ = store.Close(context.Background(), "test cleanup") })
@@ -345,6 +353,10 @@ func TestProxyHTTPCaptureForwardsGzipBytesIntactWhileDecodingForStore(t *testing
 		t.Fatalf("open capture store: %v", err)
 	}
 
+	if err := store.StartWriter(context.Background()); err != nil {
+		t.Fatalf("start capture writer: %v", err)
+	}
+
 	proxy := newHTTPProxyForCaptureTest(t, captureDir, store, upstream)
 	req := httptest.NewRequest(
 		http.MethodPost,
@@ -433,6 +445,10 @@ func TestFinalizePlainHTTPCaptureUsesSnapshotCaptureRulesForStoreConcern(t *test
 	)
 	if err != nil {
 		t.Fatalf("open capture store: %v", err)
+	}
+
+	if err := store.StartWriter(context.Background()); err != nil {
+		t.Fatalf("start capture writer: %v", err)
 	}
 
 	proxy := newHTTPProxyForCaptureTest(t, captureDir, store, upstream)

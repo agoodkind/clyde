@@ -20,6 +20,10 @@ func TestBaselineOperationsUseOlderShapes(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	if err := writer.StartWriter(ctx); err != nil {
+		t.Fatalf("start capture writer: %v", err)
+	}
+
 	writer.RecordShape(capture.DriftShape{
 		Timestamp:      time.Now().AddDate(0, -1, 0),
 		Provider:       "claude",
@@ -35,6 +39,10 @@ func TestBaselineOperationsUseOlderShapes(t *testing.T) {
 	store, err := capture.Open(ctx, cfg, nil)
 	if err != nil {
 		t.Fatal(err)
+	}
+
+	if err := store.StartWriter(ctx); err != nil {
+		t.Fatalf("start capture writer: %v", err)
 	}
 
 	t.Cleanup(func() { _ = store.Close(context.Background(), "test cleanup") })

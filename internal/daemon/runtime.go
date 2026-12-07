@@ -264,6 +264,21 @@ func startCaptureStore(
 	runtime.captureStore = store
 	runtime.addCaptureStoreCloseHook(store)
 
+	if err := store.StartWriter(ctx); err != nil {
+		log.WarnContext(
+			ctx,
+			"daemon.capture_writer_start_failed",
+			"concern",
+			"process.daemon.lifecycle",
+			"component",
+			"daemon",
+			"err",
+			err,
+		)
+
+		return fmt.Errorf("start capture writer: %w", err)
+	}
+
 	seeds := wireseed.Registry{}
 	seeds.Register(claudemitm.WireSeed)
 

@@ -527,8 +527,14 @@ func TestHardResetUsesNativeInstallerAndPreservesProtectedFiles(t *testing.T) {
 		capture.Config{DBPath: cfg.MITM.CaptureStore.DBPath},
 		slog.New(slog.NewTextHandler(io.Discard, nil)),
 	)
-	if err == nil {
-		_ = store.Close(t.Context(), "reset test")
+	if err != nil {
+		t.Fatalf("open read handles: %v", err)
+	}
+
+	writerErr := store.StartWriter(t.Context())
+	_ = store.Close(t.Context(), "reset test")
+
+	if writerErr == nil {
 		t.Fatal("old fixture database unexpectedly decoded")
 	}
 
@@ -655,6 +661,10 @@ func TestHardResetUsesNativeInstallerAndPreservesProtectedFiles(t *testing.T) {
 	)
 	if err != nil {
 		t.Fatalf("fresh store creation: %v", err)
+	}
+
+	if err := store.StartWriter(t.Context()); err != nil {
+		t.Fatalf("fresh store writer start: %v", err)
 	}
 
 	if err := store.Close(t.Context(), "reset test"); err != nil {

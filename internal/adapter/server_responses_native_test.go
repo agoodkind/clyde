@@ -570,6 +570,10 @@ func TestNativeCodexResponsesZstdCapturesDecodedRedactedCopies(t *testing.T) {
 		t.Fatalf("capture.Open: %v", err)
 	}
 
+	if err := store.StartWriter(context.Background()); err != nil {
+		t.Fatalf("start capture writer: %v", err)
+	}
+
 	srv := newNativeResponsesServerWithCapture(t, upstream.URL, &nativeRawRefreshAuth{}, store)
 	request := httptest.NewRequest(
 		http.MethodPost,
@@ -829,6 +833,10 @@ func TestNativeCodexResponsesCapturesFourRedactedStages(t *testing.T) {
 	store, err := capture.Open(context.Background(), capture.Config{DBPath: dbPath}, nil)
 	if err != nil {
 		t.Fatalf("capture.Open: %v", err)
+	}
+
+	if err := store.StartWriter(context.Background()); err != nil {
+		t.Fatalf("start capture writer: %v", err)
 	}
 
 	auth := &nativeCaptureAuth{token: configuredOAuth, accountID: configuredAccount}

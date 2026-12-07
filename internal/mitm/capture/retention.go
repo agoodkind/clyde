@@ -15,6 +15,11 @@ import (
 // RunRetention performs bounded maintenance until ctx or Close stops it.
 // The caller owns the worker and must join it before closing the store.
 func (s *Store) RunRetention(ctx context.Context) {
+	if !s.WriterReady() {
+		s.log.WarnContext(ctx, "mitm.capture.retention_writer_not_ready")
+		return
+	}
+
 	if err := s.prepareRetention(ctx); err != nil {
 		s.log.ErrorContext(ctx, "mitm.capture.retention_state_failed", "err", err)
 		return

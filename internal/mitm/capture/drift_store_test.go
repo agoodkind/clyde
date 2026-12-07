@@ -4,11 +4,78 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
+	"path/filepath"
 	"testing"
 	"time"
 
 	"goodkind.io/clyde/internal/mitm/capture"
 )
+
+func openUnstartedStore(t *testing.T) *capture.Store {
+	t.Helper()
+
+	path := filepath.Join(t.TempDir(), "capture.db")
+	store, err := capture.Open(context.Background(), capture.Config{DBPath: path}, nil)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+
+	t.Cleanup(func() { _ = store.Close(context.Background(), "test cleanup") })
+
+	return store
+}
+
+func TestPutBaselineBeforeStartWriterReturnsErrWriterNotReady(t *testing.T) {
+	store := openUnstartedStore(t)
+
+	err := store.PutBaseline(
+		context.Background(),
+		capture.BaselineChange{
+			Upstream:  "claude",
+			Snapshot:  json.RawMessage(`{}`),
+			Timestamp: time.Now(),
+		},
+	)
+	if !errors.Is(err, capture.ErrWriterNotReady) {
+		t.Fatalf("PutBaseline error = %v, want ErrWriterNotReady", err)
+	}
+
+	err = store.InsertShape(context.Background(), capture.DriftShape{Upstream: "claude"})
+	if !errors.Is(err, capture.ErrWriterNotReady) {
+		t.Fatalf("InsertShape error = %v, want ErrWriterNotReady", err)
+	}
+}
+
+func TestDriftReadsBeforeStartWriterReturnEmpty(t *testing.T) {
+	store := openUnstartedStore(t)
+	ctx := context.Background()
+
+	snapshot, found, err := store.CurrentBaseline(ctx, "claude")
+	if err != nil || found || snapshot != nil {
+		t.Fatalf("CurrentBaseline = %s, %v, %v", snapshot, found, err)
+	}
+
+	updatedAt, err := store.CurrentBaselineUpdatedAt(ctx, "claude")
+	if err != nil || updatedAt != 0 {
+		t.Fatalf("CurrentBaselineUpdatedAt = %d, %v", updatedAt, err)
+	}
+
+	hasShapes, err := store.HasShapes(ctx, "claude")
+	if err != nil || hasShapes {
+		t.Fatalf("HasShapes = %v, %v", hasShapes, err)
+	}
+
+	shapes, err := store.ShapesForUpstream(ctx, "claude")
+	if err != nil || len(shapes) != 0 {
+		t.Fatalf("ShapesForUpstream = %d, %v", len(shapes), err)
+	}
+
+	diffs, err := store.BaselineDiffs(ctx, "claude")
+	if err != nil || len(diffs) != 0 {
+		t.Fatalf("BaselineDiffs = %d, %v", len(diffs), err)
+	}
+}
 
 // waitForShapeCount polls a fresh verifier connection until drift_shapes holds
 // at least want rows for the upstream, so a test can assert against the

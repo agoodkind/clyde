@@ -88,6 +88,10 @@ func TestProviderHTTP3InterceptsAndCapturesStreamingRequest(t *testing.T) {
 		t.Fatalf("open capture store: %v", err)
 	}
 
+	if err := store.StartWriter(context.Background()); err != nil {
+		t.Fatalf("start capture writer: %v", err)
+	}
+
 	proxy := startHTTP3MITMTestProxy(t, captureDir, providerHost, upstream, store)
 	// The HTTP/3 client closes before the proxy drains its tunnels.
 	t.Cleanup(proxy.shutdown)

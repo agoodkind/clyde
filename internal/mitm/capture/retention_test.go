@@ -31,6 +31,10 @@ func openRetentionStore(t *testing.T, cfg capture.Config) *retentionTestStore {
 		t.Fatal(err)
 	}
 
+	if err := store.StartWriter(context.Background()); err != nil {
+		t.Fatalf("start capture writer: %v", err)
+	}
+
 	t.Cleanup(func() { _ = store.Close(context.Background(), "test cleanup") })
 
 	return &retentionTestStore{Store: store, path: cfg.DBPath}
@@ -366,6 +370,10 @@ func TestRetentionDefersPinnedReaderWithoutBlockingAndResumes(t *testing.T) {
 	)
 	if err != nil {
 		t.Fatal(err)
+	}
+
+	if err := opened.StartWriter(context.Background()); err != nil {
+		t.Fatalf("start capture writer: %v", err)
 	}
 
 	store := &retentionTestStore{Store: opened, path: databasePath}

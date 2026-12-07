@@ -239,6 +239,10 @@ func historyProbeWriteCapture(
 		t.Fatalf("The test could not open the capture store with capture.Open: %v", err)
 	}
 
+	if err := store.StartWriter(context.Background()); err != nil {
+		t.Fatalf("start capture writer: %v", err)
+	}
+
 	for _, exchange := range exchanges {
 		historyProbeRecord(t, store, exchange)
 	}

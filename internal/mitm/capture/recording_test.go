@@ -137,6 +137,10 @@ func openRecordingStore(t *testing.T, configuration capture.Config) *capture.Sto
 		t.Fatal(err)
 	}
 
+	if err := store.StartWriter(context.Background()); err != nil {
+		t.Fatalf("start capture writer: %v", err)
+	}
+
 	t.Cleanup(func() { _ = store.Close(context.Background(), "test cleanup") })
 
 	return store

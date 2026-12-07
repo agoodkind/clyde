@@ -655,6 +655,10 @@ func TestResponsesPassthroughCapturesIngressAndSanitizedEgress(t *testing.T) {
 		t.Fatalf("open capture store: %v", err)
 	}
 
+	if err := store.StartWriter(context.Background()); err != nil {
+		t.Fatalf("start capture writer: %v", err)
+	}
+
 	storeClosed := false
 	t.Cleanup(func() {
 		if !storeClosed {
@@ -900,6 +904,10 @@ func TestPassthroughWithoutRecordingPreservesStreamUsage(t *testing.T) {
 	)
 	if err != nil {
 		t.Fatalf("open capture store: %v", err)
+	}
+
+	if err := store.StartWriter(context.Background()); err != nil {
+		t.Fatalf("start capture writer: %v", err)
 	}
 
 	t.Cleanup(func() { _ = store.Close(context.Background(), "test cleanup") })
@@ -1965,6 +1973,10 @@ func TestStructuredOutputRetryFailureCapturesMatchingAttemptsAndUsesBoundary(t *
 		t.Fatalf("open capture store: %v", err)
 	}
 
+	if err := store.StartWriter(context.Background()); err != nil {
+		t.Fatalf("start capture writer: %v", err)
+	}
+
 	storeClosed := false
 	t.Cleanup(func() {
 		if !storeClosed {
@@ -2084,6 +2096,10 @@ func TestStructuredOutputRetryTransportFailureCapturesRequestAttempt(t *testing.
 	store, err := capture.Open(context.Background(), capture.Config{DBPath: dbPath}, nil)
 	if err != nil {
 		t.Fatalf("open capture store: %v", err)
+	}
+
+	if err := store.StartWriter(context.Background()); err != nil {
+		t.Fatalf("start capture writer: %v", err)
 	}
 
 	storeClosed := false
@@ -2243,6 +2259,10 @@ func TestResponsesPassthroughPrimaryTransportFailureCapturesSafeAttempt(t *testi
 		t.Fatalf("open capture store: %v", err)
 	}
 
+	if err := store.StartWriter(context.Background()); err != nil {
+		t.Fatalf("start capture writer: %v", err)
+	}
+
 	storeClosed := false
 	t.Cleanup(func() {
 		if !storeClosed {
@@ -2368,6 +2388,10 @@ func TestResponsesPassthroughBodyReadFailureCapturesPartialResponse(t *testing.T
 		t.Fatalf("open capture store: %v", err)
 	}
 
+	if err := store.StartWriter(context.Background()); err != nil {
+		t.Fatalf("start capture writer: %v", err)
+	}
+
 	storeClosed := false
 	t.Cleanup(func() {
 		if !storeClosed {
@@ -2445,6 +2469,10 @@ func TestStructuredOutputRetryBodyReadFailureCapturesPartialResponse(t *testing.
 	store, err := capture.Open(context.Background(), capture.Config{DBPath: dbPath}, nil)
 	if err != nil {
 		t.Fatalf("open capture store: %v", err)
+	}
+
+	if err := store.StartWriter(context.Background()); err != nil {
+		t.Fatalf("start capture writer: %v", err)
 	}
 
 	storeClosed := false

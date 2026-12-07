@@ -3,8 +3,10 @@ package capture
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"net/http"
+	"os"
 	"path/filepath"
 	"strconv"
 	"sync"
@@ -21,6 +23,10 @@ func openTestStore(t *testing.T, cfg Config) *Store {
 	store, err := Open(context.Background(), cfg, nil)
 	if err != nil {
 		t.Fatalf("Open: %v", err)
+	}
+
+	if err := store.StartWriter(context.Background()); err != nil {
+		t.Fatalf("StartWriter: %v", err)
 	}
 
 	t.Cleanup(func() { _ = store.Close(context.Background(), "test cleanup") })
@@ -500,7 +506,50 @@ func TestOpenAddsDecodedTablesToExistingCaptureDatabase(t *testing.T) {
 	}
 }
 
-func TestOpenOnCurrentSchemaDoesNotWaitForWriter(t *testing.T) {
+func TestRecordBeforeStartWriterPersistsAfterStart(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "capture.db")
+	store, err := Open(context.Background(), Config{DBPath: path}, nil)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+
+	t.Cleanup(func() { _ = store.Close(context.Background(), "test cleanup") })
+
+	store.Record(Record{
+		Timestamp: time.Now(),
+		Client:    "cursor",
+		Host:      "api.anthropic.com",
+		Method:    "POST",
+		Path:      "/v1/messages",
+		Status:    200,
+		RequestID: "req-before-writer",
+	})
+
+	if _, statErr := os.Stat(path); !errors.Is(statErr, os.ErrNotExist) {
+		t.Fatalf("capture file exists before StartWriter: %v", statErr)
+	}
+
+	if err := store.StartWriter(context.Background()); err != nil {
+		t.Fatalf("StartWriter: %v", err)
+	}
+
+	if err := store.Close(context.Background(), "test"); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+
+	verifier := openVerifier(t, path)
+
+	var count int
+	if err := verifier.QueryRow(`SELECT count(*) FROM requests`).Scan(&count); err != nil {
+		t.Fatalf("count requests: %v", err)
+	}
+
+	if count != 1 {
+		t.Fatalf("requests rows = %d, want 1", count)
+	}
+}
+
+func TestStartWriterOnCurrentSchemaDoesNotWaitForWriter(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "capture.db")
 	first := openTestStore(t, Config{DBPath: path, InitializeRetention: false})
 	if err := first.Close(context.Background(), "test"); err != nil {
@@ -526,6 +575,10 @@ func TestOpenOnCurrentSchemaDoesNotWaitForWriter(t *testing.T) {
 	second, err := Open(ctx, Config{DBPath: path, InitializeRetention: false}, nil)
 	if err != nil {
 		t.Fatalf("Open with the write lock taken by another connection: %v", err)
+	}
+
+	if err := second.StartWriter(ctx); err != nil {
+		t.Fatalf("StartWriter with the write lock taken by another connection: %v", err)
 	}
 
 	if elapsed := time.Since(started); elapsed > time.Second {

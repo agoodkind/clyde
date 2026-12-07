@@ -859,6 +859,10 @@ func TestStreamEvents_egressCaptureDoesNotAbortScan(t *testing.T) {
 		t.Fatalf("open capture store: %v", err)
 	}
 
+	if err := store.StartWriter(context.Background()); err != nil {
+		t.Fatalf("start capture writer: %v", err)
+	}
+
 	t.Cleanup(func() { _ = store.Close(context.Background(), "test cleanup") })
 	seedBaselineIntoStore(t, store)
 	hc := &http.Client{Transport: &rewriteMessagesHost{serverURL: srvURL}}

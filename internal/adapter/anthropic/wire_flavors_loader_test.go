@@ -292,6 +292,10 @@ func TestLoaderMissingBaselineReturnsSentinel(t *testing.T) {
 		t.Fatalf("open store: %v", err)
 	}
 
+	if err := store.StartWriter(context.Background()); err != nil {
+		t.Fatalf("start capture writer: %v", err)
+	}
+
 	t.Cleanup(func() { _ = store.Close(context.Background(), "test cleanup") })
 
 	if _, err := newWireFlavorsLoader().Load(context.Background(), store); !errors.Is(

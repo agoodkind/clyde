@@ -23,6 +23,10 @@ func TestWireSeedGivesEveryModelAnInteractiveFlavor(t *testing.T) {
 		t.Fatalf("open capture store: %v", err)
 	}
 
+	if err := store.StartWriter(ctx); err != nil {
+		t.Fatalf("start capture writer: %v", err)
+	}
+
 	t.Cleanup(func() { _ = store.Close(ctx, "test cleanup") })
 
 	seed := claudemitm.WireSeed()

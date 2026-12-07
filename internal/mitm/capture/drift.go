@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
+	"strings"
 	"time"
 
 	sq "github.com/Masterminds/squirrel"
@@ -141,11 +143,20 @@ func (s *Store) RecordCheck(check DriftCheck) {
 }
 
 func (s *Store) insertShape(ctx context.Context, shape DriftShape) {
-	_ = s.InsertShape(ctx, shape)
+	_ = s.writeShape(ctx, shape)
 }
 
 // InsertShape upserts one native-request shape synchronously.
 func (s *Store) InsertShape(ctx context.Context, shape DriftShape) error {
+	if !s.WriterReady() {
+		s.log.WarnContext(ctx, "mitm.capture.insert_shape_writer_not_ready")
+		return ErrWriterNotReady
+	}
+
+	return s.writeShape(ctx, shape)
+}
+
+func (s *Store) writeShape(ctx context.Context, shape DriftShape) error {
 	ts := shape.Timestamp.UnixNano()
 	query, args, err := sq.Insert("drift_shapes").
 		Columns(
@@ -206,7 +217,7 @@ func (s *Store) InsertShape(ctx context.Context, shape DriftShape) error {
 
 // HasShapes reports whether the corpus contains a shape for the upstream.
 func (s *Store) HasShapes(ctx context.Context, upstream string) (bool, error) {
-	if s == nil || s.rdb == nil {
+	if s == nil || s.rdb == nil || !s.databaseFileExists() {
 		return false, nil
 	}
 
@@ -224,7 +235,7 @@ func (s *Store) HasShapes(ctx context.Context, upstream string) (bool, error) {
 	switch {
 	case err == nil:
 		return true, nil
-	case errors.Is(err, sql.ErrNoRows):
+	case errors.Is(err, sql.ErrNoRows), s.isMissingDatabase(err):
 		return false, nil
 	}
 
@@ -275,6 +286,11 @@ func (s *Store) insertCheck(ctx context.Context, check DriftCheck) {
 func (s *Store) PutBaseline(ctx context.Context, change BaselineChange) error {
 	if s == nil {
 		return fmt.Errorf("capture: PutBaseline on nil store")
+	}
+
+	if !s.WriterReady() {
+		s.log.WarnContext(ctx, "mitm.capture.put_baseline_writer_not_ready")
+		return ErrWriterNotReady
 	}
 
 	ts := change.Timestamp.UnixNano()
@@ -372,7 +388,7 @@ func (s *Store) ShapesForUpstream(
 	ctx context.Context,
 	upstream string,
 ) ([]DriftShape, error) {
-	if s == nil || s.rdb == nil {
+	if s == nil || s.rdb == nil || !s.databaseFileExists() {
 		return nil, nil
 	}
 
@@ -390,6 +406,10 @@ func (s *Store) ShapesForUpstream(
 	}
 
 	rows, err := s.rdb.QueryContext(ctx, query, args...)
+	if s.isMissingDatabase(err) {
+		return nil, nil
+	}
+
 	if err != nil {
 		s.log.WarnContext(
 			ctx,
@@ -451,7 +471,7 @@ func (s *Store) CurrentBaseline(
 	ctx context.Context,
 	upstream string,
 ) (json.RawMessage, bool, error) {
-	if s == nil || s.rdb == nil {
+	if s == nil || s.rdb == nil || !s.databaseFileExists() {
 		return nil, false, nil
 	}
 
@@ -465,7 +485,7 @@ func (s *Store) CurrentBaseline(
 
 	var snapshot string
 	switch err := s.rdb.QueryRowContext(ctx, query, args...).Scan(&snapshot); {
-	case err == sql.ErrNoRows:
+	case err == sql.ErrNoRows, s.isMissingDatabase(err):
 		return nil, false, nil
 	case err != nil:
 		s.log.WarnContext(
@@ -487,7 +507,7 @@ func (s *Store) CurrentBaseline(
 // nanos), or 0 when no baseline row exists. It is the cheap cache token the
 // adapter loaders poll per request in place of a file mtime.
 func (s *Store) CurrentBaselineUpdatedAt(ctx context.Context, upstream string) (int64, error) {
-	if s == nil || s.rdb == nil {
+	if s == nil || s.rdb == nil || !s.databaseFileExists() {
 		return 0, nil
 	}
 
@@ -501,7 +521,7 @@ func (s *Store) CurrentBaselineUpdatedAt(ctx context.Context, upstream string) (
 
 	var updatedAt int64
 	switch err := s.rdb.QueryRowContext(ctx, query, args...).Scan(&updatedAt); {
-	case err == sql.ErrNoRows:
+	case err == sql.ErrNoRows, s.isMissingDatabase(err):
 		return 0, nil
 	case err != nil:
 		s.log.WarnContext(
@@ -522,7 +542,7 @@ func (s *Store) CurrentBaselineUpdatedAt(ctx context.Context, upstream string) (
 // BaselineDiffs returns the deduped difference matrix for an upstream, newest
 // last-seen first.
 func (s *Store) BaselineDiffs(ctx context.Context, upstream string) ([]BaselineDiff, error) {
-	if s == nil || s.rdb == nil {
+	if s == nil || s.rdb == nil || !s.databaseFileExists() {
 		return nil, nil
 	}
 
@@ -540,6 +560,10 @@ func (s *Store) BaselineDiffs(ctx context.Context, upstream string) ([]BaselineD
 	}
 
 	rows, err := s.rdb.QueryContext(ctx, query, args...)
+	if s.isMissingDatabase(err) {
+		return nil, nil
+	}
+
 	if err != nil {
 		s.log.WarnContext(
 			ctx,
@@ -587,6 +611,23 @@ func (s *Store) BaselineDiffs(ctx context.Context, upstream string) ([]BaselineD
 	}
 
 	return out, nil
+}
+
+func (s *Store) databaseFileExists() bool {
+	_, err := os.Stat(s.cfg.DBPath)
+	return err == nil
+}
+
+func (s *Store) isMissingDatabase(err error) bool {
+	if err == nil {
+		return false
+	}
+
+	if strings.Contains(err.Error(), "no such table") {
+		return true
+	}
+
+	return !s.databaseFileExists()
 }
 
 func encodeStringMap(m map[string]string) string {

@@ -36,6 +36,10 @@ func openIngressTestStore(t *testing.T) (*capture.Store, string) {
 		t.Fatalf("open capture store: %v", err)
 	}
 
+	if err := store.StartWriter(context.Background()); err != nil {
+		t.Fatalf("start capture writer: %v", err)
+	}
+
 	return store, dbPath
 }
 

@@ -273,6 +273,10 @@ func TestHandleConnectInterceptsCursorTLSHTTP2AndCapturesBodies(t *testing.T) {
 		t.Fatalf("open capture store: %v", err)
 	}
 
+	if err := store.StartWriter(context.Background()); err != nil {
+		t.Fatalf("start capture writer: %v", err)
+	}
+
 	proxy := startCursorMITMTestProxy(t, captureDir, cursorHost, upstream, store)
 	defer proxy.shutdown()
 
@@ -389,6 +393,10 @@ func TestHandleConnectInterceptsUnclaimedTLSHTTP2AndCapturesBodies(t *testing.T)
 	)
 	if err != nil {
 		t.Fatalf("open capture store: %v", err)
+	}
+
+	if err := store.StartWriter(context.Background()); err != nil {
+		t.Fatalf("start capture writer: %v", err)
 	}
 
 	proxy := startCursorMITMTestProxy(t, captureDir, claimedHost, upstream, store)

@@ -25,6 +25,10 @@ func TestAdapterEgressRecordedToCaptureStore(t *testing.T) {
 		t.Fatalf("capture.Open: %v", err)
 	}
 
+	if err := store.StartWriter(context.Background()); err != nil {
+		t.Fatalf("start capture writer: %v", err)
+	}
+
 	client := New(nil, nil, Config{CaptureStore: store})
 
 	reqBody := []byte(`{"model":"claude-opus-4-8","messages":[]}`)
