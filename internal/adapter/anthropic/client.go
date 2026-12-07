@@ -17,6 +17,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"goodkind.io/clyde/internal/adapter/wireflags"
@@ -57,7 +58,13 @@ func New(httpClient *http.Client, source OAuthSource, cfg Config) *Client {
 		httpClient = &http.Client{Timeout: 10 * time.Minute}
 	}
 
-	return &Client{http: httpClient, oauth: source, cfg: cfg, flavorLoader: newWireFlavorsLoader()}
+	return &Client{
+		http:         httpClient,
+		oauth:        source,
+		cfg:          cfg,
+		flavorLoader: newWireFlavorsLoader(),
+		modelLines:   atomic.Pointer[map[string]string]{},
+	}
 }
 
 // SystemPromptPrefix returns the configured prefix so callers
@@ -729,7 +736,7 @@ func (c *Client) activeFlavor(
 		return zero, err
 	}
 
-	flavor, err := selectInteractiveFlavor(flavors, featureVector)
+	selection, err := selectInteractiveFlavor(flavors, featureVector, c.currentModelLines())
 	if err != nil {
 		if errors.Is(err, ErrBaselineInvalid) {
 			slog.WarnContext(
@@ -760,7 +767,9 @@ func (c *Client) activeFlavor(
 		return zero, err
 	}
 
-	return flavor, nil
+	selection.logBorrowed(ctx, featureVector.ModelID)
+
+	return selection.flavor, nil
 }
 
 // freeIdentityHeaders returns the per-request identity headers that

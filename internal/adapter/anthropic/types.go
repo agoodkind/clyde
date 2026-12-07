@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/http"
 	"strings"
+	"sync/atomic"
 
 	"goodkind.io/clyde/internal/adapter/anthropic/anthmode"
 	"goodkind.io/clyde/internal/mitm/capture"
@@ -70,6 +71,7 @@ type Client struct {
 	oauth        OAuthSource
 	cfg          Config
 	flavorLoader *WireFlavorsLoader
+	modelLines   atomic.Pointer[map[string]string]
 }
 
 // OAuthSource is the minimum surface anthropic.Client needs from an auth

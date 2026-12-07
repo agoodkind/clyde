@@ -159,14 +159,16 @@ func TestLoaderProjectsFeatureVectors(t *testing.T) {
 		t.Fatalf("Load: %v", err)
 	}
 
-	flavor, err := selectInteractiveFlavor(
+	selection, err := selectInteractiveFlavor(
 		flavors,
 		WireFlavorFeatureVector{ModelID: "claude-opus-4-20250514"},
+		nil,
 	)
 	if err != nil {
 		t.Fatalf("selectInteractiveFlavor: %v", err)
 	}
 
+	flavor := selection.flavor
 	if len(flavor.FeatureVectors) != 2 {
 		t.Fatalf("FeatureVectors len = %d, want 2", len(flavor.FeatureVectors))
 	}
@@ -195,19 +197,20 @@ func TestSelectInteractiveFlavorUsesConfiguredWireProfile(t *testing.T) {
 		},
 	}
 
-	flavor, err := selectInteractiveFlavor(
+	selection, err := selectInteractiveFlavor(
 		flavors,
 		WireFlavorFeatureVector{
 			ModelID:     "claude-requested",
 			WireProfile: "learned-exact",
 		},
+		nil,
 	)
 	if err != nil {
 		t.Fatalf("selectInteractiveFlavor: %v", err)
 	}
 
-	if flavor.Slug != "learned-exact" {
-		t.Fatalf("flavor = %q, want exact configured profile", flavor.Slug)
+	if selection.flavor.Slug != "learned-exact" {
+		t.Fatalf("flavor = %q, want exact configured profile", selection.flavor.Slug)
 	}
 }
 
@@ -229,6 +232,7 @@ func TestSelectInteractiveFlavorRejectsMissingConfiguredWireProfile(t *testing.T
 			ModelID:     "claude-requested",
 			WireProfile: "learned-missing",
 		},
+		nil,
 	)
 	if !errors.Is(err, ErrFlavorUnseeded) {
 		t.Fatalf("error = %v, want ErrFlavorUnseeded", err)
@@ -285,5 +289,100 @@ func TestLoaderMissingBaselineReturnsSentinel(t *testing.T) {
 		ErrBaselineMissing,
 	) {
 		t.Fatalf("Load err = %v, want ErrBaselineMissing", err)
+	}
+}
+
+func borrowTestFlavors() map[string]WireFlavor {
+	return map[string]WireFlavor{
+		"claude-code-interactive-b-sonnet": {
+			Slug:           "claude-code-interactive-b-sonnet",
+			FeatureVectors: []WireFlavorFeatureVector{{ModelID: "claude-sonnet-5-5"}},
+		},
+		"claude-code-interactive-a-fable": {
+			Slug:           "claude-code-interactive-a-fable",
+			FeatureVectors: []WireFlavorFeatureVector{{ModelID: "claude-fable-5-2"}},
+		},
+		"learned-other": {
+			Slug:           "learned-other",
+			FeatureVectors: []WireFlavorFeatureVector{{ModelID: "claude-opus-4-7"}},
+		},
+	}
+}
+
+func borrowTestLines() map[string]string {
+	return map[string]string{
+		"claude-sonnet-5":   "sonnet",
+		"claude-sonnet-5-5": "sonnet",
+		"claude-fable-5-2":  "fable",
+		"claude-opus-4-7":   "opus",
+	}
+}
+
+func TestSelectInteractiveFlavorKeepsExactModelMatch(t *testing.T) {
+	selection, err := selectInteractiveFlavor(
+		borrowTestFlavors(),
+		WireFlavorFeatureVector{ModelID: "claude-sonnet-5-5"},
+		borrowTestLines(),
+	)
+	if err != nil {
+		t.Fatalf("selectInteractiveFlavor: %v", err)
+	}
+
+	if selection.slug != "claude-code-interactive-b-sonnet" ||
+		selection.step != flavorStepExactModel {
+		t.Fatalf("selection = %q step %d, want exact sonnet flavor", selection.slug, selection.step)
+	}
+}
+
+func TestSelectInteractiveFlavorBorrowsSameLineFlavor(t *testing.T) {
+	selection, err := selectInteractiveFlavor(
+		borrowTestFlavors(),
+		WireFlavorFeatureVector{ModelID: "claude-sonnet-5"},
+		borrowTestLines(),
+	)
+	if err != nil {
+		t.Fatalf("selectInteractiveFlavor: %v", err)
+	}
+
+	if selection.slug != "claude-code-interactive-b-sonnet" ||
+		selection.sourceModel != "claude-sonnet-5-5" ||
+		selection.step != flavorStepSameLine {
+		t.Fatalf(
+			"selection = %q from %q step %d, want sonnet line borrow",
+			selection.slug,
+			selection.sourceModel,
+			selection.step,
+		)
+	}
+}
+
+func TestSelectInteractiveFlavorBorrowsSmallestInteractiveSlug(t *testing.T) {
+	selection, err := selectInteractiveFlavor(
+		borrowTestFlavors(),
+		WireFlavorFeatureVector{ModelID: "claude-opus-4-7"},
+		borrowTestLines(),
+	)
+	if err != nil {
+		t.Fatalf("selectInteractiveFlavor: %v", err)
+	}
+
+	if selection.slug != "claude-code-interactive-a-fable" ||
+		selection.step != flavorStepAnyInteractive {
+		t.Fatalf(
+			"selection = %q step %d, want smallest interactive slug",
+			selection.slug,
+			selection.step,
+		)
+	}
+}
+
+func TestSelectInteractiveFlavorRejectsBaselineWithoutInteractiveFlavor(t *testing.T) {
+	_, err := selectInteractiveFlavor(
+		map[string]WireFlavor{"learned-other": {Slug: "learned-other"}},
+		WireFlavorFeatureVector{ModelID: "claude-opus-4-7"},
+		borrowTestLines(),
+	)
+	if !errors.Is(err, ErrBaselineInvalid) {
+		t.Fatalf("error = %v, want ErrBaselineInvalid", err)
 	}
 }
