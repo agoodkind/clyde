@@ -17,6 +17,7 @@ import (
 	"goodkind.io/clyde/internal/cli"
 	"goodkind.io/clyde/internal/cli/output"
 	conv "goodkind.io/clyde/internal/conversation"
+	"goodkind.io/clyde/internal/daemon"
 	"goodkind.io/clyde/internal/sandbox"
 	"goodkind.io/clyde/internal/tokencount"
 	"goodkind.io/gklog/correlation"
@@ -1467,7 +1468,7 @@ func TestWriteCLIExportFileConfirmationIncludesSize(t *testing.T) {
 			},
 			OutputPath: path,
 		},
-		body,
+		daemon.ExportResult{Body: body, Tokens: nil},
 		sink,
 	)
 	if err != nil {
@@ -1513,7 +1514,7 @@ func TestWriteCLIExportFileConfirmationIncludesTokens(t *testing.T) {
 			},
 			OutputPath: path,
 		},
-		body,
+		daemon.ExportResult{Body: body, Tokens: nil},
 		sink,
 	)
 	if err != nil {
@@ -1523,6 +1524,74 @@ func TestWriteCLIExportFileConfirmationIncludesTokens(t *testing.T) {
 	want := wroteConfirmation(path, body, spec.Count(string(body)))
 	if got := out.String(); got != want {
 		t.Fatalf("write confirmation = %q, want %q", got, want)
+	}
+}
+
+func TestWriteCLIExportFileConfirmationPrefersExactTokens(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "out.md")
+	body := []byte("alpha\nbeta\n")
+	originalLookup := lookupExportTokenSpec
+	lookupExportTokenSpec = func(_ context.Context, _, _ string) (*tokencount.Spec, error) {
+		return &tokencount.Spec{Family: tokencount.FamilyClaude}, nil
+	}
+	t.Cleanup(func() { lookupExportTokenSpec = originalLookup })
+
+	var out bytes.Buffer
+	exact := tokencount.Estimate{Tokenizer: "anthropic count_tokens", Tokens: 5}
+	err := writeCLIExportFile(
+		context.Background(),
+		exportPayload{
+			ConversationID: "claude:probe",
+			Options:        conv.ExportOptions{Format: conv.ExportFormatMarkdown},
+			OutputPath:     path,
+		},
+		daemon.ExportResult{Body: body, Tokens: &exact},
+		NewCLISink(&out),
+	)
+	if err != nil {
+		t.Fatalf("writeCLIExportFile: %v", err)
+	}
+
+	want := "wrote: " + path + " (2 lines, 11 chars, 11 B, 5 tokens (anthropic count_tokens))\n"
+	if got := out.String(); got != want {
+		t.Fatalf("write confirmation = %q, want %q", got, want)
+	}
+}
+
+func TestRenderCLIResultPrintsStdoutStatsToStderr(t *testing.T) {
+	body := []byte("alpha\nbeta\n")
+	exact := tokencount.Estimate{Tokenizer: "anthropic count_tokens", Tokens: 5}
+	result := artifactResult{
+		Payload:     nil,
+		Body:        body,
+		DefaultPath: "",
+		Pipe:        true,
+		Text:        "",
+		InlineText:  "",
+		Tokens:      nil,
+		ExactTokens: &exact,
+	}
+
+	var out, errOut bytes.Buffer
+	err := renderCLIResult(
+		context.Background(),
+		&out,
+		&errOut,
+		output.FormatText,
+		resultKindArtifact,
+		result,
+	)
+	if err != nil {
+		t.Fatalf("renderCLIResult: %v", err)
+	}
+
+	if !bytes.Equal(out.Bytes(), body) {
+		t.Fatalf("stdout = %q, want body %q", out.String(), body)
+	}
+
+	want := "wrote: stdout (2 lines, 11 chars, 11 B, 5 tokens (anthropic count_tokens))\n"
+	if got := errOut.String(); got != want {
+		t.Fatalf("stderr = %q, want %q", got, want)
 	}
 }
 

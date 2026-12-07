@@ -61,6 +61,7 @@ type artifactResult struct {
 	Text        string
 	InlineText  string
 	Tokens      *tokencount.Spec
+	ExactTokens *tokencount.Estimate
 }
 
 func (valueResult) isClispecResult()    {}
@@ -87,6 +88,30 @@ func renderCLIResult(
 
 	if copyRequested(ctx) {
 		return copyResultToClipboard(ctx, errOut, format, result)
+	}
+
+	return writePipeStats(errOut, result)
+}
+
+func writePipeStats(errOut io.Writer, result Result) error {
+	typed, ok := result.(artifactResult)
+	if !ok || !typed.Pipe || (typed.Tokens == nil && typed.ExactTokens == nil) {
+		return nil
+	}
+
+	stats := wroteConfirmation("stdout", typed.Body, tokenEstimate(result, typed.Body))
+	if _, err := io.WriteString(errOut, stats); err != nil {
+		slog.Warn(
+			"clispec.result.stdout_stats_failed",
+			"concern",
+			"cli.output",
+			"component",
+			"clispec",
+			"err",
+			err,
+		)
+
+		return fmt.Errorf("write stdout stats: %w", err)
 	}
 
 	return nil
@@ -308,7 +333,15 @@ func sizeAndTokenSummary(body []byte, estimate tokencount.Estimate) string {
 
 func tokenEstimate(result Result, body []byte) tokencount.Estimate {
 	typed, ok := result.(artifactResult)
-	if !ok || typed.Tokens == nil {
+	if !ok {
+		return tokencount.Estimate{Tokenizer: "", Tokens: 0}
+	}
+
+	if typed.ExactTokens != nil && bytes.Equal(body, typed.Body) {
+		return *typed.ExactTokens
+	}
+
+	if typed.Tokens == nil {
 		return tokencount.Estimate{Tokenizer: "", Tokens: 0}
 	}
 

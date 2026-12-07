@@ -16,18 +16,15 @@ const maxRefineCalls = 4
 // perform network I/O and require a context.
 type ExactCounter interface {
 	Count(ctx context.Context, text, model string) (int, error)
-	// Tokenizer returns the label shown beside an exact count.
 	Tokenizer() string
 }
 
 // ExactCapResult is the outcome of [CapToLastTokensExact].
 type ExactCapResult struct {
-	Body      string
-	Truncated bool
-	// ExactTokens is the exact count of Body, or zero without one.
+	Body        string
+	Truncated   bool
 	ExactTokens int
-	// Err is the last exact count error.
-	Err error
+	Err         error
 }
 
 // anthropicExactCounter counts tokens via Anthropic's messages/count_tokens
@@ -61,7 +58,6 @@ func NewAnthropicExactCounter(httpClient *http.Client, apiKey, url, version stri
 	return anthropicExactCounter{httpClient: httpClient, apiKey: apiKey, url: url, version: version}
 }
 
-// Tokenizer returns the Anthropic count label.
 func (anthropicExactCounter) Tokenizer() string {
 	return "anthropic count_tokens"
 }
@@ -128,7 +124,6 @@ func NewOpenAIExactCounter(httpClient *http.Client, apiKey, url string) ExactCou
 	return openAIExactCounter{httpClient: httpClient, apiKey: apiKey, url: url}
 }
 
-// Tokenizer returns the OpenAI count label.
 func (openAIExactCounter) Tokenizer() string {
 	return "openai input_tokens"
 }
@@ -172,12 +167,8 @@ func (c openAIExactCounter) Count(ctx context.Context, text, model string) (int,
 	return decoded.InputTokens, nil
 }
 
-// CapToLastTokensExact caps body to budget. It uses the local counter to locate
-// a candidate tail, then checks it with the exact counter within
-// maxRefineCalls calls. It shrinks a candidate over budget and grows a
-// truncated candidate under budget once. It returns the largest candidate
-// with an exact count at or under budget, or the last candidate when none has
-// one. A nil exact counter returns the local result.
+// CapToLastTokensExact caps body to budget with the local counter, then uses
+// the exact counter to shrink or grow the cap.
 func CapToLastTokensExact(
 	ctx context.Context,
 	body string,

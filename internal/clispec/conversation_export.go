@@ -437,12 +437,12 @@ func exportWorkingDirectory(ctx context.Context) (string, error) {
 }
 
 func runExportTranscriptResult(ctx context.Context, p exportPayload) (Result, error) {
-	var body []byte
+	var exported daemon.ExportResult
 	var err error
 	if surfaceFromContext(ctx) == SurfaceCLI {
-		body, err = daemon.ExportTranscriptLocal(ctx, p.ConversationID, p.Options)
+		exported, err = daemon.ExportTranscriptLocal(ctx, p.ConversationID, p.Options)
 	} else {
-		body, err = daemon.ExportTranscript(ctx, p.ConversationID, p.Options)
+		exported, err = daemon.ExportTranscript(ctx, p.ConversationID, p.Options)
 	}
 
 	if err != nil {
@@ -452,6 +452,7 @@ func runExportTranscriptResult(ctx context.Context, p exportPayload) (Result, er
 		)
 	}
 
+	body := exported.Body
 	spec := exportTokenSpec(ctx, p.ConversationID, p.Options.TokenModel)
 	path, err := exportDestinationPath(ctx, p)
 	if err != nil {
@@ -478,7 +479,7 @@ func runExportTranscriptResult(ctx context.Context, p exportPayload) (Result, er
 
 	text := ""
 	if path != "" {
-		text = wroteConfirmation(path, body, tokenEstimateFromSpec(spec, body))
+		text = wroteConfirmation(path, body, exportTokenEstimate(exported, spec))
 	}
 
 	return artifactResult{
@@ -495,6 +496,7 @@ func runExportTranscriptResult(ctx context.Context, p exportPayload) (Result, er
 		Text:        text,
 		InlineText:  string(body),
 		Tokens:      spec,
+		ExactTokens: exported.Tokens,
 	}, nil
 }
 
@@ -632,12 +634,12 @@ func runExportTranscript(
 	surface Surface,
 	sink ResultSink,
 ) error {
-	var body []byte
+	var exported daemon.ExportResult
 	var err error
 	if surface == SurfaceCLI {
-		body, err = daemon.ExportTranscriptLocal(ctx, p.ConversationID, p.Options)
+		exported, err = daemon.ExportTranscriptLocal(ctx, p.ConversationID, p.Options)
 	} else {
-		body, err = daemon.ExportTranscript(ctx, p.ConversationID, p.Options)
+		exported, err = daemon.ExportTranscript(ctx, p.ConversationID, p.Options)
 	}
 
 	if err != nil {
@@ -648,10 +650,10 @@ func runExportTranscript(
 	}
 
 	if surface == SurfaceCLI {
-		return writeCLIExportBody(ctx, p, body, sink)
+		return writeCLIExportBody(ctx, p, exported, sink)
 	}
 
-	if err := sink.Bytes(body); err != nil {
+	if err := sink.Bytes(exported.Body); err != nil {
 		slog.WarnContext(
 			ctx,
 			"mcp.conversation.export_write_failed",
@@ -672,11 +674,11 @@ func runExportTranscript(
 func writeCLIExportBody(
 	ctx context.Context,
 	p exportPayload,
-	body []byte,
+	exported daemon.ExportResult,
 	sink ResultSink,
 ) error {
 	if p.Stdout {
-		if err := sink.RawBytes(body); err != nil {
+		if err := sink.RawBytes(exported.Body); err != nil {
 			slog.WarnContext(
 				ctx,
 				"cli.conversation.export_stdout_write_failed",
@@ -694,15 +696,16 @@ func writeCLIExportBody(
 		return nil
 	}
 
-	return writeCLIExportFile(ctx, p, body, sink)
+	return writeCLIExportFile(ctx, p, exported, sink)
 }
 
 func writeCLIExportFile(
 	ctx context.Context,
 	p exportPayload,
-	body []byte,
+	exported daemon.ExportResult,
 	sink ResultSink,
 ) error {
+	body := exported.Body
 	path, err := exportDestinationPath(ctx, p)
 	if err != nil {
 		slog.WarnContext(
@@ -738,7 +741,7 @@ func writeCLIExportFile(
 
 	spec := exportTokenSpec(ctx, p.ConversationID, p.Options.TokenModel)
 	if err := sink.Text(
-		wroteConfirmation(path, body, tokenEstimateFromSpec(spec, body)),
+		wroteConfirmation(path, body, exportTokenEstimate(exported, spec)),
 	); err != nil {
 		return fmt.Errorf("export transcript: write confirmation: %w", err)
 	}
@@ -827,10 +830,14 @@ func exportTokenSpec(ctx context.Context, conversationID, tokenModel string) *to
 	return spec
 }
 
-func tokenEstimateFromSpec(spec *tokencount.Spec, body []byte) tokencount.Estimate {
+func exportTokenEstimate(exported daemon.ExportResult, spec *tokencount.Spec) tokencount.Estimate {
+	if exported.Tokens != nil {
+		return *exported.Tokens
+	}
+
 	if spec == nil {
 		return tokencount.Estimate{Tokenizer: "", Tokens: 0}
 	}
 
-	return spec.Count(string(body))
+	return spec.Count(string(exported.Body))
 }

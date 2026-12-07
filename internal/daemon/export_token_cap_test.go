@@ -69,7 +69,20 @@ func testTokenConfig() exportTokenConfig {
 	}
 }
 
-func noExact(tokencount.Family) tokencount.ExactCounter { return nil }
+func noExact(tokencount.Family) (tokencount.ExactCounter, string) { return nil, "" }
+
+type fixedExact struct {
+	count int
+	calls int
+}
+
+func (*fixedExact) Tokenizer() string { return "fixed" }
+
+func (f *fixedExact) Count(context.Context, string, string) (int, error) {
+	f.calls++
+
+	return f.count, nil
+}
 
 func TestCapExportBodyTokensEmptyLeavesBodyUnchanged(t *testing.T) {
 	t.Parallel()
@@ -87,8 +100,54 @@ func TestCapExportBodyTokensEmptyLeavesBodyUnchanged(t *testing.T) {
 		t.Fatalf("unexpected error: %v", err)
 	}
 
-	if string(got) != string(body) {
-		t.Fatalf("empty max_tokens changed body: %q", got)
+	if string(got.Body) != string(body) || got.Tokens != nil {
+		t.Fatalf("empty max_tokens changed body %q or set tokens %v", got.Body, got.Tokens)
+	}
+}
+
+func TestCapExportBodyTokensCountsUncappedBodyExactly(t *testing.T) {
+	t.Parallel()
+	body := []byte("line1\nline2\nline3\n")
+	exact := &fixedExact{count: 9, calls: 0}
+	record := conversation.Record{Provider: providerid.ProviderClaude, Model: "claude-opus-5-5"}
+	got, err := capExportBodyTokens(
+		context.Background(),
+		body,
+		"",
+		"",
+		record,
+		testTokenConfig(),
+		func(tokencount.Family) (tokencount.ExactCounter, string) { return exact, "" },
+	)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	want := tokencount.Estimate{Tokenizer: "fixed", Tokens: 9}
+	if string(got.Body) != string(body) || got.Tokens == nil || *got.Tokens != want {
+		t.Fatalf("body %q, tokens %v, want %v", got.Body, got.Tokens, want)
+	}
+}
+
+func TestCapExportBodyTokensSkipsExactCountWithoutModel(t *testing.T) {
+	t.Parallel()
+	exact := &fixedExact{count: 9, calls: 0}
+	record := conversation.Record{Provider: providerid.ProviderClaude, Model: ""}
+	got, err := capExportBodyTokens(
+		context.Background(),
+		[]byte("line1\n"),
+		"",
+		"",
+		record,
+		testTokenConfig(),
+		func(tokencount.Family) (tokencount.ExactCounter, string) { return exact, "" },
+	)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	if exact.calls != 0 || got.Tokens != nil {
+		t.Fatalf("exact calls = %d, tokens = %v, want no exact count", exact.calls, got.Tokens)
 	}
 }
 
@@ -130,12 +189,12 @@ func TestCapExportBodyTokensTruncatesToTail(t *testing.T) {
 		t.Fatalf("unexpected error: %v", err)
 	}
 
-	if len(got) >= builder.Len() {
-		t.Fatalf("body was not truncated: got %d bytes, original %d", len(got), builder.Len())
+	if len(got.Body) >= builder.Len() {
+		t.Fatalf("body was not truncated: got %d bytes, original %d", len(got.Body), builder.Len())
 	}
 
-	if len(got) > 0 && !strings.HasSuffix(builder.String(), string(got)) {
-		t.Fatalf("truncated body %q is not a suffix of the original", got)
+	if len(got.Body) > 0 && !strings.HasSuffix(builder.String(), string(got.Body)) {
+		t.Fatalf("truncated body %q is not a suffix of the original", got.Body)
 	}
 }
 

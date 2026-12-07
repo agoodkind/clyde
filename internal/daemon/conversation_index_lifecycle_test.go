@@ -70,6 +70,9 @@ func (parser *cachedBoundaryParser) Stream(
 func TestCachedRequestHookAndExportTranscriptLocalSkipProviderDiscovery(t *testing.T) {
 	t.Setenv("XDG_CACHE_HOME", t.TempDir())
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv(envAnthropic, "")
+	t.Setenv(envOpenAI, "")
 	discoveries := &atomic.Int64{}
 	requestID := "0e3f0000-0000-4000-8000-000000000000"
 	parser := &cachedBoundaryParser{
@@ -139,7 +142,7 @@ func TestCachedRequestHookAndExportTranscriptLocalSkipProviderDiscovery(t *testi
 	previousFactory := newLocalConversationIndex
 	newLocalConversationIndex = func() *conversation.Index { return index }
 	t.Cleanup(func() { newLocalConversationIndex = previousFactory })
-	body, err := ExportTranscriptLocal(
+	exported, err := ExportTranscriptLocal(
 		t.Context(),
 		requestID,
 		conversation.ExportOptions{
@@ -148,8 +151,8 @@ func TestCachedRequestHookAndExportTranscriptLocalSkipProviderDiscovery(t *testi
 			Content:    conversation.NewContentKindSet(conversation.ContentKindChat),
 		},
 	)
-	if err != nil || !strings.Contains(string(body), "cached boundary transcript") {
-		t.Fatalf("export = %q, %v", body, err)
+	if err != nil || !strings.Contains(string(exported.Body), "cached boundary transcript") {
+		t.Fatalf("export = %q, %v", exported.Body, err)
 	}
 
 	if discoveries.Load() != 0 {
@@ -266,16 +269,18 @@ func TestExportTranscriptLocalAppliesMaxTokens(t *testing.T) {
 			FullHistory:     false,
 		},
 	}
-	uncapped, err := ExportTranscriptLocal(t.Context(), parser.record.ID, options)
+	uncappedResult, err := ExportTranscriptLocal(t.Context(), parser.record.ID, options)
 	if err != nil {
 		t.Fatalf("uncapped export: %v", err)
 	}
 
 	options.MaxTokens = "20"
-	capped, err := ExportTranscriptLocal(t.Context(), parser.record.ID, options)
+	cappedResult, err := ExportTranscriptLocal(t.Context(), parser.record.ID, options)
 	if err != nil {
 		t.Fatalf("capped export: %v", err)
 	}
+
+	uncapped, capped := uncappedResult.Body, cappedResult.Body
 
 	if len(capped) >= len(uncapped) {
 		t.Fatalf("capped bytes = %d, uncapped bytes = %d", len(capped), len(uncapped))

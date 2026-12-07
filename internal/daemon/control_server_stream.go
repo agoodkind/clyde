@@ -217,12 +217,12 @@ func (s *controlServer) StreamExportTranscript(
 		return status.Errorf(codes.Internal, "export transcript: %v", err)
 	}
 
-	body, err = finalizeExportBody(ctx, body, options, record, s.exportTokens)
+	result, err := finalizeExportBody(ctx, body, options, record, s.exportTokens)
 	if err != nil {
 		return status.Errorf(codes.InvalidArgument, "max tokens: %v", err)
 	}
 
-	return streamExportChunks(stream, body)
+	return streamExportChunks(stream, result)
 }
 
 // Names of the environment variables holding the provider count-API keys, plus
@@ -331,12 +331,18 @@ func readExportAPIKey(
 	return value, nil
 }
 
+// ExportResult is an export body and its exact token count.
+type ExportResult struct {
+	Body   []byte
+	Tokens *tokencount.Estimate
+}
+
+type exactCounterBuilder func(tokencount.Family) (tokencount.ExactCounter, string)
+
 // capExportBodyTokens caps a rendered export body to the max_tokens budget,
-// keeping the tail. The tokenizer family and model come from the conversation
-// record; a non-empty tokenModel overrides the model. When a provider API key is
-// present, the exact count API refines the cap, otherwise the local estimator
-// applies. An empty maxTokens or a zero budget leaves the body unchanged. It
-// returns an error only when the max_tokens string cannot be parsed.
+// keeping the tail, and counts the result with the exact counter. The tokenizer
+// family and model come from the conversation record; a non-empty tokenModel
+// overrides the model.
 func capExportBodyTokens(
 	ctx context.Context,
 	body []byte,
@@ -344,10 +350,77 @@ func capExportBodyTokens(
 	tokenModel string,
 	record conversation.Record,
 	cfg exportTokenConfig,
-	buildExact func(tokencount.Family) tokencount.ExactCounter,
-) ([]byte, error) {
+	buildExact exactCounterBuilder,
+) (ExportResult, error) {
+	budget, err := parseExportBudget(ctx, maxTokens, record)
+	if err != nil {
+		return ExportResult{Body: nil, Tokens: nil}, err
+	}
+
+	spec := specForExport(record, tokenModel, cfg.settings)
+	family := spec.Family
+	if family == tokencount.FamilyUnknown {
+		family = tokencount.FamilyFromModel(spec.Model)
+	}
+
+	exact, unavailable := buildExact(family)
+	if exact != nil && spec.Model == "" {
+		exact, unavailable = nil, "conversation model is empty"
+	}
+
+	if unavailable != "" {
+		slog.WarnContext(
+			ctx,
+			"daemon.stream_export.exact_count_unavailable",
+			"concern",
+			"process.daemon.lifecycle",
+			"component",
+			"daemon",
+			"conversation_id",
+			record.ID,
+			"reason",
+			unavailable,
+		)
+	}
+
+	local := tokencount.LocalCounter(spec.Family, spec.Model, cfg.settings)
+	text, exactTokens, capErr := capExportText(ctx, string(body), budget, local, exact, spec.Model)
+	if exact != nil && exactTokens == 0 && capErr == nil && text != "" {
+		exactTokens, capErr = exact.Count(ctx, text, spec.Model)
+	}
+
+	if capErr != nil {
+		slog.WarnContext(
+			ctx,
+			"daemon.stream_export.exact_count_failed",
+			"concern",
+			"process.daemon.lifecycle",
+			"component",
+			"daemon",
+			"conversation_id",
+			record.ID,
+			"model",
+			spec.Model,
+			"err",
+			capErr,
+		)
+	}
+
+	result := ExportResult{Body: []byte(text), Tokens: nil}
+	if exactTokens > 0 {
+		result.Tokens = &tokencount.Estimate{Tokenizer: exact.Tokenizer(), Tokens: exactTokens}
+	}
+
+	return result, nil
+}
+
+func parseExportBudget(
+	ctx context.Context,
+	maxTokens string,
+	record conversation.Record,
+) (int, error) {
 	if maxTokens == "" {
-		return body, nil
+		return 0, nil
 	}
 
 	budget, err := util.ParseHumanCount(maxTokens)
@@ -367,91 +440,46 @@ func capExportBodyTokens(
 			err,
 		)
 
-		return nil, fmt.Errorf("parse max tokens: %w", err)
+		return 0, fmt.Errorf("parse max tokens: %w", err)
 	}
 
+	return budget, nil
+}
+
+func capExportText(
+	ctx context.Context,
+	text string,
+	budget int,
+	local tokencount.Counter,
+	exact tokencount.ExactCounter,
+	model string,
+) (string, int, error) {
 	if budget <= 0 {
-		return body, nil
+		return text, 0, nil
 	}
 
-	spec := specForExport(record, tokenModel, cfg.settings)
-	family := spec.Family
-	model := spec.Model
-	effectiveFamily := family
-	if effectiveFamily == tokencount.FamilyUnknown {
-		effectiveFamily = tokencount.FamilyFromModel(model)
+	if exact == nil {
+		capped, _, _ := tokencount.CapToLastTokens(text, budget, local)
+
+		return capped, 0, nil
 	}
 
-	local := tokencount.LocalCounter(family, model, cfg.settings)
-	exact := buildExact(effectiveFamily)
+	capResult := tokencount.CapToLastTokensExact(ctx, text, budget, local, exact, model)
 
-	var capped string
-	var truncated bool
-	if exact != nil {
-		capResult := tokencount.CapToLastTokensExact(
-			ctx,
-			string(body),
-			budget,
-			local,
-			exact,
-			model,
-		)
-		capped, truncated = capResult.Body, capResult.Truncated
-		if capResult.Err != nil {
-			slog.WarnContext(
-				ctx,
-				"daemon.stream_export.exact_count_failed",
-				"concern",
-				"process.daemon.lifecycle",
-				"component",
-				"daemon",
-				"conversation_id",
-				record.ID,
-				"model",
-				model,
-				"err",
-				capResult.Err,
-			)
-		}
-	} else {
-		capped, _, truncated = tokencount.CapToLastTokens(string(body), budget, local)
-	}
-
-	slog.DebugContext(
-		ctx,
-		"daemon.stream_export.token_cap",
-		"concern",
-		"process.daemon.lifecycle",
-		"component",
-		"daemon",
-		"conversation_id",
-		record.ID,
-		"budget",
-		budget,
-		"family",
-		int(effectiveFamily),
-		"model",
-		model,
-		"exact",
-		exact != nil,
-		"truncated",
-		truncated,
-	)
-
-	return []byte(capped), nil
+	return capResult.Body, capResult.ExactTokens, capResult.Err
 }
 
 func (cfg exportTokenConfig) buildExactCounter(
 	family tokencount.Family,
-) tokencount.ExactCounter {
+) (tokencount.ExactCounter, string) {
 	if !cfg.exactEnabled {
-		return nil
+		return nil, ""
 	}
 
 	switch family {
 	case tokencount.FamilyClaude:
 		if cfg.anthropicAPIKey == "" || cfg.anthropicURL == "" {
-			return nil
+			return nil, "anthropic api key or count url is not configured"
 		}
 
 		return tokencount.NewAnthropicExactCounter(
@@ -459,17 +487,21 @@ func (cfg exportTokenConfig) buildExactCounter(
 			cfg.anthropicAPIKey,
 			cfg.anthropicURL,
 			cfg.anthropicVersion,
-		)
+		), ""
 	case tokencount.FamilyGPT:
 		if cfg.openAIAPIKey == "" {
-			return nil
+			return nil, "openai api key is not configured"
 		}
 
-		return tokencount.NewOpenAIExactCounter(cfg.httpClient, cfg.openAIAPIKey, cfg.openAIURL)
+		return tokencount.NewOpenAIExactCounter(
+			cfg.httpClient,
+			cfg.openAIAPIKey,
+			cfg.openAIURL,
+		), ""
 	case tokencount.FamilyUnknown, tokencount.FamilyGemini:
-		return nil
+		return nil, ""
 	default:
-		return nil
+		return nil, ""
 	}
 }
 
@@ -479,7 +511,7 @@ func finalizeExportBody(
 	options conversation.ExportOptions,
 	record conversation.Record,
 	cfg exportTokenConfig,
-) ([]byte, error) {
+) (ExportResult, error) {
 	return capExportBodyTokens(
 		ctx,
 		body,
@@ -609,10 +641,30 @@ func streamTextChunks(
 // streamExportChunks sends body as a sequence of ExportChunk frames, each at most
 // controlStreamChunkBytes bytes. An empty body sends no frames, which the
 // reassembler reads as an empty byte slice.
-func streamExportChunks(stream grpc.ServerStreamingServer[clydev1.ExportChunk], body []byte) error {
+func streamExportChunks(
+	stream grpc.ServerStreamingServer[clydev1.ExportChunk],
+	result ExportResult,
+) error {
+	body := result.Body
+	chunks := []*clydev1.ExportChunk{}
 	for offset := 0; offset < len(body); offset += controlStreamChunkBytes {
 		end := min(offset+controlStreamChunkBytes, len(body))
-		if err := stream.Send(&clydev1.ExportChunk{Body: body[offset:end]}); err != nil {
+		chunk := &clydev1.ExportChunk{Body: body[offset:end], ExactTokens: 0, Tokenizer: ""}
+		chunks = append(chunks, chunk)
+	}
+
+	if result.Tokens != nil {
+		if len(chunks) == 0 {
+			chunks = append(chunks, &clydev1.ExportChunk{Body: nil, ExactTokens: 0, Tokenizer: ""})
+		}
+
+		last := chunks[len(chunks)-1]
+		last.ExactTokens = int64(result.Tokens.Tokens)
+		last.Tokenizer = result.Tokens.Tokenizer
+	}
+
+	for _, chunk := range chunks {
+		if err := stream.Send(chunk); err != nil {
 			slog.WarnContext(
 				stream.Context(),
 				"daemon.stream_export.send_failed",

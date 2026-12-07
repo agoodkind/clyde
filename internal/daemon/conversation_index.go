@@ -188,7 +188,8 @@ func ExportTranscriptLocal(
 	ctx context.Context,
 	conversationID string,
 	options conversation.ExportOptions,
-) ([]byte, error) {
+) (ExportResult, error) {
+	empty := ExportResult{Body: nil, Tokens: nil}
 	index := newLocalConversationIndex()
 	record, err := index.ResolveForExport(ctx, conversationID)
 	if err != nil {
@@ -205,7 +206,7 @@ func ExportTranscriptLocal(
 			err,
 		)
 
-		return nil, fmt.Errorf("resolve conversation: %w", err)
+		return empty, fmt.Errorf("resolve conversation: %w", err)
 	}
 
 	body, err := index.Export(record, options)
@@ -223,27 +224,23 @@ func ExportTranscriptLocal(
 			err,
 		)
 
-		return nil, fmt.Errorf("export transcript: %w", err)
-	}
-
-	if options.MaxTokens == "" {
-		return body, nil
+		return empty, fmt.Errorf("export transcript: %w", err)
 	}
 
 	cfg, err := config.LoadGlobalOrDefault()
 	if err != nil {
-		return nil, fmt.Errorf("load export config: %w", err)
+		return empty, fmt.Errorf("load export config: %w", err)
 	}
 
 	exportTokens, err := newExportTokenConfig(cfg)
 	if err != nil {
-		return nil, fmt.Errorf("load export token config: %w", err)
+		return empty, fmt.Errorf("load export token config: %w", err)
 	}
 
-	body, err = finalizeExportBody(ctx, body, options, record, exportTokens)
+	result, err := finalizeExportBody(ctx, body, options, record, exportTokens)
 	if err != nil {
-		return nil, fmt.Errorf("cap export transcript: %w", err)
+		return empty, fmt.Errorf("cap export transcript: %w", err)
 	}
 
-	return body, nil
+	return result, nil
 }

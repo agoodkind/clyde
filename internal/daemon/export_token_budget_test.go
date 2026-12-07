@@ -47,10 +47,12 @@ func TestExportTranscriptLocalMaxTokensKeepsNewestContentAcrossBudgets(t *testin
 		Whitespace: conversation.WhitespaceDense,
 		Content:    conversation.NewContentKindSet(conversation.ContentKindChat),
 	}
-	uncapped, err := daemon.ExportTranscriptLocal(t.Context(), conversationID, options)
+	uncappedResult, err := daemon.ExportTranscriptLocal(t.Context(), conversationID, options)
 	if err != nil {
 		t.Fatalf("uncapped export: %v", err)
 	}
+
+	uncapped := uncappedResult.Body
 
 	counter := tokencount.LocalCounter(tokencount.FamilyClaude, "", tokencount.Settings{})
 
@@ -58,10 +60,12 @@ func TestExportTranscriptLocalMaxTokensKeepsNewestContentAcrossBudgets(t *testin
 
 	for _, budget := range []int{2000, 5000, 10000} {
 		options.MaxTokens = strconv.Itoa(budget)
-		capped, err := daemon.ExportTranscriptLocal(t.Context(), conversationID, options)
+		cappedResult, err := daemon.ExportTranscriptLocal(t.Context(), conversationID, options)
 		if err != nil {
 			t.Fatalf("export with budget %d: %v", budget, err)
 		}
+
+		capped := cappedResult.Body
 
 		if count := counter.Estimate(string(capped)); count > budget {
 			t.Fatalf("budget %d: capped token count = %d", budget, count)
