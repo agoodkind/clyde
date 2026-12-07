@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"maps"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -19,20 +20,24 @@ import (
 const authRefreshSafetyWindow = 30 * time.Second
 
 // AuthManager reads the operator's normal Claude login credentials. On macOS
-// it reads the Claude Code keychain item, and on other platforms it reads the
+// it reads the Claude Code keychain items, and on other platforms it reads the
 // `.credentials.json` file under the Claude credentials directory.
 type AuthManager struct {
-	mu             sync.Mutex
-	cached         *oauthcredentials.Tokens
-	snapshot       authCredentialSnapshot
-	credentialsDir string
-	oauthCfg       config.AdapterOAuth
-	platform       string
-	now            func() time.Time
+	mu              sync.Mutex
+	cached          *oauthcredentials.Tokens
+	snapshot        authCredentialSnapshot
+	credentialsDir  string
+	oauthCfg        config.AdapterOAuth
+	platform        string
+	now             func() time.Time
+	rejected        map[string]bool
+	keychainRunner  oauthcredentials.KeychainCommandRunner
+	currentUsername func() string
 }
 
 type authCredentialSnapshot struct {
 	Source              oauthcredentials.Source
+	Label               string
 	Fingerprint         string
 	ExpiresAt           int64
 	RefreshTokenPresent bool
@@ -41,12 +46,13 @@ type authCredentialSnapshot struct {
 
 type selectedAuthCredential struct {
 	Source   oauthcredentials.Source
+	Label    string
 	Tokens   *oauthcredentials.Tokens
 	Metadata oauthcredentials.Metadata
 	Results  []oauthcredentials.ReadResult
 }
 
-// AuthCredentialError describes an unusable local Claude login credential set.
+// AuthCredentialError reports an unusable local Claude login credential set.
 type AuthCredentialError struct {
 	Message string
 	Summary []string
@@ -75,19 +81,22 @@ func NewAuthManager(oauthCfg config.AdapterOAuth, credentialsDir string) *AuthMa
 	}
 
 	return &AuthManager{
-		mu:             sync.Mutex{},
-		cached:         nil,
-		snapshot:       emptyAuthCredentialSnapshot(),
-		credentialsDir: credentialsDir,
-		oauthCfg:       oauthCfg,
-		platform:       runtime.GOOS,
-		now:            time.Now,
+		mu:              sync.Mutex{},
+		cached:          nil,
+		snapshot:        emptyAuthCredentialSnapshot(),
+		credentialsDir:  credentialsDir,
+		oauthCfg:        oauthCfg,
+		platform:        runtime.GOOS,
+		now:             time.Now,
+		rejected:        make(map[string]bool),
+		keychainRunner:  nil,
+		currentUsername: nil,
 	}
 }
 
 // Token returns the current Claude access token from the authoritative local
-// credential store. It re-reads the store before serving a cached token so a
-// manual `claude auth login` is picked up without restarting Clyde.
+// credential store. It re-reads the store before serving a cached token, and
+// it picks up a manual `claude auth login` without restarting Clyde.
 func (m *AuthManager) Token(ctx context.Context) (string, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -110,6 +119,23 @@ func (m *AuthManager) Token(ctx context.Context) (string, error) {
 	return selected.Tokens.AccessToken, nil
 }
 
+// RejectToken marks a login that Anthropic answered with a 401.
+func (m *AuthManager) RejectToken(ctx context.Context, token string) {
+	if token == "" {
+		return
+	}
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	m.rejected[token] = true
+	if m.cached != nil && m.cached.AccessToken == token {
+		m.logCacheInvalidated(ctx, "login_rejected", nil, nil)
+		m.cached = nil
+		m.snapshot = emptyAuthCredentialSnapshot()
+	}
+}
+
 // ForceRefresh clears the cache and re-reads the normal Claude credential
 // store. The caller compares the returned token with the rejected token and
 // skips the retry when manual login has not changed the credential yet.
@@ -119,7 +145,7 @@ func (m *AuthManager) ForceRefresh(ctx context.Context) (string, error) {
 
 	m.cached = nil
 	m.snapshot = emptyAuthCredentialSnapshot()
-	selected, err := m.reselectCredential(ctx)
+	selected, err := m.selectFromStore(ctx, false)
 	if err != nil {
 		return "", err
 	}
@@ -136,10 +162,10 @@ func (m *AuthManager) ForceRefresh(ctx context.Context) (string, error) {
 
 func (m *AuthManager) selectedCredential(ctx context.Context) (*selectedAuthCredential, error) {
 	if m.cached == nil {
-		return m.reselectCredential(ctx)
+		return m.selectFromStore(ctx, true)
 	}
 
-	current, err := m.readSelectedCredential(ctx)
+	current, err := m.readSelectedCredential(ctx, true)
 	if err != nil {
 		m.invalidateCache(ctx, err)
 		return nil, err
@@ -158,14 +184,18 @@ func (m *AuthManager) selectedCredential(ctx context.Context) (*selectedAuthCred
 
 	return &selectedAuthCredential{
 		Source:   m.snapshot.Source,
+		Label:    m.snapshot.Label,
 		Tokens:   m.cached.Clone(),
 		Metadata: oauthcredentials.NewMetadata(m.cached, m.now(), m.snapshot.FileMtime),
 		Results:  current.Results,
 	}, nil
 }
 
-func (m *AuthManager) reselectCredential(ctx context.Context) (*selectedAuthCredential, error) {
-	selected, err := m.readSelectedCredential(ctx)
+func (m *AuthManager) selectFromStore(
+	ctx context.Context,
+	allowRejected bool,
+) (*selectedAuthCredential, error) {
+	selected, err := m.readSelectedCredential(ctx, allowRejected)
 	if err != nil {
 		return nil, err
 	}
@@ -182,6 +212,8 @@ func (m *AuthManager) reselectCredential(ctx context.Context) (*selectedAuthCred
 		"anthropic_auth",
 		"store_kind",
 		selected.Source,
+		"store_label",
+		selected.Label,
 		"expires_at_ms",
 		selected.Metadata.ExpiresAt,
 		"fingerprint",
@@ -190,6 +222,8 @@ func (m *AuthManager) reselectCredential(ctx context.Context) (*selectedAuthCred
 		selected.Metadata.AccessTokenPresent,
 		"refresh_token_present",
 		selected.Metadata.RefreshTokenPresent,
+		"rejected_count",
+		len(m.rejected),
 		"store_kind_summaries",
 		authResultsSummary(selected.Results),
 	)
@@ -197,9 +231,27 @@ func (m *AuthManager) reselectCredential(ctx context.Context) (*selectedAuthCred
 	return selected, nil
 }
 
-func (m *AuthManager) readSelectedCredential(ctx context.Context) (*selectedAuthCredential, error) {
+func (m *AuthManager) readSelectedCredential(
+	ctx context.Context,
+	allowRejected bool,
+) (*selectedAuthCredential, error) {
+	results := m.readCandidates(ctx)
+	return selectAuthCredential(results, m.rejected, allowRejected)
+}
+
+func (m *AuthManager) readCandidates(ctx context.Context) []oauthcredentials.ReadResult {
 	results := oauthcredentials.ReadCandidates(ctx, m.readOptions())
-	return selectAuthCredential(results)
+
+	present := make(map[string]bool, len(results))
+	for _, result := range results {
+		if result.Tokens != nil {
+			present[result.Tokens.AccessToken] = true
+		}
+	}
+
+	maps.DeleteFunc(m.rejected, func(token string, _ bool) bool { return !present[token] })
+
+	return results
 }
 
 func (m *AuthManager) readOptions() oauthcredentials.ReadOptions {
@@ -213,6 +265,8 @@ func (m *AuthManager) readOptions() oauthcredentials.ReadOptions {
 		KeychainService: keychainService,
 		Platform:        m.platform,
 		Now:             m.now(),
+		KeychainRunner:  m.keychainRunner,
+		CurrentUsername: m.currentUsername,
 	}
 }
 
@@ -221,7 +275,7 @@ func (m *AuthManager) cacheInvalidationReason(current *selectedAuthCredential) s
 		return "authoritative_store_missing"
 	}
 
-	if m.snapshot.Source != current.Source {
+	if m.snapshot.Label != current.Label {
 		return "authoritative_store_source_changed"
 	}
 
@@ -260,6 +314,7 @@ func (m *AuthManager) logCacheInvalidated(
 	cause error,
 ) {
 	storeKind := m.snapshot.Source
+	storeLabel := m.snapshot.Label
 	expiresAt := int64(0)
 	fingerprint := ""
 	accessTokenPresent := false
@@ -267,6 +322,7 @@ func (m *AuthManager) logCacheInvalidated(
 	results := []oauthcredentials.ReadResult(nil)
 	if current != nil {
 		storeKind = current.Source
+		storeLabel = current.Label
 		expiresAt = current.Metadata.ExpiresAt
 		fingerprint = current.Metadata.Fingerprint
 		accessTokenPresent = current.Metadata.AccessTokenPresent
@@ -279,7 +335,9 @@ func (m *AuthManager) logCacheInvalidated(
 		slog.String("subcomponent", "anthropic_auth"),
 		slog.String("reason", reason),
 		slog.String("store_kind", string(storeKind)),
+		slog.String("store_label", storeLabel),
 		slog.String("previous_store_kind", string(m.snapshot.Source)),
+		slog.String("previous_store_label", m.snapshot.Label),
 		slog.String("previous_fingerprint", m.snapshot.Fingerprint),
 		slog.Int64("expires_at_ms", expiresAt),
 		slog.String("fingerprint", fingerprint),
@@ -306,6 +364,7 @@ func (m *AuthManager) cacheSelectedCredential(selected *selectedAuthCredential) 
 	m.cached = selected.Tokens.Clone()
 	m.snapshot = authCredentialSnapshot{
 		Source:              selected.Source,
+		Label:               selected.Label,
 		Fingerprint:         selected.Metadata.Fingerprint,
 		ExpiresAt:           selected.Metadata.ExpiresAt,
 		RefreshTokenPresent: selected.Metadata.RefreshTokenPresent,
@@ -316,6 +375,7 @@ func (m *AuthManager) cacheSelectedCredential(selected *selectedAuthCredential) 
 func emptyAuthCredentialSnapshot() authCredentialSnapshot {
 	return authCredentialSnapshot{
 		Source:              "",
+		Label:               "",
 		Fingerprint:         "",
 		ExpiresAt:           0,
 		RefreshTokenPresent: false,
@@ -323,7 +383,43 @@ func emptyAuthCredentialSnapshot() authCredentialSnapshot {
 	}
 }
 
-func selectAuthCredential(results []oauthcredentials.ReadResult) (*selectedAuthCredential, error) {
+func selectAuthCredential(
+	results []oauthcredentials.ReadResult,
+	rejected map[string]bool,
+	allowRejected bool,
+) (*selectedAuthCredential, error) {
+	selected := bestAuthCandidate(results, rejected, false)
+	fallback := bestAuthCandidate(results, rejected, true)
+	if selected == nil && allowRejected {
+		selected = fallback
+	}
+
+	if selected == nil {
+		message := "no usable Claude login credentials found; run `claude auth login`"
+		if fallback != nil {
+			message = "Anthropic rejected every Claude login; run `claude auth login`"
+		}
+
+		return nil, &AuthCredentialError{
+			Message: message,
+			Summary: authResultsSummary(results),
+		}
+	}
+
+	return &selectedAuthCredential{
+		Source:   selected.Source,
+		Label:    selected.Label(),
+		Tokens:   selected.Tokens.Clone(),
+		Metadata: selected.Metadata,
+		Results:  append([]oauthcredentials.ReadResult(nil), results...),
+	}, nil
+}
+
+func bestAuthCandidate(
+	results []oauthcredentials.ReadResult,
+	rejected map[string]bool,
+	includeRejected bool,
+) *oauthcredentials.ReadResult {
 	var selected *oauthcredentials.ReadResult
 
 	for i := range results {
@@ -332,24 +428,16 @@ func selectAuthCredential(results []oauthcredentials.ReadResult) (*selectedAuthC
 			continue
 		}
 
+		if !includeRejected && rejected[candidate.Tokens.AccessToken] {
+			continue
+		}
+
 		if selected == nil || authCandidateBetter(candidate, selected) {
 			selected = candidate
 		}
 	}
 
-	if selected == nil {
-		return nil, &AuthCredentialError{
-			Message: "no usable Claude login credentials found; run `claude auth login`",
-			Summary: authResultsSummary(results),
-		}
-	}
-
-	return &selectedAuthCredential{
-		Source:   selected.Source,
-		Tokens:   selected.Tokens.Clone(),
-		Metadata: selected.Metadata,
-		Results:  append([]oauthcredentials.ReadResult(nil), results...),
-	}, nil
+	return selected
 }
 
 func authCandidateUsable(candidate *oauthcredentials.ReadResult) bool {
@@ -388,7 +476,7 @@ func authResultsSummary(results []oauthcredentials.ReadResult) []string {
 			values,
 			fmt.Sprintf(
 				"%s:present=%t:access=%t:refresh=%t:expired=%t:fingerprint=%s:error=%s",
-				result.Source,
+				result.Label(),
 				result.Present,
 				result.Metadata.AccessTokenPresent,
 				result.Metadata.RefreshTokenPresent,
@@ -421,4 +509,5 @@ func authLog() *slog.Logger {
 var (
 	_ OAuthRefresher                = (*AuthManager)(nil)
 	_ adapterprovider.AuthRefresher = (*AuthManager)(nil)
+	_ TokenRejecter                 = (*AuthManager)(nil)
 )

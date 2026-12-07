@@ -11,10 +11,11 @@ import "context"
 // credential available".
 func (s keychainStore) Read(_ context.Context) ReadResult {
 	return ReadResult{
-		Source:  SourceKeychain,
-		Tokens:  nil,
-		Present: false,
-		Err:     nil,
+		Source:          SourceKeychain,
+		KeychainAccount: s.accountLabel(),
+		Tokens:          nil,
+		Present:         false,
+		Err:             nil,
 		Metadata: Metadata{
 			AccessTokenPresent:  false,
 			RefreshTokenPresent: false,

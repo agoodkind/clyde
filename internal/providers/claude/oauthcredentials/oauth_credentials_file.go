@@ -24,10 +24,11 @@ func (s fileStore) Read(_ context.Context) ReadResult {
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return ReadResult{
-				Source:  SourceFile,
-				Tokens:  nil,
-				Present: false,
-				Err:     nil,
+				Source:          SourceFile,
+				KeychainAccount: "",
+				Tokens:          nil,
+				Present:         false,
+				Err:             nil,
 				Metadata: Metadata{
 					AccessTokenPresent:  false,
 					RefreshTokenPresent: false,
@@ -42,10 +43,11 @@ func (s fileStore) Read(_ context.Context) ReadResult {
 		}
 
 		return ReadResult{
-			Source:  SourceFile,
-			Err:     fmt.Errorf("read %s: %w", path, err),
-			Tokens:  nil,
-			Present: false,
+			Source:          SourceFile,
+			KeychainAccount: "",
+			Err:             fmt.Errorf("read %s: %w", path, err),
+			Tokens:          nil,
+			Present:         false,
 			Metadata: Metadata{
 				AccessTokenPresent:  false,
 				RefreshTokenPresent: false,
@@ -67,10 +69,11 @@ func (s fileStore) Read(_ context.Context) ReadResult {
 	tokens, metadata, parseErr := parseBlob(data, s.now, fileMtime)
 
 	return ReadResult{
-		Source:   SourceFile,
-		Tokens:   tokens,
-		Present:  tokens != nil,
-		Err:      parseErr,
-		Metadata: metadata,
+		Source:          SourceFile,
+		KeychainAccount: "",
+		Tokens:          tokens,
+		Present:         tokens != nil,
+		Err:             parseErr,
+		Metadata:        metadata,
 	}
 }

@@ -636,57 +636,9 @@ func (c *Client) retryAfter401(
 	_ = originalResp.Body.Close()
 	originalResp.Body = io.NopCloser(bytes.NewReader(savedBody))
 
-	refresher, ok := c.oauth.(OAuthRefresher)
-	if !ok {
-		log.WarnContext(
-			ctx,
-			"anthropic.messages.auth_retry_skipped",
-			"concern",
-			"adapter.providers.anthropic.request",
-			"subcomponent",
-			"anthropic",
-			"model",
-			req.Model,
-			"reason",
-			"auth_refresh_unavailable",
-		)
-
-		return nil, 0, errors.New("auth refresh unavailable")
-	}
-
-	freshToken, recoverErr := refresher.ForceRefresh(ctx)
+	freshToken, recoverErr := c.recoverTokenAfter401(ctx, req.Model, failedToken)
 	if recoverErr != nil {
-		log.WarnContext(
-			ctx,
-			"anthropic.messages.auth_retry_skipped",
-			"concern",
-			"adapter.providers.anthropic.request",
-			"subcomponent",
-			"anthropic",
-			"model",
-			req.Model,
-			"err",
-			recoverErr.Error(),
-		)
-
-		return nil, 0, fmt.Errorf("anthropic auth-retry recover: %w", recoverErr)
-	}
-
-	if freshToken == "" || freshToken == failedToken {
-		log.WarnContext(
-			ctx,
-			"anthropic.messages.auth_retry_skipped",
-			"concern",
-			"adapter.providers.anthropic.request",
-			"subcomponent",
-			"anthropic",
-			"model",
-			req.Model,
-			"reason",
-			"token_unchanged",
-		)
-
-		return nil, 0, errors.New("token unchanged after recovery")
+		return nil, 0, recoverErr
 	}
 
 	retryReq, buildErr := c.buildMessagesRequest(ctx, req, body, freshToken, flavor)
@@ -737,6 +689,73 @@ func (c *Client) retryAfter401(
 	}
 
 	return retryResp, clock.Since(retryStarted), nil
+}
+
+func (c *Client) recoverTokenAfter401(
+	ctx context.Context,
+	model string,
+	failedToken string,
+) (string, error) {
+	log := anthropicRequestLog.Logger()
+
+	refresher, ok := c.oauth.(OAuthRefresher)
+	if !ok {
+		log.WarnContext(
+			ctx,
+			"anthropic.messages.auth_retry_skipped",
+			"concern",
+			"adapter.providers.anthropic.request",
+			"subcomponent",
+			"anthropic",
+			"model",
+			model,
+			"reason",
+			"auth_refresh_unavailable",
+		)
+
+		return "", errors.New("auth refresh unavailable")
+	}
+
+	if rejecter, canReject := c.oauth.(TokenRejecter); canReject {
+		rejecter.RejectToken(ctx, failedToken)
+	}
+
+	freshToken, recoverErr := refresher.ForceRefresh(ctx)
+	if recoverErr != nil {
+		log.WarnContext(
+			ctx,
+			"anthropic.messages.auth_retry_skipped",
+			"concern",
+			"adapter.providers.anthropic.request",
+			"subcomponent",
+			"anthropic",
+			"model",
+			model,
+			"err",
+			recoverErr.Error(),
+		)
+
+		return "", fmt.Errorf("anthropic auth-retry recover: %w", recoverErr)
+	}
+
+	if freshToken == "" || freshToken == failedToken {
+		log.WarnContext(
+			ctx,
+			"anthropic.messages.auth_retry_skipped",
+			"concern",
+			"adapter.providers.anthropic.request",
+			"subcomponent",
+			"anthropic",
+			"model",
+			model,
+			"reason",
+			"token_unchanged",
+		)
+
+		return "", errors.New("token unchanged after recovery")
+	}
+
+	return freshToken, nil
 }
 
 // captureTee is the [io.ReadCloser] shim the egress capture wraps around

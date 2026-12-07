@@ -86,6 +86,11 @@ type OAuthRefresher interface {
 	ForceRefresh(ctx context.Context) (string, error)
 }
 
+// TokenRejecter marks a token that Anthropic rejected.
+type TokenRejecter interface {
+	RejectToken(ctx context.Context, token string)
+}
+
 // CacheControl marks a block / tool / system element as a prompt
 // cache breakpoint. Omitted entirely when nil; when set, the server
 // treats everything up to and including this element as cacheable.
