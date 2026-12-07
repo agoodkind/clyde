@@ -88,11 +88,15 @@ func TestProxyWebsocketCaptureRecordsFramesBothDirections(t *testing.T) {
 	dbPath := filepath.Join(dir, "capture.db")
 	store, err := capture.Open(
 		context.Background(),
-		capture.Config{DBPath: dbPath},
+		capture.Config{Dir: filepath.Dir(dbPath), Now: fixedCaptureNow},
 		slog.New(slog.NewTextHandler(io.Discard, nil)),
 	)
 	if err != nil {
 		t.Fatalf("open capture store: %v", err)
+	}
+
+	if err := store.StartWriter(context.Background()); err != nil {
+		t.Fatalf("start capture writer: %v", err)
 	}
 
 	t.Cleanup(func() {
@@ -258,7 +262,7 @@ func TestProxyWebsocketCaptureRecordsFramesBothDirections(t *testing.T) {
 		t.Fatalf("close capture store: %v", err)
 	}
 
-	assertWebsocketCaptureStoreRow(t, dbPath, requestFrame, raw)
+	assertWebsocketCaptureStoreRow(t, store.CurrentSegmentPath(), requestFrame, raw)
 }
 
 func TestProxyWebsocketCaptureBridgesCodexRemoteControlPath(t *testing.T) {

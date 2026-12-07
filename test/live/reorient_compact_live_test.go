@@ -240,20 +240,26 @@ func decodeCapturedBody(body []byte) string {
 // CLYDE_LIVE_CAPTURE_COPY names a destination. The sandbox root is a temp
 // directory the harness deletes, and the operator's own capture store prunes
 // within hours, so a rejected request is otherwise unreachable for offline work.
-func preserveCaptureStore(t *testing.T, store string) {
+func preserveCaptureStore(t *testing.T, stateRoot string) {
 	t.Helper()
 	destination := os.Getenv("CLYDE_LIVE_CAPTURE_COPY")
 	if destination == "" {
 		return
 	}
-	contents, err := os.ReadFile(store)
-	if err != nil {
-		t.Logf("preserve capture store: %v", err)
+	if err := os.MkdirAll(destination, 0o700); err != nil {
+		t.Logf("create preserved capture store folder: %v", err)
 		return
 	}
-	if err := os.WriteFile(destination, contents, 0o600); err != nil {
-		t.Logf("write preserved capture store: %v", err)
-		return
+	for _, path := range captureSegmentPaths(stateRoot) {
+		contents, err := os.ReadFile(path)
+		if err != nil {
+			t.Logf("preserve capture store: %v", err)
+			continue
+		}
+		if err := os.WriteFile(filepath.Join(destination, filepath.Base(path)), contents, 0o600); err != nil {
+			t.Logf("write preserved capture store: %v", err)
+			continue
+		}
 	}
 	t.Logf("preserved the sandbox capture store at %s", destination)
 }
@@ -302,8 +308,17 @@ func messageShape(body string) string {
 // log records only the status, so the failure quotes the response body.
 func assertCompactionRequestsAccepted(t *testing.T, h *harness) {
 	t.Helper()
-	store := filepath.Join(h.stateRoot, "mitm", "capture.db")
-	preserveCaptureStore(t, store)
+	preserveCaptureStore(t, h.stateRoot)
+	for _, store := range captureSegmentPaths(h.stateRoot) {
+		assertCaptureFileRequestsAccepted(t, store)
+	}
+	if t.Failed() {
+		t.FailNow()
+	}
+}
+
+func assertCaptureFileRequestsAccepted(t *testing.T, store string) {
+	t.Helper()
 	database, err := sql.Open("sqlite3", "file:"+store+"?mode=ro")
 	if err != nil {
 		t.Fatalf("open sandbox capture store: %v", err)
@@ -331,14 +346,11 @@ func assertCompactionRequestsAccepted(t *testing.T, h *harness) {
 		if scanErr := rows.Scan(&id, &status, &response, &request); scanErr != nil {
 			t.Fatalf("scan capture row: %v", scanErr)
 		}
-		t.Errorf("Anthropic rejected a rewritten request: row %d status %d body %s\nforwarded shape: %s",
-			id, status, decodeCapturedBody(response), messageShape(decodeCapturedBody(request)))
+		t.Errorf("Anthropic rejected a rewritten request: %s row %d status %d body %s\nforwarded shape: %s",
+			filepath.Base(store), id, status, decodeCapturedBody(response), messageShape(decodeCapturedBody(request)))
 	}
 	if rows.Err() != nil {
 		t.Fatalf("read capture rows: %v", rows.Err())
-	}
-	if t.Failed() {
-		t.FailNow()
 	}
 }
 

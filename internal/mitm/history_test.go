@@ -3,7 +3,6 @@ package mitm_test
 import (
 	"context"
 	"encoding/json"
-	"path/filepath"
 	"testing"
 	"time"
 
@@ -14,10 +13,15 @@ import (
 func TestBaselineOperationsUseOlderShapes(t *testing.T) {
 	const upstream = "claude-code"
 	ctx := t.Context()
-	cfg := capture.Config{DBPath: filepath.Join(t.TempDir(), "capture.db")}
+	captureDir := t.TempDir()
+	cfg := capture.Config{Dir: captureDir}
 	writer, err := capture.Open(ctx, cfg, nil)
 	if err != nil {
 		t.Fatal(err)
+	}
+
+	if err := writer.StartWriter(ctx); err != nil {
+		t.Fatalf("start capture writer: %v", err)
 	}
 
 	writer.RecordShape(capture.DriftShape{
@@ -35,6 +39,10 @@ func TestBaselineOperationsUseOlderShapes(t *testing.T) {
 	store, err := capture.Open(ctx, cfg, nil)
 	if err != nil {
 		t.Fatal(err)
+	}
+
+	if err := store.StartWriter(ctx); err != nil {
+		t.Fatalf("start capture writer: %v", err)
 	}
 
 	t.Cleanup(func() { _ = store.Close(context.Background(), "test cleanup") })

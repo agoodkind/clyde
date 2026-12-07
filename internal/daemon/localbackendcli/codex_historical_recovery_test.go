@@ -25,7 +25,7 @@ const (
 	historyProbeLater     = "historyprobe later answer"
 	historyProbePrompt    = "historyprobe compaction prompt"
 	historyProbeSession   = "019e0000-3a00-7010-bd9f-a6ee715591"
-	historyProbeConfig    = "[mitm.capture_store]\ndb_path = %q\n"
+	historyProbeConfig    = "[mitm]\ncapture_dir = %q\n"
 	historyProbeBaseTime  = "2026-07-01T11:00:02.000Z"
 	historyProbeUserTail  = "retained user chat"
 	historyProbeNested    = "historyprobe nested quotation"
@@ -221,22 +221,32 @@ func historyProbeRecord(t *testing.T, store *capture.Store, exchange historyProb
 	record("adapter.ingress", exchange.request, exchange.client)
 }
 
-// historyProbeWriteCapture records exchanges with the given body limit. A
-// limit of zero uses the default.
+func historyProbeCaptureNow() time.Time {
+	return time.Date(2026, time.July, 1, 11, 0, 0, 0, time.UTC)
+}
+
 func historyProbeWriteCapture(
 	t *testing.T,
 	databasePath string,
 	maxBodyBytes int,
 	exchanges []historyProbeExchange,
-) {
+) string {
 	t.Helper()
 	store, err := capture.Open(
 		context.Background(),
-		capture.Config{DBPath: databasePath, MaxBodyBytes: maxBodyBytes},
+		capture.Config{
+			Dir:          filepath.Dir(databasePath),
+			Now:          historyProbeCaptureNow,
+			MaxBodyBytes: maxBodyBytes,
+		},
 		nil,
 	)
 	if err != nil {
 		t.Fatalf("The test could not open the capture store with capture.Open: %v", err)
+	}
+
+	if err := store.StartWriter(context.Background()); err != nil {
+		t.Fatalf("start capture writer: %v", err)
 	}
 
 	for _, exchange := range exchanges {
@@ -246,6 +256,8 @@ func historyProbeWriteCapture(
 	if err := store.Close(context.Background(), "test"); err != nil {
 		t.Fatalf("The test could not close the capture store with store.Close: %v", err)
 	}
+
+	return store.CurrentSegmentPath()
 }
 
 func historyProbeCases(t *testing.T) []historyProbeCase {
@@ -508,17 +520,25 @@ func TestExportRecoversHistoricalCodexTranscripts(t *testing.T) {
 		)
 	}
 
-	historyProbeWriteCapture(t, databasePath, 0, complete)
-	historyProbeWriteCapture(t, databasePath, historyProbeTruncatedBytes, truncated)
+	segmentPath := historyProbeWriteCapture(t, databasePath, 0, complete)
+	truncatedPath := historyProbeWriteCapture(
+		t,
+		databasePath,
+		historyProbeTruncatedBytes,
+		truncated,
+	)
+	if truncatedPath != segmentPath {
+		t.Fatalf("The truncated captures went to %s instead of %s", truncatedPath, segmentPath)
+	}
 
 	configRoot := filepath.Join(t.TempDir(), "config")
-	writeHistoryProbeConfig(t, configRoot, databasePath)
+	writeHistoryProbeConfig(t, configRoot, filepath.Dir(databasePath))
 	environment := environmentWith(
 		append(localProofProviderEnvironment(t, home), "XDG_CONFIG_HOME="+configRoot)...,
 	)
 	settingsPath := writeSandboxSemanticSettings(t, "")
 	sandboxDaemon := startLocalProofDaemon(t, binaryPath, home, "--semantic-settings", settingsPath)
-	writeHistoryProbeConfig(t, sandboxDaemon.roots.Config, databasePath)
+	writeHistoryProbeConfig(t, sandboxDaemon.roots.Config, filepath.Dir(databasePath))
 
 	for _, testCase := range cases {
 		t.Run(
@@ -542,14 +562,14 @@ func TestExportRecoversHistoricalCodexTranscripts(t *testing.T) {
 	}
 }
 
-func writeHistoryProbeConfig(t *testing.T, root string, databasePath string) {
+func writeHistoryProbeConfig(t *testing.T, root string, captureDir string) {
 	t.Helper()
 	directory := filepath.Join(root, "clyde")
 	if err := os.MkdirAll(directory, 0o700); err != nil {
 		t.Fatalf("The test could not create the config directory: %v", err)
 	}
 
-	body := fmt.Sprintf(historyProbeConfig, databasePath)
+	body := fmt.Sprintf(historyProbeConfig, captureDir)
 	if err := os.WriteFile(
 		filepath.Join(directory, "config.toml"),
 		[]byte(body),

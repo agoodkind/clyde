@@ -329,6 +329,10 @@ func TestHardResetDefaultInventoryIncludesHooksLogsAndLocks(t *testing.T) {
 		filepath.Join(config.DefaultStateDir(), "clyde-cli.jsonl.lock"),
 		filepath.Join(config.DefaultStateDir(), "clyde-daemon.jsonl.lock"),
 		filepath.Join(config.DefaultStateDir(), "update.lock"),
+		capture.StatePath(cfg.MITM.CaptureDir),
+		capture.StatePath(cfg.MITM.CaptureDir) + "-wal",
+		capture.StatePath(cfg.MITM.CaptureDir) + "-shm",
+		capture.SegmentDirectory(cfg.MITM.CaptureDir),
 	}
 	for _, path := range want {
 		found := false
@@ -524,11 +528,17 @@ func TestHardResetUsesNativeInstallerAndPreservesProtectedFiles(t *testing.T) {
 
 	store, err := capture.Open(
 		t.Context(),
-		capture.Config{DBPath: cfg.MITM.CaptureStore.DBPath},
+		capture.Config{Dir: cfg.MITM.CaptureDir},
 		slog.New(slog.NewTextHandler(io.Discard, nil)),
 	)
-	if err == nil {
-		_ = store.Close(t.Context(), "reset test")
+	if err != nil {
+		t.Fatalf("open read handles: %v", err)
+	}
+
+	writerErr := store.StartWriter(t.Context())
+	_ = store.Close(t.Context(), "reset test")
+
+	if writerErr == nil {
 		t.Fatal("old fixture database unexpectedly decoded")
 	}
 
@@ -650,11 +660,15 @@ func TestHardResetUsesNativeInstallerAndPreservesProtectedFiles(t *testing.T) {
 
 	store, err = capture.Open(
 		t.Context(),
-		capture.Config{DBPath: cfg.MITM.CaptureStore.DBPath},
+		capture.Config{Dir: cfg.MITM.CaptureDir},
 		slog.New(slog.NewTextHandler(io.Discard, nil)),
 	)
 	if err != nil {
 		t.Fatalf("fresh store creation: %v", err)
+	}
+
+	if err := store.StartWriter(t.Context()); err != nil {
+		t.Fatalf("fresh store writer start: %v", err)
 	}
 
 	if err := store.Close(t.Context(), "reset test"); err != nil {

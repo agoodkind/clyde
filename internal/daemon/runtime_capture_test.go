@@ -10,8 +10,16 @@ import (
 	"strings"
 	"testing"
 
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+
+	clydev1 "goodkind.io/clyde/api/clyde/v1"
 	adapterruntime "goodkind.io/clyde/internal/adapter/runtime"
 	"goodkind.io/clyde/internal/config"
+	"goodkind.io/clyde/internal/mitm"
+	"goodkind.io/clyde/internal/mitm/capture"
+	claudemitm "goodkind.io/clyde/internal/providers/claude/mitmcontrib"
+	"goodkind.io/clyde/internal/wireseed"
 )
 
 func TestStartRuntimeOpensCaptureStoreForAdapterIngressWithoutMITM(t *testing.T) {
@@ -67,8 +75,8 @@ func TestStartRuntimeOpensCaptureStoreForAdapterIngressWithoutMITM(t *testing.T)
 		t.Fatal("capture store is nil with adapter.capture_ingress enabled and MITM disabled")
 	}
 
-	if _, err := os.Stat(dbPath); err != nil {
-		t.Fatalf("capture database: %v", err)
+	if _, err := os.Stat(filepath.Dir(dbPath)); err != nil {
+		t.Fatalf("capture database directory: %v", err)
 	}
 }
 
@@ -79,5 +87,44 @@ func TestCaptureStoreRequiredSkipsDisabledAdapter(t *testing.T) {
 	cfg.Adapter.CaptureIngress = true
 	if captureStoreRequired(cfg) {
 		t.Fatal("disabled adapter should not open capture storage")
+	}
+}
+
+func TestSeedBaselineBeforeWriterStartsReturnsFailedPrecondition(t *testing.T) {
+	ctx := context.Background()
+	dbPath := filepath.Join(t.TempDir(), "capture.db")
+	seeded, err := capture.Open(ctx, capture.Config{Dir: filepath.Dir(dbPath)}, nil)
+	if err != nil {
+		t.Fatalf("open seeded store: %v", err)
+	}
+
+	if err := seeded.StartWriter(ctx); err != nil {
+		t.Fatalf("start seeded writer: %v", err)
+	}
+
+	seeds := []wireseed.Seed{claudemitm.WireSeed()}
+	if err := mitm.SeedBuiltinBaselines(ctx, seeded, seeds); err != nil {
+		t.Fatalf("SeedBuiltinBaselines: %v", err)
+	}
+
+	if err := seeded.Close(ctx, "test"); err != nil {
+		t.Fatalf("close seeded store: %v", err)
+	}
+
+	store, err := capture.Open(ctx, capture.Config{Dir: filepath.Dir(dbPath)}, nil)
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+
+	t.Cleanup(func() { _ = store.Close(ctx, "test cleanup") })
+
+	server := &controlServer{captureStore: store}
+	_, err = server.SeedBaseline(ctx, &clydev1.SeedBaselineRequest{Upstream: "claude-code"})
+	if status.Code(err) != codes.FailedPrecondition {
+		t.Fatalf("SeedBaseline code = %v, want FailedPrecondition (err=%v)", status.Code(err), err)
+	}
+
+	if message := status.Convert(err).Message(); message != "capture writer not started" {
+		t.Fatalf("SeedBaseline message = %q, want %q", message, "capture writer not started")
 	}
 }

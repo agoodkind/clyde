@@ -565,9 +565,17 @@ func TestNativeCodexResponsesZstdCapturesDecodedRedactedCopies(t *testing.T) {
 	t.Cleanup(upstream.Close)
 
 	dbPath := filepath.Join(t.TempDir(), "capture.db")
-	store, err := capture.Open(context.Background(), capture.Config{DBPath: dbPath}, nil)
+	store, err := capture.Open(
+		context.Background(),
+		capture.Config{Dir: filepath.Dir(dbPath), Now: fixedCaptureNow},
+		nil,
+	)
 	if err != nil {
 		t.Fatalf("capture.Open: %v", err)
+	}
+
+	if err := store.StartWriter(context.Background()); err != nil {
+		t.Fatalf("start capture writer: %v", err)
 	}
 
 	srv := newNativeResponsesServerWithCapture(t, upstream.URL, &nativeRawRefreshAuth{}, store)
@@ -594,7 +602,7 @@ func TestNativeCodexResponsesZstdCapturesDecodedRedactedCopies(t *testing.T) {
 		)
 	}
 
-	db := openNativeCaptureVerifier(t, dbPath)
+	db := openNativeCaptureVerifier(t, store.CurrentSegmentPath())
 
 	stages := []struct {
 		client         string
@@ -826,9 +834,17 @@ func TestNativeCodexResponsesCapturesFourRedactedStages(t *testing.T) {
 	t.Cleanup(upstream.Close)
 
 	dbPath := filepath.Join(t.TempDir(), "capture.db")
-	store, err := capture.Open(context.Background(), capture.Config{DBPath: dbPath}, nil)
+	store, err := capture.Open(
+		context.Background(),
+		capture.Config{Dir: filepath.Dir(dbPath), Now: fixedCaptureNow},
+		nil,
+	)
 	if err != nil {
 		t.Fatalf("capture.Open: %v", err)
+	}
+
+	if err := store.StartWriter(context.Background()); err != nil {
+		t.Fatalf("start capture writer: %v", err)
 	}
 
 	auth := &nativeCaptureAuth{token: configuredOAuth, accountID: configuredAccount}
@@ -859,7 +875,7 @@ func TestNativeCodexResponsesCapturesFourRedactedStages(t *testing.T) {
 		)
 	}
 
-	db := openNativeCaptureVerifier(t, dbPath)
+	db := openNativeCaptureVerifier(t, store.CurrentSegmentPath())
 
 	stages := []struct {
 		name       string

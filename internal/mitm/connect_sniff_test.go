@@ -46,11 +46,15 @@ func TestHandleConnectSplicesUnclaimedServerFirstWithoutCapture(t *testing.T) {
 	dbPath := filepath.Join(captureDir, "capture.db")
 	store, err := capture.Open(
 		context.Background(),
-		capture.Config{DBPath: dbPath},
+		capture.Config{Dir: filepath.Dir(dbPath), Now: fixedCaptureNow},
 		slog.New(slog.NewTextHandler(io.Discard, nil)),
 	)
 	if err != nil {
 		t.Fatalf("open capture store: %v", err)
+	}
+
+	if err := store.StartWriter(context.Background()); err != nil {
+		t.Fatalf("start capture writer: %v", err)
 	}
 
 	storeOpen := true
@@ -114,7 +118,7 @@ func TestHandleConnectSplicesUnclaimedServerFirstWithoutCapture(t *testing.T) {
 	}
 
 	storeOpen = false
-	assertNoCaptureRows(t, dbPath)
+	assertNoCaptureRows(t, store.CurrentSegmentPath())
 }
 
 // TestStopPendingConnectReadClearsDeadline guards the sniffer's deadline

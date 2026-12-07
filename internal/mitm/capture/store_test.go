@@ -3,9 +3,12 @@ package capture
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"net/http"
+	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"sync"
 	"testing"
@@ -14,8 +17,12 @@ import (
 
 func openTestStore(t *testing.T, cfg Config) *Store {
 	t.Helper()
-	if cfg.DBPath == "" {
-		cfg.DBPath = filepath.Join(t.TempDir(), "capture.db")
+	if cfg.Dir == "" {
+		cfg.Dir = t.TempDir()
+	}
+
+	if cfg.Now == nil {
+		cfg.Now = fixedTestNow
 	}
 
 	store, err := Open(context.Background(), cfg, nil)
@@ -23,9 +30,28 @@ func openTestStore(t *testing.T, cfg Config) *Store {
 		t.Fatalf("Open: %v", err)
 	}
 
+	if err := store.StartWriter(context.Background()); err != nil {
+		t.Fatalf("StartWriter: %v", err)
+	}
+
 	t.Cleanup(func() { _ = store.Close(context.Background(), "test cleanup") })
 
 	return store
+}
+
+var testCaptureHour = time.Date(2026, time.December, 6, 10, 0, 0, 0, time.UTC)
+
+func fixedTestNow() time.Time {
+	return testCaptureHour
+}
+
+func testSegmentPath(t *testing.T, dir string) string {
+	t.Helper()
+	if err := os.MkdirAll(hourFileDirectory(dir), hourFileDirectoryMode); err != nil {
+		t.Fatalf("create hour file directory: %v", err)
+	}
+
+	return SegmentPath(dir, testCaptureHour)
 }
 
 func openVerifier(t *testing.T, path string) *sql.DB {
@@ -42,7 +68,7 @@ func openVerifier(t *testing.T, path string) *sql.DB {
 
 func TestRecordTextAndBinaryBodies(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "capture.db")
-	store := openTestStore(t, Config{DBPath: path})
+	store := openTestStore(t, Config{Dir: filepath.Dir(path)})
 
 	store.Record(Record{
 		Timestamp:      time.Now(),
@@ -78,7 +104,7 @@ func TestRecordTextAndBinaryBodies(t *testing.T) {
 		t.Fatalf("Close: %v", err)
 	}
 
-	db := openVerifier(t, path)
+	db := openVerifier(t, store.CurrentSegmentPath())
 	var count int
 	if err := db.QueryRow(`SELECT count(*) FROM requests`).Scan(&count); err != nil {
 		t.Fatalf("count requests: %v", err)
@@ -127,7 +153,7 @@ func TestRecordTextAndBinaryBodies(t *testing.T) {
 
 func TestRecordPersistsConversationIdentity(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "capture.db")
-	store := openTestStore(t, Config{DBPath: path})
+	store := openTestStore(t, Config{Dir: filepath.Dir(path)})
 
 	store.Record(Record{
 		Timestamp:          time.Now(),
@@ -146,7 +172,7 @@ func TestRecordPersistsConversationIdentity(t *testing.T) {
 		t.Fatalf("Close: %v", err)
 	}
 
-	db := openVerifier(t, path)
+	db := openVerifier(t, store.CurrentSegmentPath())
 	var sessionID, conversationID, conversationSource string
 	if err := db.QueryRow(
 		`SELECT session_id, conversation_id, conversation_source FROM requests WHERE request_id='req-conv'`,
@@ -173,19 +199,21 @@ func TestRecordPersistsConversationIdentity(t *testing.T) {
 }
 
 // TestOpenMigratesLegacyRequestsTableIdentityColumns covers the upgrade path a
-// fresh database never exercises: an existing capture.db whose requests table
-// predates the conversation identity columns. Open must add both columns and
-// then accept a recorded identity.
+// fresh database never exercises: an existing hour file with a requests table
+// that predates the conversation identity columns. StartWriter adds the
+// conversation_id, conversation_source, and legacy_request_id columns and the
+// idx_requests_legacy_id index, and the store then accepts a recorded identity.
 func TestOpenMigratesLegacyRequestsTableIdentityColumns(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "capture.db")
+	directory := t.TempDir()
+	path := testSegmentPath(t, directory)
 
 	legacy, err := sql.Open("sqlite3", "file:"+path+"?_busy_timeout=5000")
 	if err != nil {
 		t.Fatalf("open legacy db: %v", err)
 	}
 
-	// The pre-migration schema: identical to schema.sql minus conversation_id
-	// and conversation_source, which are what ensureRequestsIdentityColumns adds.
+	// The pre-migration requests table omits conversation_id, conversation_source,
+	// and legacy_request_id, which ensureRequestsIdentityColumns adds.
 	if _, err := legacy.Exec(
 		`CREATE TABLE requests (
 		id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -217,7 +245,7 @@ func TestOpenMigratesLegacyRequestsTableIdentityColumns(t *testing.T) {
 		t.Fatalf("close legacy db: %v", err)
 	}
 
-	store := openTestStore(t, Config{DBPath: path})
+	store := openTestStore(t, Config{Dir: directory})
 	store.Record(Record{
 		Timestamp:          time.Now(),
 		Client:             "cli.claude-code",
@@ -254,11 +282,37 @@ func TestOpenMigratesLegacyRequestsTableIdentityColumns(t *testing.T) {
 	if conversationSource != "header" {
 		t.Fatalf("conversation_source = %q, want header", conversationSource)
 	}
+
+	var legacyColumnCount int
+	if err := db.QueryRow(
+		`SELECT count(*) FROM pragma_table_info('requests') WHERE name='legacy_request_id'`,
+	).Scan(
+		&legacyColumnCount,
+	); err != nil {
+		t.Fatalf("query legacy_request_id column: %v", err)
+	}
+
+	if legacyColumnCount != 1 {
+		t.Fatalf("legacy_request_id columns = %d, want 1", legacyColumnCount)
+	}
+
+	var legacyIndexCount int
+	if err := db.QueryRow(
+		`SELECT count(*) FROM sqlite_master WHERE type='index' AND name='idx_requests_legacy_id'`,
+	).Scan(
+		&legacyIndexCount,
+	); err != nil {
+		t.Fatalf("query idx_requests_legacy_id: %v", err)
+	}
+
+	if legacyIndexCount != 1 {
+		t.Fatalf("idx_requests_legacy_id indexes = %d, want 1", legacyIndexCount)
+	}
 }
 
 func TestTruncation(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "capture.db")
-	store := openTestStore(t, Config{DBPath: path, MaxBodyBytes: 10})
+	store := openTestStore(t, Config{Dir: filepath.Dir(path), MaxBodyBytes: 10})
 
 	full := make([]byte, 100)
 	for i := range full {
@@ -276,7 +330,7 @@ func TestTruncation(t *testing.T) {
 		t.Fatalf("Close: %v", err)
 	}
 
-	db := openVerifier(t, path)
+	db := openVerifier(t, store.CurrentSegmentPath())
 	var reqBytes, truncated, storedLen int
 	row := db.QueryRow(
 		`SELECT r.req_bytes, b.truncated, length(b.data) FROM requests r JOIN bodies b ON b.request_row_id=r.id WHERE r.request_id='trunc' AND b.which='request'`,
@@ -300,7 +354,7 @@ func TestTruncation(t *testing.T) {
 
 func TestRecordPersistsLinkedDecodedRequestAndToolEvents(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "capture.db")
-	store := openTestStore(t, Config{DBPath: path})
+	store := openTestStore(t, Config{Dir: filepath.Dir(path)})
 	raw := []byte{0x0a, 0x03, 'r', 'a', 'w'}
 	store.Record(Record{
 		Timestamp:   time.Now(),
@@ -330,7 +384,7 @@ func TestRecordPersistsLinkedDecodedRequestAndToolEvents(t *testing.T) {
 		t.Fatalf("Close: %v", err)
 	}
 
-	db := openVerifier(t, path)
+	db := openVerifier(t, store.CurrentSegmentPath())
 	var storedRaw []byte
 	if err := db.QueryRow(
 		`SELECT data FROM bodies WHERE request_row_id=(SELECT id FROM requests WHERE request_id='decoded-request') AND which='request'`,
@@ -397,7 +451,7 @@ func TestRecordPersistsLinkedDecodedRequestAndToolEvents(t *testing.T) {
 
 func TestRecordPersistsFullUnsignedToolEventOrdering(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "capture.db")
-	store := openTestStore(t, Config{DBPath: path})
+	store := openTestStore(t, Config{Dir: filepath.Dir(path)})
 	ordering := ^uint64(0)
 	store.Record(Record{
 		Timestamp: time.Now(),
@@ -423,7 +477,7 @@ func TestRecordPersistsFullUnsignedToolEventOrdering(t *testing.T) {
 		t.Fatalf("Close: %v", err)
 	}
 
-	db := openVerifier(t, path)
+	db := openVerifier(t, store.CurrentSegmentPath())
 	var storedOrdering int64
 	var storedOrderingText string
 	row := db.QueryRow(
@@ -447,7 +501,8 @@ func TestRecordPersistsFullUnsignedToolEventOrdering(t *testing.T) {
 }
 
 func TestOpenAddsDecodedTablesToExistingCaptureDatabase(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "capture.db")
+	directory := t.TempDir()
+	path := testSegmentPath(t, directory)
 	db, err := sql.Open("sqlite3", path)
 	if err != nil {
 		t.Fatalf("open legacy database: %v", err)
@@ -471,7 +526,7 @@ func TestOpenAddsDecodedTablesToExistingCaptureDatabase(t *testing.T) {
 		t.Fatalf("close legacy database: %v", err)
 	}
 
-	store := openTestStore(t, Config{DBPath: path})
+	store := openTestStore(t, Config{Dir: directory})
 	if err := store.Close(context.Background(), "test"); err != nil {
 		t.Fatalf("Close: %v", err)
 	}
@@ -500,8 +555,238 @@ func TestOpenAddsDecodedTablesToExistingCaptureDatabase(t *testing.T) {
 	}
 }
 
-func TestOpenAddsInputEncodingToExistingDecodedToolEvents(t *testing.T) {
+func TestRecordBeforeStartWriterPersistsAfterStart(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "capture.db")
+	store, err := Open(
+		context.Background(),
+		Config{Dir: filepath.Dir(path), Now: fixedTestNow},
+		nil,
+	)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+
+	t.Cleanup(func() { _ = store.Close(context.Background(), "test cleanup") })
+
+	store.Record(Record{
+		Timestamp: time.Now(),
+		Client:    "cursor",
+		Host:      "api.anthropic.com",
+		Method:    "POST",
+		Path:      "/v1/messages",
+		Status:    200,
+		RequestID: "req-before-writer",
+	})
+
+	hourDirectory := hourFileDirectory(filepath.Dir(path))
+	if _, statErr := os.Stat(hourDirectory); !errors.Is(statErr, os.ErrNotExist) {
+		t.Fatalf("capture hour folder exists before StartWriter: %v", statErr)
+	}
+
+	if err := store.StartWriter(context.Background()); err != nil {
+		t.Fatalf("StartWriter: %v", err)
+	}
+
+	if err := store.Close(context.Background(), "test"); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+
+	verifier := openVerifier(t, store.CurrentSegmentPath())
+
+	var count int
+	if err := verifier.QueryRow(`SELECT count(*) FROM requests`).Scan(&count); err != nil {
+		t.Fatalf("count requests: %v", err)
+	}
+
+	if count != 1 {
+		t.Fatalf("requests rows = %d, want 1", count)
+	}
+}
+
+func TestWriteLoopKeepsRecordingAfterStartContextEnds(t *testing.T) {
+	const recordCount = 5
+
+	path := filepath.Join(t.TempDir(), "capture.db")
+	store, err := Open(
+		context.Background(),
+		Config{Dir: filepath.Dir(path), Now: fixedTestNow},
+		nil,
+	)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+
+	t.Cleanup(func() { _ = store.Close(context.Background(), "test cleanup") })
+
+	workerContext, cancel := context.WithCancel(context.Background())
+	if err := store.StartWriter(workerContext); err != nil {
+		t.Fatalf("StartWriter: %v", err)
+	}
+
+	cancel()
+
+	for i := range recordCount {
+		store.Record(Record{
+			Timestamp: time.Now(),
+			Client:    "cursor",
+			Host:      "api.anthropic.com",
+			Method:    "POST",
+			Path:      "/v1/messages",
+			Status:    200,
+			RequestID: "req-after-cancel-" + strconv.Itoa(i),
+		})
+	}
+
+	if err := store.Close(context.Background(), "test"); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+
+	verifier := openVerifier(t, store.CurrentSegmentPath())
+
+	var count int
+	if err := verifier.QueryRow(`SELECT count(*) FROM requests`).Scan(&count); err != nil {
+		t.Fatalf("count requests: %v", err)
+	}
+
+	if count != recordCount {
+		t.Fatalf("requests rows = %d, want %d", count, recordCount)
+	}
+}
+
+func TestStartWriterOnCurrentSchemaDoesNotWaitForWriter(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "capture.db")
+	first := openTestStore(t, Config{Dir: filepath.Dir(path)})
+	if err := first.Close(context.Background(), "test"); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+
+	writer := openVerifier(t, first.CurrentSegmentPath())
+	conn, err := writer.Conn(context.Background())
+	if err != nil {
+		t.Fatalf("writer conn: %v", err)
+	}
+
+	defer func() { _ = conn.Close() }()
+
+	if _, err := conn.ExecContext(context.Background(), `BEGIN IMMEDIATE`); err != nil {
+		t.Fatalf("begin immediate: %v", err)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+
+	started := time.Now()
+	second, err := Open(
+		ctx,
+		Config{
+			Dir: filepath.Dir(path),
+			Now: fixedTestNow,
+		},
+		nil,
+	)
+	if err != nil {
+		t.Fatalf("Open with the write lock taken by another connection: %v", err)
+	}
+
+	if err := second.StartWriter(ctx); err != nil {
+		t.Fatalf("StartWriter with the write lock taken by another connection: %v", err)
+	}
+
+	if elapsed := time.Since(started); elapsed > time.Second {
+		t.Fatalf("StartWriter took %s while another connection held the write lock", elapsed)
+	}
+
+	if _, err := conn.ExecContext(context.Background(), `ROLLBACK`); err != nil {
+		t.Fatalf("rollback: %v", err)
+	}
+
+	if err := second.Close(context.Background(), "test"); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+}
+
+func TestCloseWaitsForStartWriterBlockedOnWriteLock(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "capture.db")
+	segmentPath := testSegmentPath(t, filepath.Dir(path))
+	lockHolder := openVerifier(t, segmentPath)
+	conn, err := lockHolder.Conn(context.Background())
+	if err != nil {
+		t.Fatalf("lock conn: %v", err)
+	}
+
+	defer func() { _ = conn.Close() }()
+
+	if _, err := conn.ExecContext(context.Background(), `BEGIN IMMEDIATE`); err != nil {
+		t.Fatalf("begin immediate: %v", err)
+	}
+
+	store, err := Open(
+		context.Background(),
+		Config{Dir: filepath.Dir(path), Now: fixedTestNow},
+		nil,
+	)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+
+	store.Record(Record{
+		Timestamp: time.Now(),
+		Client:    "cursor",
+		Host:      "api.anthropic.com",
+		Method:    "POST",
+		Path:      "/v1/messages",
+		Status:    200,
+		RequestID: "req-close-race",
+	})
+
+	startResult := make(chan error, 1)
+	closeResult := make(chan error, 1)
+
+	go func() { startResult <- store.StartWriter(context.Background()) }()
+
+	for {
+		if !store.writerMu.TryLock() {
+			break
+		}
+
+		store.writerMu.Unlock()
+		runtime.Gosched()
+	}
+
+	go func() { closeResult <- store.Close(context.Background(), "test") }()
+
+	if _, err := conn.ExecContext(context.Background(), `ROLLBACK`); err != nil {
+		t.Fatalf("rollback: %v", err)
+	}
+
+	startErr := <-startResult
+	if closeErr := <-closeResult; closeErr != nil {
+		t.Fatalf("Close: %v", closeErr)
+	}
+
+	if startErr != nil {
+		if !errors.Is(startErr, ErrStoreClosed) {
+			t.Fatalf("StartWriter: %v", startErr)
+		}
+
+		return
+	}
+
+	verifier := openVerifier(t, segmentPath)
+
+	var count int
+	if err := verifier.QueryRow(`SELECT count(*) FROM requests`).Scan(&count); err != nil {
+		t.Fatalf("count requests: %v", err)
+	}
+
+	if count != 1 {
+		t.Fatalf("requests rows = %d, want 1 after StartWriter succeeded before Close", count)
+	}
+}
+
+func TestOpenAddsInputEncodingToExistingDecodedToolEvents(t *testing.T) {
+	directory := t.TempDir()
+	path := testSegmentPath(t, directory)
 	db, err := sql.Open("sqlite3", path)
 	if err != nil {
 		t.Fatalf("open legacy database: %v", err)
@@ -528,7 +813,7 @@ func TestOpenAddsInputEncodingToExistingDecodedToolEvents(t *testing.T) {
 		t.Fatalf("close legacy database: %v", err)
 	}
 
-	store := openTestStore(t, Config{DBPath: path})
+	store := openTestStore(t, Config{Dir: directory})
 	if err := store.Close(context.Background(), "test"); err != nil {
 		t.Fatalf("Close: %v", err)
 	}
@@ -548,65 +833,11 @@ func TestOpenAddsInputEncodingToExistingDecodedToolEvents(t *testing.T) {
 	}
 }
 
-func TestRetentionByAge(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "capture.db")
-	store := openTestStore(t, Config{DBPath: path, RetentionMaxAge: time.Hour})
-	store.Record(Record{
-		Timestamp:   time.Now().Add(-2 * time.Hour),
-		Host:        "old",
-		RequestID:   "old",
-		RequestBody: []byte("x"),
-	})
-	store.Record(Record{
-		Timestamp:   time.Now(),
-		Host:        "fresh",
-		RequestID:   "fresh",
-		RequestBody: []byte("y"),
-	})
-	waitForRowCount(t, store, 2)
-	store.prune(context.Background())
-
-	db := openVerifier(t, path)
-	var hasOld, hasFresh int
-	if err := db.QueryRow(`SELECT count(*) FROM requests WHERE request_id='old'`).Scan(
-		&hasOld,
-	); err != nil {
-		t.Fatalf("count old: %v", err)
-	}
-
-	if err := db.QueryRow(`SELECT count(*) FROM requests WHERE request_id='fresh'`).Scan(
-		&hasFresh,
-	); err != nil {
-		t.Fatalf("count fresh: %v", err)
-	}
-
-	if hasOld != 0 {
-		t.Fatalf("old row survived prune (count=%d)", hasOld)
-	}
-
-	if hasFresh != 1 {
-		t.Fatalf("fresh row pruned (count=%d), want 1", hasFresh)
-	}
-
-	var orphanBodies int
-	if err := db.QueryRow(
-		`SELECT count(*) FROM bodies WHERE request_row_id NOT IN (SELECT id FROM requests)`,
-	).Scan(
-		&orphanBodies,
-	); err != nil {
-		t.Fatalf("count orphans: %v", err)
-	}
-
-	if orphanBodies != 0 {
-		t.Fatalf("orphan bodies after prune = %d, want 0", orphanBodies)
-	}
-}
-
 func TestConcurrentWrites(t *testing.T) {
 	const writers = 8
 	const perWriter = 32
 	path := filepath.Join(t.TempDir(), "capture.db")
-	store := openTestStore(t, Config{DBPath: path, QueueDepth: writers * perWriter})
+	store := openTestStore(t, Config{Dir: filepath.Dir(path), QueueDepth: writers * perWriter})
 	start := make(chan struct{})
 	var wg sync.WaitGroup
 	wg.Add(writers)
@@ -635,7 +866,7 @@ func TestConcurrentWrites(t *testing.T) {
 		t.Fatalf("Close: %v", err)
 	}
 
-	db := openVerifier(t, path)
+	db := openVerifier(t, store.CurrentSegmentPath())
 	var count int
 	if err := db.QueryRow(`SELECT count(*) FROM requests`).Scan(&count); err != nil {
 		t.Fatalf("count: %v", err)
@@ -643,34 +874,5 @@ func TestConcurrentWrites(t *testing.T) {
 
 	if count != writers*perWriter {
 		t.Fatalf("requests count = %d, want %d", count, writers*perWriter)
-	}
-}
-
-// waitForRowCount polls a fresh verifier connection until the requests table
-// holds at least want rows, so a test can assert against committed state
-// without closing the live store. The store checkpoints its schema at Open, so
-// the main database file carries a header and a new reader sees WAL commits.
-func waitForRowCount(t *testing.T, store *Store, want int) {
-	t.Helper()
-	db, err := sql.Open("sqlite3", "file:"+store.cfg.DBPath+"?_busy_timeout=5000")
-	if err != nil {
-		t.Fatalf("open wait verifier: %v", err)
-	}
-
-	defer func() { _ = db.Close() }()
-	deadline := time.Now().Add(2 * time.Second)
-
-	for {
-		var n int
-		if scanErr := db.QueryRow(`SELECT count(*) FROM requests`).Scan(&n); scanErr == nil &&
-			n >= want {
-			return
-		}
-
-		if time.Now().After(deadline) {
-			t.Fatalf("timed out waiting for %d rows in requests", want)
-		}
-
-		time.Sleep(5 * time.Millisecond)
 	}
 }

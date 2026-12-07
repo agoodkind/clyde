@@ -59,11 +59,15 @@ func TestProxyHTTPCapturePersistsExchangeToStore(t *testing.T) {
 	dbPath := filepath.Join(captureDir, "capture.db")
 	store, err := capture.Open(
 		context.Background(),
-		capture.Config{DBPath: dbPath},
+		capture.Config{Dir: filepath.Dir(dbPath), Now: fixedCaptureNow},
 		slog.New(slog.NewTextHandler(io.Discard, nil)),
 	)
 	if err != nil {
 		t.Fatalf("open capture store: %v", err)
+	}
+
+	if err := store.StartWriter(context.Background()); err != nil {
+		t.Fatalf("start capture writer: %v", err)
 	}
 
 	proxy := newHTTPProxyForCaptureTest(t, captureDir, store, upstream)
@@ -108,7 +112,7 @@ func TestProxyHTTPCapturePersistsExchangeToStore(t *testing.T) {
 		t.Fatalf("close capture store: %v", err)
 	}
 
-	db, err := sql.Open("sqlite3", "file:"+dbPath+"?_busy_timeout=5000")
+	db, err := sql.Open("sqlite3", "file:"+store.CurrentSegmentPath()+"?_busy_timeout=5000")
 	if err != nil {
 		t.Fatalf("open verifier db: %v", err)
 	}
@@ -189,11 +193,15 @@ func TestRecordCaptureStoreDecodesCursorBidiBodiesAcrossCapturePaths(t *testing.
 	dbPath := filepath.Join(t.TempDir(), "capture.db")
 	store, err := capture.Open(
 		context.Background(),
-		capture.Config{DBPath: dbPath},
+		capture.Config{Dir: filepath.Dir(dbPath), Now: fixedCaptureNow},
 		slog.New(slog.NewTextHandler(io.Discard, nil)),
 	)
 	if err != nil {
 		t.Fatalf("open capture store: %v", err)
+	}
+
+	if err := store.StartWriter(context.Background()); err != nil {
+		t.Fatalf("start capture writer: %v", err)
 	}
 
 	t.Cleanup(func() { _ = store.Close(context.Background(), "test cleanup") })
@@ -226,7 +234,7 @@ func TestRecordCaptureStoreDecodesCursorBidiBodiesAcrossCapturePaths(t *testing.
 		t.Fatalf("close capture store: %v", err)
 	}
 
-	db := openCaptureDB(t, dbPath)
+	db := openCaptureDB(t, store.CurrentSegmentPath())
 	var decodedCount int
 	if err := db.QueryRow(
 		`SELECT count(*) FROM decoded_bodies WHERE format='test.cursor.bidi' AND status='success'`,
@@ -338,11 +346,15 @@ func TestProxyHTTPCaptureForwardsGzipBytesIntactWhileDecodingForStore(t *testing
 	dbPath := filepath.Join(captureDir, "capture.db")
 	store, err := capture.Open(
 		context.Background(),
-		capture.Config{DBPath: dbPath},
+		capture.Config{Dir: filepath.Dir(dbPath), Now: fixedCaptureNow},
 		slog.New(slog.NewTextHandler(io.Discard, nil)),
 	)
 	if err != nil {
 		t.Fatalf("open capture store: %v", err)
+	}
+
+	if err := store.StartWriter(context.Background()); err != nil {
+		t.Fatalf("start capture writer: %v", err)
 	}
 
 	proxy := newHTTPProxyForCaptureTest(t, captureDir, store, upstream)
@@ -384,7 +396,7 @@ func TestProxyHTTPCaptureForwardsGzipBytesIntactWhileDecodingForStore(t *testing
 		t.Fatalf("close capture store: %v", err)
 	}
 
-	db, err := sql.Open("sqlite3", "file:"+dbPath+"?_busy_timeout=5000")
+	db, err := sql.Open("sqlite3", "file:"+store.CurrentSegmentPath()+"?_busy_timeout=5000")
 	if err != nil {
 		t.Fatalf("open verifier db: %v", err)
 	}
@@ -428,11 +440,15 @@ func TestFinalizePlainHTTPCaptureUsesSnapshotCaptureRulesForStoreConcern(t *test
 	dbPath := filepath.Join(captureDir, "capture.db")
 	store, err := capture.Open(
 		context.Background(),
-		capture.Config{DBPath: dbPath},
+		capture.Config{Dir: filepath.Dir(dbPath), Now: fixedCaptureNow},
 		slog.New(slog.NewTextHandler(io.Discard, nil)),
 	)
 	if err != nil {
 		t.Fatalf("open capture store: %v", err)
+	}
+
+	if err := store.StartWriter(context.Background()); err != nil {
+		t.Fatalf("start capture writer: %v", err)
 	}
 
 	proxy := newHTTPProxyForCaptureTest(t, captureDir, store, upstream)
@@ -489,7 +505,7 @@ func TestFinalizePlainHTTPCaptureUsesSnapshotCaptureRulesForStoreConcern(t *test
 		t.Fatalf("close capture store: %v", err)
 	}
 
-	db := openCaptureDB(t, dbPath)
+	db := openCaptureDB(t, store.CurrentSegmentPath())
 	var concern string
 	if err := db.QueryRow(`SELECT concern FROM requests ORDER BY ts DESC LIMIT 1`).Scan(
 		&concern,
@@ -993,4 +1009,8 @@ func firstCaptureLogEvent(t *testing.T, raw string, message string) map[string]a
 	}
 
 	return events[0]
+}
+
+func fixedCaptureNow() time.Time {
+	return time.Date(2026, time.December, 6, 10, 0, 0, 0, time.UTC)
 }

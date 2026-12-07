@@ -14,9 +14,17 @@ import (
 func openTestCaptureStore(t *testing.T) *capture.Store {
 	t.Helper()
 	dbPath := filepath.Join(t.TempDir(), "capture.db")
-	store, err := capture.Open(context.Background(), capture.Config{DBPath: dbPath}, nil)
+	store, err := capture.Open(
+		context.Background(),
+		capture.Config{Dir: filepath.Dir(dbPath)},
+		nil,
+	)
 	if err != nil {
 		t.Fatalf("open capture store: %v", err)
+	}
+
+	if err := store.StartWriter(context.Background()); err != nil {
+		t.Fatalf("start capture writer: %v", err)
 	}
 
 	t.Cleanup(func() { _ = store.Close(context.Background(), "test cleanup") })

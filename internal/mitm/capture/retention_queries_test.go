@@ -2,36 +2,6 @@ package capture_test
 
 import _ "embed"
 
-//go:embed testdata/retention/count_requests.sql
-var testCountRequestsSQL string
-
-//go:embed testdata/retention/initial_complete.sql
-var testInitialCompleteSQL string
-
-//go:embed testdata/retention/count_new_requests.sql
-var testCountNewRequestsSQL string
-
-//go:embed testdata/retention/count_decoded_bodies.sql
-var testCountDecodedBodiesSQL string
-
-//go:embed testdata/retention/count_decoded_tool_events.sql
-var testCountDecodedToolEventsSQL string
-
-//go:embed testdata/retention/freelist_count.sql
-var testFreelistCountSQL string
-
-//go:embed testdata/retention/count_old_requests.sql
-var testCountOldRequestsSQL string
-
-//go:embed testdata/retention/delete_requests.sql
-var testDeleteRequestsSQL string
-
-//go:embed testdata/retention/count_bodies.sql
-var testCountBodiesSQL string
-
-//go:embed testdata/retention/count_burst_complete.sql
-var testCountBurstCompleteSQL string
-
 //go:embed testdata/retention/count_drift_shapes.sql
 var testCountDriftShapesSQL string
 

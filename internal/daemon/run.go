@@ -171,6 +171,8 @@ func RunContext(parent context.Context, log *slog.Logger, extraLoops ...ExtraLoo
 
 	inherited, err := loadInheritedRuntime()
 	if err != nil {
+		log.ErrorContext(ctx, "daemon.inherited_runtime_load_failed", "err", err)
+
 		return fmt.Errorf("load inherited daemon runtime: %w", err)
 	}
 
@@ -198,48 +200,14 @@ func RunContext(parent context.Context, log *slog.Logger, extraLoops ...ExtraLoo
 
 	loopStops := startExtraLoops(log, extraLoops)
 	defer stopExtraLoops(loopStops)
-	go func() {
-		defer func() {
-			if recovered := recover(); recovered != nil {
-				log.ErrorContext(
-					ctx,
-					"daemon.mitm_drift.panic",
-					"concern",
-					"process.daemon.lifecycle",
-					"component",
-					"daemon",
-					"err",
-					fmt.Sprintf("panic: %v", recovered),
-				)
-			}
-		}()
-		mitm.RunPeriodicDrift(ctx, runtime.captureStore, cfg.MITM, log)
-	}()
+	startPeriodicDrift(ctx, log, runtime, cfg)
 	startDebugFacilities(ctx, log)
 
 	if err := signalReady(); err != nil {
 		return fmt.Errorf("signal daemon readiness: %w", err)
 	}
 
-	log.InfoContext(
-		ctx,
-		"daemon.worker.ready",
-		"concern",
-		"process.daemon.lifecycle",
-		"component",
-		"daemon",
-		"adapter_enabled",
-		cfg.Adapter.Enabled,
-		"mitm_enabled",
-		cfg.MITM.EnabledDefault,
-		"conversation_semantic_enabled",
-		runtime.semantic != nil,
-	)
-	// Start the config watcher only after readiness so a config edit landing
-	// during boot cannot trigger a reload before this worker is the
-	// established generation.
-	startConfigWatcher(ctx, log, runtime, configBaselineHash)
-	startStorageRetention(ctx, log, runtime, metricsWorker)
+	startReadyWorkers(ctx, log, runtime, cfg, configBaselineHash, metricsWorker)
 
 	select {
 	case <-ctx.Done():
@@ -298,6 +266,61 @@ func startControlServer(
 	}()
 
 	return server, done
+}
+
+func startPeriodicDrift(
+	ctx context.Context,
+	log *slog.Logger,
+	runtime *runtimeServices,
+	cfg *config.Config,
+) {
+	go func() {
+		defer func() {
+			if recovered := recover(); recovered != nil {
+				log.ErrorContext(
+					ctx,
+					"daemon.mitm_drift.panic",
+					"concern",
+					"process.daemon.lifecycle",
+					"component",
+					"daemon",
+					"err",
+					fmt.Sprintf("panic: %v", recovered),
+				)
+			}
+		}()
+		mitm.RunPeriodicDrift(ctx, runtime.captureStore, cfg.MITM, log)
+	}()
+}
+
+func startReadyWorkers(
+	ctx context.Context,
+	log *slog.Logger,
+	runtime *runtimeServices,
+	cfg *config.Config,
+	configBaselineHash string,
+	metricsWorker *metricsRollupWorker,
+) {
+	startCaptureWriter(ctx, runtime, cfg, log)
+	log.InfoContext(
+		ctx,
+		"daemon.worker.ready",
+		"concern",
+		"process.daemon.lifecycle",
+		"component",
+		"daemon",
+		"adapter_enabled",
+		cfg.Adapter.Enabled,
+		"mitm_enabled",
+		cfg.MITM.EnabledDefault,
+		"conversation_semantic_enabled",
+		runtime.semantic != nil,
+	)
+	// Start the config watcher only after readiness so a config edit landing
+	// during boot cannot trigger a reload before this worker is the
+	// established generation.
+	startConfigWatcher(ctx, log, runtime, configBaselineHash)
+	startStorageRetention(ctx, log, runtime, metricsWorker)
 }
 
 func registerConversationContextService(grpcServer *grpc.Server, index *conversation.Index) {

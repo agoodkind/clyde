@@ -80,11 +80,19 @@ func TestLiveMITMProxyRewritesMessagesSSEWithoutExchangeRecording(t *testing.T) 
 	databasePath := filepath.Join(t.TempDir(), "capture.db")
 	store, err := capture.Open(
 		context.Background(),
-		capture.Config{DBPath: databasePath, RecordingDisabled: true},
+		capture.Config{
+			Dir:               filepath.Dir(databasePath),
+			Now:               fixedCaptureNow,
+			RecordingDisabled: true,
+		},
 		nil,
 	)
 	if err != nil {
 		t.Fatalf("open capture store: %v", err)
+	}
+
+	if err := store.StartWriter(context.Background()); err != nil {
+		t.Fatalf("start capture writer: %v", err)
 	}
 
 	t.Cleanup(func() { _ = store.Close(context.Background(), "test cleanup") })
@@ -133,7 +141,7 @@ func TestLiveMITMProxyRewritesMessagesSSEWithoutExchangeRecording(t *testing.T) 
 		t.Fatalf("rewritten SSE missing forced suffix: %s", text)
 	}
 
-	assertExchangeRecordingEmpty(t, proxy, store, databasePath)
+	assertExchangeRecordingEmpty(t, proxy, store, store.CurrentSegmentPath())
 	assertProxyByteCounts(t, &logs, len(requestBody), len(gotBody))
 }
 
@@ -423,4 +431,8 @@ func assertProxyByteCounts(t *testing.T, logs io.Reader, requestBytes, responseB
 	}
 
 	t.Fatal("proxy did not log completed request byte counts")
+}
+
+func fixedCaptureNow() time.Time {
+	return time.Date(2026, time.December, 6, 10, 0, 0, 0, time.UTC)
 }

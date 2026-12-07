@@ -184,11 +184,15 @@ func TestHandleConnectInterceptsCursorTLSAndCapturesRawFiles(t *testing.T) {
 	dbPath := filepath.Join(captureDir, "capture.db")
 	store, err := capture.Open(
 		context.Background(),
-		capture.Config{DBPath: dbPath},
+		capture.Config{Dir: filepath.Dir(dbPath), Now: fixedCaptureNow},
 		slog.New(slog.NewTextHandler(io.Discard, nil)),
 	)
 	if err != nil {
 		t.Fatalf("open capture store: %v", err)
+	}
+
+	if err := store.StartWriter(context.Background()); err != nil {
+		t.Fatalf("start capture writer: %v", err)
 	}
 
 	proxy := startCursorMITMTestProxy(t, captureDir, cursorHost, upstream, store)
@@ -327,14 +331,14 @@ func TestHandleConnectInterceptsCursorTLSAndCapturesRawFiles(t *testing.T) {
 	// store, not to per-leg .raw files. Wait for the row before closing: the
 	// store's Record is asynchronous and a Record that arrives after Close is
 	// dropped, which would leave this query with nothing to scan.
-	waitForStoredRequestRow(t, dbPath, requestID)
+	waitForStoredRequestRow(t, store.CurrentSegmentPath(), requestID)
 	// Close flushes the writer queue and checkpoints the WAL into the main
 	// database file so the verifier handle below sees every committed row.
 	if err := store.Close(context.Background(), "test"); err != nil {
 		t.Fatalf("close capture store: %v", err)
 	}
 
-	db, err := sql.Open("sqlite3", "file:"+dbPath+"?_busy_timeout=5000")
+	db, err := sql.Open("sqlite3", "file:"+store.CurrentSegmentPath()+"?_busy_timeout=5000")
 	if err != nil {
 		t.Fatalf("open verifier db: %v", err)
 	}

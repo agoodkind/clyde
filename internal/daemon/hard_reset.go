@@ -18,6 +18,7 @@ import (
 	"goodkind.io/clyde/internal/daemonsupervisor"
 	"goodkind.io/clyde/internal/deploy"
 	"goodkind.io/clyde/internal/homedir"
+	"goodkind.io/clyde/internal/mitm/capture"
 	"goodkind.io/clyde/internal/providers/claude/oauthcredentials"
 	codexstore "goodkind.io/clyde/internal/providers/codex/store"
 	cursorstore "goodkind.io/clyde/internal/providers/cursor/store"
@@ -25,6 +26,8 @@ import (
 	zedstore "goodkind.io/clyde/internal/providers/zed/store"
 	"goodkind.io/clyde/internal/slogger"
 )
+
+var errCaptureResetOutsideOwnership = errors.New("capture reset target is outside Clyde ownership")
 
 type resetTarget struct {
 	Path           string
@@ -342,29 +345,7 @@ func hardResetTargetsForScope(
 
 	fallbackLogRoot := filepath.Join(home, "Library", "Logs")
 	cacheTargets := []resetTarget{resetFileTarget(conversation.CachePath(), cache)}
-	stateTargets := []resetTarget{
-		resetLogTarget(filepath.Join(fallbackLogRoot, "clyde-daemon.log"), fallbackLogRoot, false),
-		resetLogTarget(filepath.Join(state, "logs"), state, true),
-		resetLogTarget(filepath.Join(state, "mitm-launcher"), state, true),
-		resetLogTarget(filepath.Join(state, "clyde-daemon.jsonl"), state, false),
-		resetLogTarget(filepath.Join(state, "clyde-cli.jsonl"), state, false),
-		resetLogTarget(filepath.Join(state, "codex.jsonl"), state, false),
-		resetLogTarget(filepath.Join(state, "anthropic.jsonl"), state, false),
-		resetLogTarget(filepath.Join(state, "audit.jsonl"), state, false),
-		resetLogTarget(filepath.Join(state, "daemon.log"), state, false),
-		resetFileTarget(filepath.Join(state, "clyde-cli.jsonl.lock"), state),
-		resetFileTarget(filepath.Join(state, "clyde-daemon.jsonl.lock"), state),
-		resetFileTarget(filepath.Join(state, "update.lock"), state),
-		{Path: filepath.Join(state, "hooks"), Root: state, RemoveTree: true, AllowProtected: false},
-		resetFileTarget(metricsRollupPath(), state),
-		resetFileTarget(metricsRollupPath()+".lock", state),
-		resetFileTarget(metricsRollupPath()+".tmp", state),
-		resetFileTarget(metricsRollupCheckpointPath(), state),
-		resetFileTarget(metricsRollupCheckpointPath()+".tmp", state),
-		resetFileTarget(config.DaemonSocketPath(), runtime),
-		resetFileTarget(daemonsupervisor.SocketPath(runtime), runtime),
-		resetFileTarget(daemonReloadLockPath(), runtime),
-	}
+	stateTargets := stateResetTargets(state, runtime, fallbackLogRoot)
 	rotatedLogs, err := readRotatedLogTargets(state)
 	if err != nil {
 		return nil, err
@@ -415,39 +396,106 @@ func hardResetTargetsForScope(
 		return nil, fmt.Errorf("unsupported hard-reset target %q", scope)
 	}
 
-	if scope != HardResetScopeAll && scope != HardResetScopeDB {
-		for _, target := range targets {
-			if err := validateResetTarget(ctx, target, cfg); err != nil {
-				return nil, err
-			}
-		}
-
-		return targets, nil
-	}
-
-	capturePath := cfg.MITM.CaptureStore.DBPath
-	root := ""
-
-	for _, candidate := range []string{state, cache, runtime} {
-		if withinResetRoot(capturePath, candidate) {
-			root = candidate
-			break
-		}
-	}
-
-	if root == "" {
-		return nil, fmt.Errorf("capture reset target %s is outside Clyde ownership", capturePath)
-	}
-
 	if scope == HardResetScopeAll || scope == HardResetScopeDB {
-		for _, suffix := range []string{"", "-wal", "-shm", "-journal"} {
-			targets = append(targets, resetFileTarget(capturePath+suffix, root))
+		captureTargets, captureErr := captureResetTargets(cfg, []string{state, cache, runtime})
+		if captureErr != nil {
+			return nil, captureErr
 		}
+
+		targets = append(targets, captureTargets...)
 	}
 
 	for _, target := range targets {
 		if err := validateResetTarget(ctx, target, cfg); err != nil {
 			return nil, err
+		}
+	}
+
+	return targets, nil
+}
+
+func stateResetTargets(state string, runtime string, fallbackLogRoot string) []resetTarget {
+	return []resetTarget{
+		resetLogTarget(filepath.Join(fallbackLogRoot, "clyde-daemon.log"), fallbackLogRoot, false),
+		resetLogTarget(filepath.Join(state, "logs"), state, true),
+		resetLogTarget(filepath.Join(state, "mitm-launcher"), state, true),
+		resetLogTarget(filepath.Join(state, "clyde-daemon.jsonl"), state, false),
+		resetLogTarget(filepath.Join(state, "clyde-cli.jsonl"), state, false),
+		resetLogTarget(filepath.Join(state, "codex.jsonl"), state, false),
+		resetLogTarget(filepath.Join(state, "anthropic.jsonl"), state, false),
+		resetLogTarget(filepath.Join(state, "audit.jsonl"), state, false),
+		resetLogTarget(filepath.Join(state, "daemon.log"), state, false),
+		resetFileTarget(filepath.Join(state, "clyde-cli.jsonl.lock"), state),
+		resetFileTarget(filepath.Join(state, "clyde-daemon.jsonl.lock"), state),
+		resetFileTarget(filepath.Join(state, "update.lock"), state),
+		{Path: filepath.Join(state, "hooks"), Root: state, RemoveTree: true, AllowProtected: false},
+		resetFileTarget(metricsRollupPath(), state),
+		resetFileTarget(metricsRollupPath()+".lock", state),
+		resetFileTarget(metricsRollupPath()+".tmp", state),
+		resetFileTarget(metricsRollupCheckpointPath(), state),
+		resetFileTarget(metricsRollupCheckpointPath()+".tmp", state),
+		resetFileTarget(config.DaemonSocketPath(), runtime),
+		resetFileTarget(daemonsupervisor.SocketPath(runtime), runtime),
+		resetFileTarget(daemonReloadLockPath(), runtime),
+	}
+}
+
+func captureResetTargets(cfg *config.Config, roots []string) ([]resetTarget, error) {
+	captureFiles := []struct {
+		path       string
+		suffixes   []string
+		removeTree bool
+	}{
+		{
+			path:       cfg.MITM.CaptureStore.DBPath,
+			suffixes:   []string{"", "-wal", "-shm", "-journal"},
+			removeTree: false,
+		},
+		{
+			path:       capture.StatePath(cfg.MITM.CaptureDir),
+			suffixes:   []string{"", "-wal", "-shm"},
+			removeTree: false,
+		},
+		{
+			path:       capture.SegmentDirectory(cfg.MITM.CaptureDir),
+			suffixes:   []string{""},
+			removeTree: true,
+		},
+	}
+	targets := make([]resetTarget, 0)
+
+	for _, captureFile := range captureFiles {
+		root := ""
+
+		for _, candidate := range roots {
+			if withinResetRoot(captureFile.path, candidate) {
+				root = candidate
+				break
+			}
+		}
+
+		if root == "" {
+			slog.Warn(
+				"daemon.hard_reset.capture_target_outside_ownership",
+				"concern",
+				"process.daemon.lifecycle",
+				"path",
+				captureFile.path,
+			)
+
+			return nil, fmt.Errorf("%w: %s", errCaptureResetOutsideOwnership, captureFile.path)
+		}
+
+		for _, suffix := range captureFile.suffixes {
+			targets = append(
+				targets,
+				resetTarget{
+					Path:           captureFile.path + suffix,
+					Root:           root,
+					RemoveTree:     captureFile.removeTree,
+					AllowProtected: false,
+				},
+			)
 		}
 	}
 

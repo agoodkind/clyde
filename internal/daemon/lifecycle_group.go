@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"os"
 	"time"
@@ -141,4 +142,37 @@ func (r *runtimeServices) addCaptureStoreCloseHook(store *capture.Store) {
 			return store.Close(ctx, storageHookReason)
 		},
 	)
+}
+
+func (r *runtimeServices) startWorker(
+	ctx context.Context,
+	log *slog.Logger,
+	name string,
+	panicEvent string,
+	run func(context.Context),
+) {
+	workerContext, cancel := context.WithCancel(ctx)
+	done := make(chan bool)
+	r.group.AddHookBefore(
+		livetrack.PhaseWorkers,
+		name,
+		func(stopContext context.Context) error {
+			cancel()
+			select {
+			case <-done:
+				return nil
+			case <-stopContext.Done():
+				return fmt.Errorf("wait for %s: %w", name, stopContext.Err())
+			}
+		},
+	)
+	go func() {
+		defer close(done)
+		defer func() {
+			if recovered := recover(); recovered != nil {
+				log.ErrorContext(workerContext, panicEvent, "err", recovered)
+			}
+		}()
+		run(workerContext)
+	}()
 }

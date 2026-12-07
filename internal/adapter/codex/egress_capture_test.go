@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"goodkind.io/clyde/internal/clock"
 	"goodkind.io/clyde/internal/mitm/capture"
@@ -19,12 +20,20 @@ import (
 func openCodexCaptureStore(t *testing.T) (*capture.Store, string) {
 	t.Helper()
 	dbPath := filepath.Join(t.TempDir(), "capture.db")
-	store, err := capture.Open(context.Background(), capture.Config{DBPath: dbPath}, nil)
+	store, err := capture.Open(
+		context.Background(),
+		capture.Config{Dir: filepath.Dir(dbPath), Now: fixedCaptureNow},
+		nil,
+	)
 	if err != nil {
 		t.Fatalf("capture.Open: %v", err)
 	}
 
-	return store, dbPath
+	if err := store.StartWriter(context.Background()); err != nil {
+		t.Fatalf("start capture writer: %v", err)
+	}
+
+	return store, store.CurrentSegmentPath()
 }
 
 func queryCodexRow(t *testing.T, dbPath, which string) []byte {
@@ -304,4 +313,8 @@ func TestCodexEgressFailsClosedWhenRequestCredentialCollectionOverflows(t *testi
 	if got := queryCodexRow(t, dbPath, "response"); string(got) != "[REDACTED]" {
 		t.Fatalf("response body = %q, want fail-closed marker", got)
 	}
+}
+
+func fixedCaptureNow() time.Time {
+	return time.Date(2026, time.December, 6, 10, 0, 0, 0, time.UTC)
 }

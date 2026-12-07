@@ -7,6 +7,7 @@ package mitmshow
 
 import (
 	"bufio"
+	"cmp"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -18,12 +19,15 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 
 	_ "github.com/mattn/go-sqlite3" // database/sql driver "sqlite3"
 
 	"goodkind.io/clyde/internal/config"
+	"goodkind.io/clyde/internal/mitm/capture"
 	"goodkind.io/clyde/internal/slogger"
+	"goodkind.io/clyde/internal/util"
 )
 
 // IDKind names one of the three correlation id shapes the show command
@@ -183,7 +187,7 @@ type sourceSet struct {
 	mitmWire            string
 	mitmErrors          string
 	mitmLifecycle       string
-	captureDBPath       string
+	captureDir          string
 }
 
 func resolveSources(cfg *config.Config) sourceSet {
@@ -213,7 +217,7 @@ func resolveSources(cfg *config.Config) sourceSet {
 			concernRoot,
 			slogger.ConcernRelPath(slogger.ConcernProviderMITMLifecycle),
 		),
-		captureDBPath: strings.TrimSpace(cfg.MITM.CaptureStore.DBPath),
+		captureDir: strings.TrimSpace(cfg.MITM.CaptureDir),
 	}
 }
 
@@ -225,7 +229,7 @@ func runOnePass(ctx context.Context, sources sourceSet, id string) LookupPass {
 		Sections: []Section{},
 		Capture: CaptureSection{
 			Source: "mitm capture store",
-			Path:   sources.captureDBPath,
+			Path:   "",
 			Rows:   []CaptureRow{},
 		},
 		Found: Correlation{
@@ -285,7 +289,7 @@ func runOnePass(ctx context.Context, sources sourceSet, id string) LookupPass {
 			&pass.Found,
 		),
 	)
-	pass.Capture = searchCaptureStore(ctx, sources.captureDBPath, id, &pass.Found)
+	pass.Capture = searchCaptureStore(ctx, sources.captureDir, id, &pass.Found)
 
 	return pass
 }
@@ -354,51 +358,63 @@ func searchChatDir(dir, id string, found *Correlation) Section {
 	return section
 }
 
-// searchCaptureStore returns every SQLite capture-store row whose request id,
-// upstream request id, session id, or trace id matches id, newest first. The
-// database is opened read-only and immutable so the lookup never contends with
-// the daemon's live writer. A missing database is reported as an empty section.
-func searchCaptureStore(ctx context.Context, dbPath, id string, found *Correlation) CaptureSection {
-	section := CaptureSection{Source: "mitm capture store", Path: dbPath, Rows: []CaptureRow{}}
-	if dbPath == "" {
+// searchCaptureStore returns the capture rows in every hour file that match id
+// in the request id, upstream request id, session id, or trace id column,
+// newest first. It opens each hour file read-only and reads uncheckpointed rows
+// from an active write-ahead log. A missing capture folder produces an empty
+// section.
+func searchCaptureStore(
+	ctx context.Context,
+	captureDir string,
+	id string,
+	found *Correlation,
+) CaptureSection {
+	section := CaptureSection{Source: "mitm capture store", Path: "", Rows: []CaptureRow{}}
+	if captureDir == "" {
 		return section
 	}
 
-	if _, statErr := os.Stat(dbPath); statErr != nil {
-		if !errors.Is(statErr, fs.ErrNotExist) {
-			slog.WarnContext(
-				ctx,
-				"mitmshow.capture_stat_failed",
-				"concern",
-				"providers.mitm.lifecycle",
-				"component",
-				"daemon",
-				"path",
-				dbPath,
-				"err",
-				statErr,
-			)
-		}
-
+	section.Path = capture.SegmentDirectory(captureDir)
+	paths, err := capture.SegmentPaths(captureDir)
+	if err != nil {
 		return section
 	}
 
-	db, openErr := sql.Open("sqlite3", "file:"+dbPath+"?mode=ro&immutable=1&_busy_timeout=5000")
+	section.Rows = searchCaptureFiles(ctx, paths, id)
+	for _, row := range section.Rows {
+		updateCorrelationFromCaptureRow(row, found)
+	}
+
+	return section
+}
+
+func searchCaptureFiles(ctx context.Context, paths []string, id string) []CaptureRow {
+	rows := make([]CaptureRow, 0, len(paths))
+	for _, path := range paths {
+		rows = append(rows, searchCaptureFile(ctx, path, id)...)
+	}
+
+	slices.SortStableFunc(
+		rows,
+		func(left, right CaptureRow) int {
+			return cmp.Compare(right.Timestamp, left.Timestamp)
+		},
+	)
+
+	return rows
+}
+
+func searchCaptureFile(ctx context.Context, dbPath, id string) []CaptureRow {
+	if captureFileMissing(ctx, dbPath) {
+		return nil
+	}
+
+	dsn := util.SQLiteReadOnlyDSN(dbPath, !util.SQLiteHasActiveWAL(dbPath))
+	db, openErr := sql.Open("sqlite3", dsn)
 	if openErr != nil {
-		slog.WarnContext(
-			ctx,
-			"mitmshow.capture_open_failed",
-			"concern",
-			"providers.mitm.lifecycle",
-			"component",
-			"daemon",
-			"path",
-			dbPath,
-			"err",
-			openErr,
-		)
+		logCaptureFailure(ctx, "mitmshow.capture_open_failed", dbPath, openErr)
 
-		return section
+		return nil
 	}
 
 	defer func() { _ = db.Close() }()
@@ -415,23 +431,16 @@ func searchCaptureStore(ctx context.Context, dbPath, id string, found *Correlati
 		id,
 	)
 	if queryErr != nil {
-		slog.WarnContext(
-			ctx,
-			"mitmshow.capture_query_failed",
-			"concern",
-			"providers.mitm.lifecycle",
-			"component",
-			"daemon",
-			"path",
-			dbPath,
-			"err",
-			queryErr,
-		)
+		if !captureFileMissing(ctx, dbPath) {
+			logCaptureFailure(ctx, "mitmshow.capture_query_failed", dbPath, queryErr)
+		}
 
-		return section
+		return nil
 	}
 
 	defer func() { _ = rows.Close() }()
+
+	matched := []CaptureRow{}
 
 	for rows.Next() {
 		var row CaptureRow
@@ -449,41 +458,59 @@ func searchCaptureStore(ctx context.Context, dbPath, id string, found *Correlati
 			&row.SessionID,
 			&row.TraceID,
 		); scanErr != nil {
-			slog.WarnContext(
-				ctx,
-				"mitmshow.capture_scan_failed",
-				"concern",
-				"providers.mitm.lifecycle",
-				"component",
-				"daemon",
-				"path",
-				dbPath,
-				"err",
-				scanErr,
-			)
+			logCaptureFailure(ctx, "mitmshow.capture_scan_failed", dbPath, scanErr)
 			continue
 		}
 
-		section.Rows = append(section.Rows, row)
-		updateCorrelationFromCaptureRow(row, found)
+		matched = append(matched, row)
 	}
 
 	if rowsErr := rows.Err(); rowsErr != nil {
-		slog.WarnContext(
-			ctx,
-			"mitmshow.capture_rows_failed",
-			"concern",
-			"providers.mitm.lifecycle",
-			"component",
-			"daemon",
-			"path",
-			dbPath,
-			"err",
-			rowsErr,
-		)
+		logCaptureFailure(ctx, "mitmshow.capture_rows_failed", dbPath, rowsErr)
 	}
 
-	return section
+	return matched
+}
+
+func captureFileMissing(ctx context.Context, path string) bool {
+	_, statErr := os.Stat(path)
+	if statErr == nil {
+		return false
+	}
+
+	if !errors.Is(statErr, fs.ErrNotExist) {
+		logCaptureFailure(ctx, "mitmshow.capture_stat_failed", path, statErr)
+
+		return false
+	}
+
+	slog.DebugContext(
+		ctx,
+		"mitmshow.capture_file_missing",
+		"concern",
+		"providers.mitm.lifecycle",
+		"component",
+		"daemon",
+		"path",
+		path,
+	)
+
+	return true
+}
+
+func logCaptureFailure(ctx context.Context, event string, path string, err error) {
+	slog.WarnContext(
+		ctx,
+		event,
+		"concern",
+		"providers.mitm.lifecycle",
+		"component",
+		"daemon",
+		"path",
+		path,
+		"err",
+		err,
+	)
 }
 
 // updateCorrelationFromCaptureRow fills any still-empty correlation slot from a

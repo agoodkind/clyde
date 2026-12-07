@@ -650,9 +650,17 @@ func TestResponsesPassthroughCapturesIngressAndSanitizedEgress(t *testing.T) {
 	t.Cleanup(upstream.Close)
 
 	dbPath := filepath.Join(t.TempDir(), "capture.db")
-	store, err := capture.Open(context.Background(), capture.Config{DBPath: dbPath}, nil)
+	store, err := capture.Open(
+		context.Background(),
+		capture.Config{Dir: filepath.Dir(dbPath), Now: fixedCaptureNow},
+		nil,
+	)
 	if err != nil {
 		t.Fatalf("open capture store: %v", err)
+	}
+
+	if err := store.StartWriter(context.Background()); err != nil {
+		t.Fatalf("start capture writer: %v", err)
 	}
 
 	storeClosed := false
@@ -691,7 +699,7 @@ func TestResponsesPassthroughCapturesIngressAndSanitizedEgress(t *testing.T) {
 
 	storeClosed = true
 
-	db, err := sql.Open("sqlite3", "file:"+dbPath+"?_busy_timeout=5000")
+	db, err := sql.Open("sqlite3", "file:"+store.CurrentSegmentPath()+"?_busy_timeout=5000")
 	if err != nil {
 		t.Fatalf("open capture database: %v", err)
 	}
@@ -895,11 +903,18 @@ func TestPassthroughWithoutRecordingPreservesStreamUsage(t *testing.T) {
 	t.Cleanup(upstream.Close)
 	store, err := capture.Open(
 		context.Background(),
-		capture.Config{DBPath: filepath.Join(t.TempDir(), "capture.db"), RecordingDisabled: true},
+		capture.Config{
+			Dir:               t.TempDir(),
+			RecordingDisabled: true,
+		},
 		nil,
 	)
 	if err != nil {
 		t.Fatalf("open capture store: %v", err)
+	}
+
+	if err := store.StartWriter(context.Background()); err != nil {
+		t.Fatalf("start capture writer: %v", err)
 	}
 
 	t.Cleanup(func() { _ = store.Close(context.Background(), "test cleanup") })
@@ -1960,9 +1975,17 @@ func TestStructuredOutputRetryFailureCapturesMatchingAttemptsAndUsesBoundary(t *
 	)
 	t.Cleanup(upstream.Close)
 	dbPath := filepath.Join(t.TempDir(), "retry-capture.db")
-	store, err := capture.Open(context.Background(), capture.Config{DBPath: dbPath}, nil)
+	store, err := capture.Open(
+		context.Background(),
+		capture.Config{Dir: filepath.Dir(dbPath), Now: fixedCaptureNow},
+		nil,
+	)
 	if err != nil {
 		t.Fatalf("open capture store: %v", err)
+	}
+
+	if err := store.StartWriter(context.Background()); err != nil {
+		t.Fatalf("start capture writer: %v", err)
 	}
 
 	storeClosed := false
@@ -2008,7 +2031,7 @@ func TestStructuredOutputRetryFailureCapturesMatchingAttemptsAndUsesBoundary(t *
 
 	storeClosed = true
 
-	db, err := sql.Open("sqlite3", "file:"+dbPath+"?_busy_timeout=5000")
+	db, err := sql.Open("sqlite3", "file:"+store.CurrentSegmentPath()+"?_busy_timeout=5000")
 	if err != nil {
 		t.Fatalf("open capture database: %v", err)
 	}
@@ -2081,9 +2104,17 @@ func TestStructuredOutputRetryTransportFailureCapturesRequestAttempt(t *testing.
 	t.Cleanup(upstream.Close)
 
 	dbPath := filepath.Join(t.TempDir(), "retry-transport-capture.db")
-	store, err := capture.Open(context.Background(), capture.Config{DBPath: dbPath}, nil)
+	store, err := capture.Open(
+		context.Background(),
+		capture.Config{Dir: filepath.Dir(dbPath), Now: fixedCaptureNow},
+		nil,
+	)
 	if err != nil {
 		t.Fatalf("open capture store: %v", err)
+	}
+
+	if err := store.StartWriter(context.Background()); err != nil {
+		t.Fatalf("start capture writer: %v", err)
 	}
 
 	storeClosed := false
@@ -2143,7 +2174,7 @@ func TestStructuredOutputRetryTransportFailureCapturesRequestAttempt(t *testing.
 		t.Fatalf("lifecycle stages = %v, want started then failed", stages)
 	}
 
-	db, err := sql.Open("sqlite3", "file:"+dbPath+"?_busy_timeout=5000")
+	db, err := sql.Open("sqlite3", "file:"+store.CurrentSegmentPath()+"?_busy_timeout=5000")
 	if err != nil {
 		t.Fatalf("open capture database: %v", err)
 	}
@@ -2238,9 +2269,17 @@ func TestResponsesPassthroughPrimaryTransportFailureCapturesSafeAttempt(t *testi
 	t.Cleanup(upstream.Close)
 
 	dbPath := filepath.Join(t.TempDir(), "primary-transport-capture.db")
-	store, err := capture.Open(context.Background(), capture.Config{DBPath: dbPath}, nil)
+	store, err := capture.Open(
+		context.Background(),
+		capture.Config{Dir: filepath.Dir(dbPath), Now: fixedCaptureNow},
+		nil,
+	)
 	if err != nil {
 		t.Fatalf("open capture store: %v", err)
+	}
+
+	if err := store.StartWriter(context.Background()); err != nil {
+		t.Fatalf("start capture writer: %v", err)
 	}
 
 	storeClosed := false
@@ -2310,7 +2349,7 @@ func TestResponsesPassthroughPrimaryTransportFailureCapturesSafeAttempt(t *testi
 		t.Fatalf("transport diagnostics leaked configured URL secret")
 	}
 
-	db, err := sql.Open("sqlite3", "file:"+dbPath+"?_busy_timeout=5000")
+	db, err := sql.Open("sqlite3", "file:"+store.CurrentSegmentPath()+"?_busy_timeout=5000")
 	if err != nil {
 		t.Fatalf("open capture database: %v", err)
 	}
@@ -2363,9 +2402,17 @@ func TestResponsesPassthroughBodyReadFailureCapturesPartialResponse(t *testing.T
 	t.Cleanup(upstream.Close)
 
 	dbPath := filepath.Join(t.TempDir(), "primary-read-capture.db")
-	store, err := capture.Open(context.Background(), capture.Config{DBPath: dbPath}, nil)
+	store, err := capture.Open(
+		context.Background(),
+		capture.Config{Dir: filepath.Dir(dbPath), Now: fixedCaptureNow},
+		nil,
+	)
 	if err != nil {
 		t.Fatalf("open capture store: %v", err)
+	}
+
+	if err := store.StartWriter(context.Background()); err != nil {
+		t.Fatalf("start capture writer: %v", err)
 	}
 
 	storeClosed := false
@@ -2394,7 +2441,7 @@ func TestResponsesPassthroughBodyReadFailureCapturesPartialResponse(t *testing.T
 		t.Fatalf("status=%d body=%s", recorder.Code, recorder.Body.String())
 	}
 
-	db, err := sql.Open("sqlite3", "file:"+dbPath+"?_busy_timeout=5000")
+	db, err := sql.Open("sqlite3", "file:"+store.CurrentSegmentPath()+"?_busy_timeout=5000")
 	if err != nil {
 		t.Fatalf("open capture database: %v", err)
 	}
@@ -2442,9 +2489,17 @@ func TestStructuredOutputRetryBodyReadFailureCapturesPartialResponse(t *testing.
 	t.Cleanup(upstream.Close)
 
 	dbPath := filepath.Join(t.TempDir(), "retry-read-capture.db")
-	store, err := capture.Open(context.Background(), capture.Config{DBPath: dbPath}, nil)
+	store, err := capture.Open(
+		context.Background(),
+		capture.Config{Dir: filepath.Dir(dbPath), Now: fixedCaptureNow},
+		nil,
+	)
 	if err != nil {
 		t.Fatalf("open capture store: %v", err)
+	}
+
+	if err := store.StartWriter(context.Background()); err != nil {
+		t.Fatalf("start capture writer: %v", err)
 	}
 
 	storeClosed := false
@@ -2488,7 +2543,7 @@ func TestStructuredOutputRetryBodyReadFailureCapturesPartialResponse(t *testing.
 		)
 	}
 
-	db, err := sql.Open("sqlite3", "file:"+dbPath+"?_busy_timeout=5000")
+	db, err := sql.Open("sqlite3", "file:"+store.CurrentSegmentPath()+"?_busy_timeout=5000")
 	if err != nil {
 		t.Fatalf("open capture database: %v", err)
 	}

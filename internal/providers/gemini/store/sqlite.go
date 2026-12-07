@@ -7,13 +7,12 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"net/url"
 	"os"
-	"path/filepath"
-	"strings"
 	"time"
 
 	_ "github.com/mattn/go-sqlite3" // Register database/sql driver "sqlite3".
+
+	"goodkind.io/clyde/internal/util"
 )
 
 //go:embed sqlite_table_exists.sql
@@ -96,14 +95,8 @@ func OpenReadOnlyDatabase(ctx context.Context, path string) (*sql.DB, error) {
 		return nil, fmt.Errorf("open gemini sqlite database %s: %w", path, errNilContext)
 	}
 
-	hasActiveWAL := false
-	if walInfo, err := os.Stat(path + "-wal"); err == nil && walInfo.Size() > 0 {
-		if _, shmErr := os.Stat(path + "-shm"); shmErr == nil {
-			hasActiveWAL = true
-		}
-	}
-
-	dsn := readOnlyDatabaseDSN(path, !hasActiveWAL)
+	hasActiveWAL := util.SQLiteHasActiveWAL(path)
+	dsn := util.SQLiteReadOnlyDSN(path, !hasActiveWAL)
 	database, err := sql.Open("sqlite3", dsn)
 	if err != nil {
 		slog.WarnContext(
@@ -139,25 +132,6 @@ func OpenReadOnlyDatabase(ctx context.Context, path string) (*sql.DB, error) {
 	}
 
 	return database, nil
-}
-
-func readOnlyDatabaseDSN(path string, immutable bool) string {
-	normalized := strings.ReplaceAll(path, `\`, "/")
-	normalized = filepath.ToSlash(normalized)
-	if len(normalized) >= 2 && normalized[1] == ':' {
-		normalized = "/" + normalized
-	}
-
-	query := "mode=ro&_busy_timeout=5000"
-	if immutable {
-		query = "mode=ro&immutable=1&_busy_timeout=5000"
-	}
-
-	return (&url.URL{
-		Scheme:   "file",
-		Path:     normalized,
-		RawQuery: query,
-	}).String()
 }
 
 // TableExists reports whether one named table exists in the SQLite database.

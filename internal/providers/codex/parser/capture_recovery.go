@@ -46,7 +46,7 @@ type capturedItem struct {
 type capturedFields map[string]json.RawMessage
 
 // captureTranscriptResolver returns nil unless export requests transcript
-// resolution. The returned resolver reads the capture database path from the
+// resolution. The returned resolver reads the capture directory from the
 // global configuration. If configuration loading fails, the resolver logs a
 // warning and cannot use capture evidence.
 func captureTranscriptResolver(
@@ -56,16 +56,16 @@ func captureTranscriptResolver(
 		return nil
 	}
 
-	databasePath := ""
+	captureDir := ""
 	cfg, err := config.LoadGlobalOrDefault()
 	if err != nil {
 		slog.Warn("providers.codex.capture_recovery_config_failed", "concern", concern, "err", err)
 	} else {
-		databasePath = cfg.MITM.CaptureStore.DBPath
+		captureDir = cfg.MITM.CaptureDir
 	}
 
 	return func(request codexstore.TranscriptRequest) (codexstore.UnmarkedTranscript, bool) {
-		return resolveWithOriginProof(databasePath, request)
+		return resolveWithOriginProof(captureDir, request)
 	}
 }
 
@@ -75,10 +75,10 @@ func captureTranscriptResolver(
 // origin of a marked part. For a marked part, the function uses capture spans
 // when they exist and otherwise rebuilds spans from the rollout.
 func resolveWithOriginProof(
-	databasePath string,
+	captureDir string,
 	request codexstore.TranscriptRequest,
 ) (codexstore.UnmarkedTranscript, bool) {
-	proven, ok := resolveFromCapture(databasePath, request)
+	proven, ok := resolveFromCapture(captureDir, request)
 	if request.MarkedIndex == captureUnmarkedIndex {
 		return proven, ok
 	}
@@ -94,12 +94,12 @@ func resolveWithOriginProof(
 // rollout time. It rejects the result if any exchange leaves the item
 // unchanged or appended exchanges disagree.
 func resolveFromCapture(
-	databasePath string,
+	captureDir string,
 	request codexstore.TranscriptRequest,
 ) (codexstore.UnmarkedTranscript, bool) {
 	empty := codexstore.UnmarkedTranscript{PartIndex: 0, Start: 0, Spans: nil}
 	saved, ok := decodeCapturedItem(request.RawItem)
-	if !ok || databasePath == "" {
+	if !ok || captureDir == "" {
 		return empty, false
 	}
 
@@ -109,7 +109,7 @@ func resolveFromCapture(
 	}
 
 	query := capture.ExchangeEvidenceQuery{
-		DBPath:    databasePath,
+		Dir:       captureDir,
 		MessageID: messageID,
 		Start:     request.Timestamp.Add(-captureEvidenceWindow),
 		End:       request.Timestamp.Add(captureEvidenceWindow),

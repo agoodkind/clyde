@@ -141,11 +141,20 @@ func (s *Store) RecordCheck(check DriftCheck) {
 }
 
 func (s *Store) insertShape(ctx context.Context, shape DriftShape) {
-	_ = s.InsertShape(ctx, shape)
+	_ = s.writeShape(ctx, shape)
 }
 
 // InsertShape upserts one native-request shape synchronously.
 func (s *Store) InsertShape(ctx context.Context, shape DriftShape) error {
+	if !s.WriterReady() {
+		s.log.WarnContext(ctx, "mitm.capture.insert_shape_writer_not_ready")
+		return ErrWriterNotReady
+	}
+
+	return s.writeShape(ctx, shape)
+}
+
+func (s *Store) writeShape(ctx context.Context, shape DriftShape) error {
 	ts := shape.Timestamp.UnixNano()
 	query, args, err := sq.Insert("drift_shapes").
 		Columns(
@@ -185,7 +194,7 @@ func (s *Store) InsertShape(ctx context.Context, shape DriftShape) error {
 		).
 		ToSql()
 	if err == nil {
-		_, err = s.db.ExecContext(ctx, query, args...)
+		_, err = s.stateDB.ExecContext(ctx, query, args...)
 	}
 
 	if err != nil {
@@ -206,8 +215,9 @@ func (s *Store) InsertShape(ctx context.Context, shape DriftShape) error {
 
 // HasShapes reports whether the corpus contains a shape for the upstream.
 func (s *Store) HasShapes(ctx context.Context, upstream string) (bool, error) {
-	if s == nil || s.rdb == nil {
-		return false, nil
+	source, sourceFound, err := s.stateReadSource(ctx)
+	if err != nil || !sourceFound {
+		return false, err
 	}
 
 	query, args, err := sq.Select("1").From("drift_shapes").Where("upstream = ?", upstream).
@@ -218,17 +228,26 @@ func (s *Store) HasShapes(ctx context.Context, upstream string) (bool, error) {
 
 	var found int
 	if err == nil {
-		err = s.rdb.QueryRowContext(ctx, query, args...).Scan(&found)
+		err = source.database.QueryRowContext(ctx, query, args...).Scan(&found)
 	}
 
 	switch {
 	case err == nil:
 		return true, nil
-	case errors.Is(err, sql.ErrNoRows):
+	case errors.Is(err, sql.ErrNoRows), s.isMissingState(ctx, source, err):
 		return false, nil
 	}
 
-	s.log.WarnContext(ctx, "mitm.capture.query_has_shapes_failed", "upstream", upstream, "err", err)
+	s.log.WarnContext(
+		ctx,
+		"mitm.capture.query_has_shapes_failed",
+		"upstream",
+		upstream,
+		"path",
+		source.path,
+		"err",
+		err,
+	)
 
 	return false, fmt.Errorf("capture: query shapes for upstream %q: %w", upstream, err)
 }
@@ -255,7 +274,7 @@ func (s *Store) insertCheck(ctx context.Context, check DriftCheck) {
 		return
 	}
 
-	if _, err := s.db.ExecContext(ctx, query, args...); err != nil {
+	if _, err := s.stateDB.ExecContext(ctx, query, args...); err != nil {
 		s.log.WarnContext(
 			ctx,
 			"mitm.capture.insert_check_failed",
@@ -277,8 +296,13 @@ func (s *Store) PutBaseline(ctx context.Context, change BaselineChange) error {
 		return fmt.Errorf("capture: PutBaseline on nil store")
 	}
 
+	if !s.WriterReady() {
+		s.log.WarnContext(ctx, "mitm.capture.put_baseline_writer_not_ready")
+		return ErrWriterNotReady
+	}
+
 	ts := change.Timestamp.UnixNano()
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.stateDB.BeginTx(ctx, nil)
 	if err != nil {
 		s.log.WarnContext(
 			ctx,
@@ -372,38 +396,82 @@ func (s *Store) ShapesForUpstream(
 	ctx context.Context,
 	upstream string,
 ) ([]DriftShape, error) {
-	if s == nil || s.rdb == nil {
-		return nil, nil
+	source, sourceFound, err := s.stateReadSource(ctx)
+	if err != nil || !sourceFound {
+		return nil, err
 	}
 
-	query, args, err := sq.Select(driftShapeColumns...).From("drift_shapes").
-		Where(
-			"upstream = ?",
-			upstream,
-		).
+	builder := sq.Select(driftShapeColumns...).From("drift_shapes").Where("upstream = ?", upstream).
 		OrderBy(
 			"last_seen ASC",
-		).
-		ToSql()
-	if err != nil {
-		return nil, fmt.Errorf("capture: build drift shapes query: %w", err)
-	}
-
-	rows, err := s.rdb.QueryContext(ctx, query, args...)
-	if err != nil {
-		s.log.WarnContext(
-			ctx,
-			"mitm.capture.query_drift_shapes_failed",
-			"upstream",
-			upstream,
-			"err",
-			err,
 		)
 
-		return nil, fmt.Errorf("capture: query drift shapes: %w", err)
+	rows, err := s.queryStateRows(ctx, source, "drift_shapes", upstream, builder)
+	if err != nil || rows == nil {
+		return nil, err
 	}
 
 	defer func() { _ = rows.Close() }()
+
+	return s.scanDriftShapes(ctx, rows, upstream, source)
+}
+
+func (s *Store) queryStateRows(
+	ctx context.Context,
+	source stateSource,
+	table string,
+	upstream string,
+	builder sq.SelectBuilder,
+) (*sql.Rows, error) {
+	query, args, err := builder.ToSql()
+	if err != nil {
+		return nil, s.stateRowsError(ctx, "build query for", table, upstream, source, err)
+	}
+
+	rows, err := source.database.QueryContext(ctx, query, args...)
+	if s.isMissingState(ctx, source, err) {
+		return nil, nil
+	}
+
+	if err != nil {
+		return nil, s.stateRowsError(ctx, "query", table, upstream, source, err)
+	}
+
+	return rows, nil
+}
+
+func (s *Store) stateRowsError(
+	ctx context.Context,
+	operation string,
+	table string,
+	upstream string,
+	source stateSource,
+	err error,
+) error {
+	s.log.WarnContext(
+		ctx,
+		"mitm.capture.state_rows_failed",
+		"operation",
+		operation,
+		"table",
+		table,
+		"upstream",
+		upstream,
+		"path",
+		source.path,
+		"err",
+		err,
+	)
+
+	return fmt.Errorf("capture: %s %s: %w", operation, table, err)
+}
+
+func (s *Store) scanDriftShapes(
+	ctx context.Context,
+	rows *sql.Rows,
+	upstream string,
+	source stateSource,
+) ([]DriftShape, error) {
 	var out []DriftShape
 
 	for rows.Next() {
@@ -428,7 +496,7 @@ func (s *Store) ShapesForUpstream(
 			&shape.BillingAttestation,
 			&features,
 		); err != nil {
-			return nil, fmt.Errorf("capture: scan drift shape: %w", err)
+			return nil, s.stateRowsError(ctx, "scan", "drift_shapes", upstream, source, err)
 		}
 
 		shape.Timestamp = time.Unix(0, lastSeen)
@@ -439,7 +507,7 @@ func (s *Store) ShapesForUpstream(
 	}
 
 	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("capture: iterate drift shapes: %w", err)
+		return nil, s.stateRowsError(ctx, "iterate", "drift_shapes", upstream, source, err)
 	}
 
 	return out, nil
@@ -451,8 +519,9 @@ func (s *Store) CurrentBaseline(
 	ctx context.Context,
 	upstream string,
 ) (json.RawMessage, bool, error) {
-	if s == nil || s.rdb == nil {
-		return nil, false, nil
+	source, sourceFound, err := s.stateReadSource(ctx)
+	if err != nil || !sourceFound {
+		return nil, false, err
 	}
 
 	query, args, err := sq.Select("snapshot").From("baselines").Where(
@@ -460,12 +529,23 @@ func (s *Store) CurrentBaseline(
 		upstream,
 	).ToSql()
 	if err != nil {
+		s.log.WarnContext(
+			ctx,
+			"mitm.capture.build_baseline_query_failed",
+			"upstream",
+			upstream,
+			"path",
+			source.path,
+			"err",
+			err,
+		)
+
 		return nil, false, fmt.Errorf("capture: build baseline query: %w", err)
 	}
 
 	var snapshot string
-	switch err := s.rdb.QueryRowContext(ctx, query, args...).Scan(&snapshot); {
-	case err == sql.ErrNoRows:
+	switch err := source.database.QueryRowContext(ctx, query, args...).Scan(&snapshot); {
+	case err == sql.ErrNoRows, s.isMissingState(ctx, source, err):
 		return nil, false, nil
 	case err != nil:
 		s.log.WarnContext(
@@ -473,6 +553,8 @@ func (s *Store) CurrentBaseline(
 			"mitm.capture.query_baseline_failed",
 			"upstream",
 			upstream,
+			"path",
+			source.path,
 			"err",
 			err,
 		)
@@ -487,8 +569,9 @@ func (s *Store) CurrentBaseline(
 // nanos), or 0 when no baseline row exists. It is the cheap cache token the
 // adapter loaders poll per request in place of a file mtime.
 func (s *Store) CurrentBaselineUpdatedAt(ctx context.Context, upstream string) (int64, error) {
-	if s == nil || s.rdb == nil {
-		return 0, nil
+	source, sourceFound, err := s.stateReadSource(ctx)
+	if err != nil || !sourceFound {
+		return 0, err
 	}
 
 	query, args, err := sq.Select("updated_at").From("baselines").Where(
@@ -496,12 +579,23 @@ func (s *Store) CurrentBaselineUpdatedAt(ctx context.Context, upstream string) (
 		upstream,
 	).ToSql()
 	if err != nil {
+		s.log.WarnContext(
+			ctx,
+			"mitm.capture.build_baseline_updated_at_query_failed",
+			"upstream",
+			upstream,
+			"path",
+			source.path,
+			"err",
+			err,
+		)
+
 		return 0, fmt.Errorf("capture: build baseline updated_at query: %w", err)
 	}
 
 	var updatedAt int64
-	switch err := s.rdb.QueryRowContext(ctx, query, args...).Scan(&updatedAt); {
-	case err == sql.ErrNoRows:
+	switch err := source.database.QueryRowContext(ctx, query, args...).Scan(&updatedAt); {
+	case err == sql.ErrNoRows, s.isMissingState(ctx, source, err):
 		return 0, nil
 	case err != nil:
 		s.log.WarnContext(
@@ -509,6 +603,8 @@ func (s *Store) CurrentBaselineUpdatedAt(ctx context.Context, upstream string) (
 			"mitm.capture.query_baseline_updated_at_failed",
 			"upstream",
 			upstream,
+			"path",
+			source.path,
 			"err",
 			err,
 		)
@@ -522,38 +618,36 @@ func (s *Store) CurrentBaselineUpdatedAt(ctx context.Context, upstream string) (
 // BaselineDiffs returns the deduped difference matrix for an upstream, newest
 // last-seen first.
 func (s *Store) BaselineDiffs(ctx context.Context, upstream string) ([]BaselineDiff, error) {
-	if s == nil || s.rdb == nil {
-		return nil, nil
+	source, sourceFound, err := s.stateReadSource(ctx)
+	if err != nil || !sourceFound {
+		return nil, err
 	}
 
-	query, args, err := sq.Select(baselineDiffColumns...).From("baseline_diffs").
+	builder := sq.Select(baselineDiffColumns...).From("baseline_diffs").
 		Where(
 			"upstream = ?",
 			upstream,
 		).
 		OrderBy(
 			"last_seen DESC",
-		).
-		ToSql()
-	if err != nil {
-		return nil, fmt.Errorf("capture: build baseline diffs query: %w", err)
-	}
-
-	rows, err := s.rdb.QueryContext(ctx, query, args...)
-	if err != nil {
-		s.log.WarnContext(
-			ctx,
-			"mitm.capture.query_baseline_diffs_failed",
-			"upstream",
-			upstream,
-			"err",
-			err,
 		)
 
-		return nil, fmt.Errorf("capture: query baseline diffs: %w", err)
+	rows, err := s.queryStateRows(ctx, source, "baseline_diffs", upstream, builder)
+	if err != nil || rows == nil {
+		return nil, err
 	}
 
 	defer func() { _ = rows.Close() }()
+
+	return s.scanBaselineDiffs(ctx, rows, upstream, source)
+}
+
+func (s *Store) scanBaselineDiffs(
+	ctx context.Context,
+	rows *sql.Rows,
+	upstream string,
+	source stateSource,
+) ([]BaselineDiff, error) {
 	var out []BaselineDiff
 
 	for rows.Next() {
@@ -574,7 +668,7 @@ func (s *Store) BaselineDiffs(ctx context.Context, upstream string) ([]BaselineD
 			&lastSeen,
 			&d.SeenCount,
 		); err != nil {
-			return nil, fmt.Errorf("capture: scan baseline diff: %w", err)
+			return nil, s.stateRowsError(ctx, "scan", "baseline_diffs", upstream, source, err)
 		}
 
 		d.FirstSeen = time.Unix(0, firstSeen)
@@ -583,7 +677,7 @@ func (s *Store) BaselineDiffs(ctx context.Context, upstream string) ([]BaselineD
 	}
 
 	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("capture: iterate baseline diffs: %w", err)
+		return nil, s.stateRowsError(ctx, "iterate", "baseline_diffs", upstream, source, err)
 	}
 
 	return out, nil

@@ -6,6 +6,7 @@ import (
 	_ "embed"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"os"
 	"time"
@@ -32,39 +33,83 @@ type ExchangeEvidence struct {
 // ExchangeEvidenceQuery selects successful adapter Responses exchanges in a
 // time range when their client responses contain MessageID.
 type ExchangeEvidenceQuery struct {
-	DBPath    string
+	Dir       string
 	MessageID string
 	Start     time.Time
 	End       time.Time
 	Limit     int
 }
 
-// ReadExchangeEvidence opens the live database for reading only and calls
-// visit for each exchange with complete bodies. It returns nil when the
-// database is missing and stops iteration when visit returns false.
+// ReadExchangeEvidence opens each hour file that overlaps the query time range
+// for reading only, oldest first, and calls visit for each exchange with
+// complete bodies. It skips a missing hour file and stops iteration when visit
+// returns false or after Limit exchanges.
 func ReadExchangeEvidence(
 	ctx context.Context,
 	query ExchangeEvidenceQuery,
 	visit func(ExchangeEvidence) bool,
 ) error {
-	if _, err := os.Stat(query.DBPath); err != nil {
-		if errors.Is(err, os.ErrNotExist) {
+	files, err := listHourFiles(query.Dir, slog.Default())
+	if err != nil {
+		return err
+	}
+
+	paths := make([]string, 0, len(files))
+	for _, file := range files {
+		if file.Hour.After(query.End) || !file.Hour.Add(time.Hour).After(query.Start) {
+			continue
+		}
+
+		paths = append(paths, file.Path)
+	}
+
+	return readEvidenceFiles(ctx, paths, query, visit)
+}
+
+func readEvidenceFiles(
+	ctx context.Context,
+	paths []string,
+	query ExchangeEvidenceQuery,
+	visit func(ExchangeEvidence) bool,
+) error {
+	remaining := query.Limit
+
+	for _, path := range paths {
+		if remaining <= 0 {
 			return nil
 		}
 
-		slog.Warn("mitm.capture.evidence_stat_failed", "path", query.DBPath, "err", err)
+		visited, stopped, err := readEvidenceFile(ctx, path, query, remaining, visit)
+		if err != nil {
+			return err
+		}
 
-		return fmt.Errorf(
-			"capture: the evidence reader could not read database file information with stat: %w",
-			err,
-		)
+		if stopped {
+			return nil
+		}
+
+		remaining -= visited
 	}
 
-	db, err := sql.Open("sqlite3", "file:"+query.DBPath+"?mode=ro&_busy_timeout=5000")
-	if err != nil {
-		slog.Warn("mitm.capture.evidence_open_failed", "path", query.DBPath, "err", err)
+	return nil
+}
 
-		return fmt.Errorf(
+func readEvidenceFile(
+	ctx context.Context,
+	path string,
+	query ExchangeEvidenceQuery,
+	limit int,
+	visit func(ExchangeEvidence) bool,
+) (int, bool, error) {
+	if evidenceFileMissing(path) {
+		return 0, false, nil
+	}
+
+	db, err := sql.Open("sqlite3", "file:"+path+"?mode=ro&_busy_timeout=5000")
+	if err != nil {
+		slog.Warn("mitm.capture.evidence_open_failed", "path", path, "err", err)
+
+		return 0, false, fmt.Errorf(
 			"capture: the evidence reader could not open the evidence database: %w",
 			err,
 		)
@@ -80,14 +125,24 @@ func ReadExchangeEvidence(
 		query.Start.UnixNano(),
 		query.End.UnixNano(),
 		query.MessageID,
-		query.Limit,
+		limit,
 	)
 	if err != nil {
-		slog.Warn("mitm.capture.evidence_query_failed", "path", query.DBPath, "err", err)
-		return fmt.Errorf("capture: the evidence reader could not query the evidence: %w", err)
+		if evidenceFileMissing(path) {
+			return 0, false, nil
+		}
+
+		slog.Warn("mitm.capture.evidence_query_failed", "path", path, "err", err)
+
+		return 0, false, fmt.Errorf(
+			"capture: the evidence reader could not query the evidence: %w",
+			err,
+		)
 	}
 
 	defer func() { _ = rows.Close() }()
+
+	visited := 0
 
 	for rows.Next() {
 		var evidence ExchangeEvidence
@@ -97,23 +152,45 @@ func ReadExchangeEvidence(
 			&evidence.ClientResponse,
 			&evidence.UpstreamResponse,
 		); err != nil {
-			slog.Warn("mitm.capture.evidence_scan_failed", "path", query.DBPath, "err", err)
+			slog.Warn("mitm.capture.evidence_scan_failed", "path", path, "err", err)
 
-			return fmt.Errorf(
+			return visited, false, fmt.Errorf(
 				"capture: the evidence reader could not scan an evidence row: %w",
 				err,
 			)
 		}
 
+		visited++
 		if !visit(evidence) {
-			return nil
+			return visited, true, nil
 		}
 	}
 
 	if err := rows.Err(); err != nil {
-		slog.Warn("mitm.capture.evidence_read_failed", "path", query.DBPath, "err", err)
-		return fmt.Errorf("capture: the evidence reader could not read the evidence: %w", err)
+		slog.Warn("mitm.capture.evidence_read_failed", "path", path, "err", err)
+
+		return visited, false, fmt.Errorf(
+			"capture: the evidence reader could not read the evidence: %w",
+			err,
+		)
 	}
 
-	return nil
+	return visited, false, nil
+}
+
+func evidenceFileMissing(path string) bool {
+	_, err := os.Stat(path)
+	if err == nil {
+		return false
+	}
+
+	if !errors.Is(err, fs.ErrNotExist) {
+		slog.Warn("mitm.capture.evidence_stat_failed", "path", path, "err", err)
+
+		return false
+	}
+
+	slog.Debug("mitm.capture.evidence_file_missing", "path", path)
+
+	return true
 }

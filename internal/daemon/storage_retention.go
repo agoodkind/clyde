@@ -4,17 +4,13 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
-	"os"
 	"path/filepath"
 	"slices"
-	"sync"
 	"time"
 
 	"goodkind.io/clyde/internal/adapter/anthropic"
 	adaptercodex "goodkind.io/clyde/internal/adapter/codex"
 	"goodkind.io/clyde/internal/config"
-	"goodkind.io/clyde/internal/daemonsupervisor"
-	"goodkind.io/clyde/internal/livetrack"
 	"goodkind.io/clyde/internal/logpolicy"
 	"goodkind.io/clyde/internal/slogger"
 )
@@ -27,97 +23,19 @@ func startStorageRetention(
 	runtime *runtimeServices,
 	metrics *metricsRollupWorker,
 ) {
-	workerContext, cancel := context.WithCancel(ctx)
-	done := make(chan bool)
-	runtime.group.AddHookBefore(
-		livetrack.PhaseWorkers,
+	runtime.startWorker(
+		ctx,
+		log,
 		"storage.retention",
-		func(stopContext context.Context) error {
-			cancel()
-			select {
-			case <-done:
-				return nil
-			case <-stopContext.Done():
-				return fmt.Errorf("wait for storage retention: %w", stopContext.Err())
+		"daemon.retention.panic",
+		func(workerContext context.Context) {
+			if !awaitSupervisedPredecessorExit(workerContext, log, nil) {
+				return
 			}
+
+			runLogRetention(workerContext, log, runtime, metrics)
 		},
 	)
-	go func() {
-		defer close(done)
-		defer func() {
-			if recovered := recover(); recovered != nil {
-				log.ErrorContext(workerContext, "daemon.retention.panic", "err", recovered)
-			}
-		}()
-		if err := awaitRetentionOwnership(workerContext, log); err != nil {
-			if workerContext.Err() == nil {
-				log.WarnContext(workerContext, "daemon.retention.ownership_failed", "err", err)
-			}
-
-			return
-		}
-
-		var workers sync.WaitGroup
-		if runtime.captureStore != nil {
-			workers.Go(func() {
-				runRetentionWorker(
-					workerContext,
-					log,
-					func() { runtime.captureStore.RunRetention(workerContext) },
-				)
-			})
-		}
-
-		workers.Go(func() {
-			runRetentionWorker(
-				workerContext,
-				log,
-				func() { runLogRetention(workerContext, log, runtime, metrics) },
-			)
-		})
-		workers.Wait()
-	}()
-}
-
-func runRetentionWorker(ctx context.Context, log *slog.Logger, operation func()) {
-	defer func() {
-		if recovered := recover(); recovered != nil {
-			log.ErrorContext(ctx, "daemon.retention.worker_panic", "err", recovered)
-		}
-	}()
-	operation()
-}
-
-func awaitRetentionOwnership(ctx context.Context, log *slog.Logger) error {
-	socket := os.Getenv(daemonsupervisor.EnvSupervisorSocket)
-	if socket == "" {
-		return nil
-	}
-
-	ticker := time.NewTicker(storageRetentionInterval)
-	defer ticker.Stop()
-
-	for {
-		status, err := daemonsupervisor.RequestStatus(ctx, socket)
-		if err == nil {
-			children, listError := childProcessIDs(ctx, status.PID)
-			if listError == nil && len(children) == 1 && children[0] == os.Getpid() {
-				return nil
-			}
-
-			if listError != nil {
-				log.WarnContext(ctx, "daemon.retention.predecessor_query_failed", "err", listError)
-			}
-		} else if ctx.Err() == nil {
-			log.WarnContext(ctx, "daemon.retention.supervisor_query_failed", "err", err)
-		}
-
-		select {
-		case <-ctx.Done():
-			return fmt.Errorf("wait for retention ownership: %w", ctx.Err())
-		case <-ticker.C:
-		}
-	}
 }
 
 func runLogRetention(

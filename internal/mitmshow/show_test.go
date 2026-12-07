@@ -2,15 +2,24 @@ package mitmshow
 
 import (
 	"context"
+	"database/sql"
+	_ "embed"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"goodkind.io/clyde/internal/config"
+	"goodkind.io/clyde/internal/mitm/capture"
+	"goodkind.io/clyde/internal/util"
 )
+
+//go:embed testdata/wal_request.sql
+var walRequestSQL string
 
 func TestClassifyIDByShape(t *testing.T) {
 	cases := []struct {
@@ -301,4 +310,141 @@ func findSection(t *testing.T, sections []Section, name string) Section {
 	t.Fatalf("section %q not found", name)
 
 	return Section{Source: "", Path: "", Matches: nil}
+}
+
+func writeHourFileExchange(t *testing.T, captureDir string, record capture.Record) {
+	t.Helper()
+
+	store, err := capture.Open(
+		context.Background(),
+		capture.Config{
+			Dir: captureDir,
+			Now: func() time.Time { return record.Timestamp },
+		},
+		slog.New(slog.DiscardHandler),
+	)
+	if err != nil {
+		t.Fatalf("capture.Open: %v", err)
+	}
+
+	if err := store.StartWriter(context.Background()); err != nil {
+		t.Fatalf("StartWriter: %v", err)
+	}
+
+	store.Record(record)
+	if err := store.Close(context.Background(), "test"); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+}
+
+func TestShowFindsRequestInOlderHourFile(t *testing.T) {
+	tmp := t.TempDir()
+	cfg := fixtureConfig(t, tmp)
+	olderTime := time.Date(2026, time.December, 6, 10, 0, 0, 0, time.UTC)
+	newerTime := time.Date(2026, time.December, 6, 11, 0, 0, 0, time.UTC)
+	writeHourFileExchange(
+		t,
+		cfg.MITM.CaptureDir,
+		capture.Record{Timestamp: olderTime, Client: "mitm", RequestID: "older-request"},
+	)
+	writeHourFileExchange(
+		t,
+		cfg.MITM.CaptureDir,
+		capture.Record{Timestamp: newerTime, Client: "mitm", RequestID: "newer-request"},
+	)
+
+	output, err := Lookup(context.Background(), cfg, "older-request")
+	if err != nil {
+		t.Fatalf("Lookup: %v", err)
+	}
+
+	rows := output.Passes[0].Capture.Rows
+	if len(rows) != 1 {
+		t.Fatalf("capture rows = %+v, want one row", rows)
+	}
+
+	if rows[0].RequestID != "older-request" || rows[0].Timestamp != olderTime.UnixNano() {
+		t.Fatalf(
+			"capture row = %+v, want request_id older-request at %d",
+			rows[0],
+			olderTime.UnixNano(),
+		)
+	}
+}
+
+func TestShowFindsRequestInHourFileWriteAheadLog(t *testing.T) {
+	tmp := t.TempDir()
+	cfg := fixtureConfig(t, tmp)
+	hour := time.Date(2026, time.December, 6, 12, 0, 0, 0, time.UTC)
+	writeHourFileExchange(
+		t,
+		cfg.MITM.CaptureDir,
+		capture.Record{Timestamp: hour, Client: "mitm", RequestID: "checkpointed-request"},
+	)
+	hourFilePath := capture.SegmentPath(cfg.MITM.CaptureDir, hour)
+	writer, err := sql.Open("sqlite3", "file:"+hourFilePath+"?_journal_mode=WAL")
+	if err != nil {
+		t.Fatalf("open hour file writer: %v", err)
+	}
+
+	t.Cleanup(func() { _ = writer.Close() })
+	if _, err := writer.Exec(walRequestSQL); err != nil {
+		t.Fatalf("write request into the write-ahead log: %v", err)
+	}
+
+	if !util.SQLiteHasActiveWAL(hourFilePath) {
+		t.Fatalf("%s has no active write-ahead log", hourFilePath)
+	}
+
+	output, err := Lookup(context.Background(), cfg, "wal-request")
+	if err != nil {
+		t.Fatalf("Lookup: %v", err)
+	}
+
+	rows := output.Passes[0].Capture.Rows
+	if len(rows) != 1 || rows[0].RequestID != "wal-request" {
+		t.Fatalf("capture rows = %+v, want request_id wal-request", rows)
+	}
+}
+
+func TestShowSkipsHourFileDeletedAfterListing(t *testing.T) {
+	captureDir := t.TempDir()
+
+	hours := []time.Time{
+		time.Date(2026, time.December, 6, 9, 0, 0, 0, time.UTC),
+		time.Date(2026, time.December, 6, 10, 0, 0, 0, time.UTC),
+		time.Date(2026, time.December, 6, 11, 0, 0, 0, time.UTC),
+	}
+	for _, hour := range hours {
+		writeHourFileExchange(
+			t,
+			captureDir,
+			capture.Record{Timestamp: hour, Client: "mitm", TraceID: "shared-trace"},
+		)
+	}
+
+	paths, err := capture.SegmentPaths(captureDir)
+	if err != nil {
+		t.Fatalf("SegmentPaths: %v", err)
+	}
+
+	deletedPath := filepath.Join(capture.SegmentDirectory(captureDir), "capture-2026120610.db")
+	if err := os.Remove(deletedPath); err != nil {
+		t.Fatalf("remove %s: %v", deletedPath, err)
+	}
+
+	rows := searchCaptureFiles(context.Background(), paths, "shared-trace")
+	if len(rows) != 2 {
+		t.Fatalf("capture rows = %+v, want two rows", rows)
+	}
+
+	if rows[0].Timestamp != hours[2].UnixNano() || rows[1].Timestamp != hours[0].UnixNano() {
+		t.Fatalf(
+			"capture row timestamps = %d, %d, want %d, %d",
+			rows[0].Timestamp,
+			rows[1].Timestamp,
+			hours[2].UnixNano(),
+			hours[0].UnixNano(),
+		)
+	}
 }

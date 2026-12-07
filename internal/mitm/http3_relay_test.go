@@ -81,11 +81,15 @@ func TestProviderHTTP3InterceptsAndCapturesStreamingRequest(t *testing.T) {
 	dbPath := filepath.Join(captureDir, "capture.db")
 	store, err := capture.Open(
 		context.Background(),
-		capture.Config{DBPath: dbPath},
+		capture.Config{Dir: filepath.Dir(dbPath), Now: fixedCaptureNow},
 		slog.New(slog.NewTextHandler(io.Discard, nil)),
 	)
 	if err != nil {
 		t.Fatalf("open capture store: %v", err)
+	}
+
+	if err := store.StartWriter(context.Background()); err != nil {
+		t.Fatalf("start capture writer: %v", err)
 	}
 
 	proxy := startHTTP3MITMTestProxy(t, captureDir, providerHost, upstream, store)
@@ -171,7 +175,11 @@ func TestProviderHTTP3InterceptsAndCapturesStreamingRequest(t *testing.T) {
 		t.Fatalf("close capture store: %v", err)
 	}
 
-	storedRequest, storedResponse := readStoredCaptureBodies(t, dbPath, requestID)
+	storedRequest, storedResponse := readStoredCaptureBodies(
+		t,
+		store.CurrentSegmentPath(),
+		requestID,
+	)
 	if !bytes.Contains(storedRequest, []byte(sentinel)) {
 		t.Fatalf("stored request body missing sentinel")
 	}
@@ -180,7 +188,7 @@ func TestProviderHTTP3InterceptsAndCapturesStreamingRequest(t *testing.T) {
 		t.Fatalf("stored response = %q", storedResponse)
 	}
 
-	assertStoredCaptureProtocol(t, dbPath, requestID, "cursor", "cursor.bidi")
+	assertStoredCaptureProtocol(t, store.CurrentSegmentPath(), requestID, "cursor", "cursor.bidi")
 }
 
 type notifyReader struct {

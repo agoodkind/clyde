@@ -2,7 +2,6 @@ package mitmcontrib_test
 
 import (
 	"context"
-	"path/filepath"
 	"strings"
 	"testing"
 
@@ -16,11 +15,15 @@ func TestWireSeedGivesEveryModelAnInteractiveFlavor(t *testing.T) {
 	ctx := context.Background()
 	store, err := capture.Open(
 		ctx,
-		capture.Config{DBPath: filepath.Join(t.TempDir(), "capture.db")},
+		capture.Config{Dir: t.TempDir()},
 		nil,
 	)
 	if err != nil {
 		t.Fatalf("open capture store: %v", err)
+	}
+
+	if err := store.StartWriter(ctx); err != nil {
+		t.Fatalf("start capture writer: %v", err)
 	}
 
 	t.Cleanup(func() { _ = store.Close(ctx, "test cleanup") })

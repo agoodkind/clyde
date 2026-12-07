@@ -852,11 +852,15 @@ func TestStreamEvents_egressCaptureDoesNotAbortScan(t *testing.T) {
 
 	store, err := capture.Open(
 		context.Background(),
-		capture.Config{DBPath: filepath.Join(t.TempDir(), "capture.db")},
+		capture.Config{Dir: t.TempDir()},
 		slog.New(slog.NewTextHandler(io.Discard, nil)),
 	)
 	if err != nil {
 		t.Fatalf("open capture store: %v", err)
+	}
+
+	if err := store.StartWriter(context.Background()); err != nil {
+		t.Fatalf("start capture writer: %v", err)
 	}
 
 	t.Cleanup(func() { _ = store.Close(context.Background(), "test cleanup") })

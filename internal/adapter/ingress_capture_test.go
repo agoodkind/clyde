@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	_ "github.com/mattn/go-sqlite3" // database/sql driver "sqlite3"
 	"goodkind.io/clyde/internal/clock"
@@ -23,7 +24,8 @@ func openIngressTestStore(t *testing.T) (*capture.Store, string) {
 	store, err := capture.Open(
 		context.Background(),
 		capture.Config{
-			DBPath:            dbPath,
+			Dir:               filepath.Dir(dbPath),
+			Now:               fixedCaptureNow,
 			MaxBodyBytes:      0,
 			RetentionMaxAge:   0,
 			RetentionMaxBytes: 0,
@@ -36,7 +38,11 @@ func openIngressTestStore(t *testing.T) (*capture.Store, string) {
 		t.Fatalf("open capture store: %v", err)
 	}
 
-	return store, dbPath
+	if err := store.StartWriter(context.Background()); err != nil {
+		t.Fatalf("start capture writer: %v", err)
+	}
+
+	return store, store.CurrentSegmentPath()
 }
 
 func ingressTestServer(store *capture.Store, enabled bool) *Server {
@@ -296,4 +302,8 @@ func ingressBody(t *testing.T, db *sql.DB, which string) []byte {
 	}
 
 	return data
+}
+
+func fixedCaptureNow() time.Time {
+	return time.Date(2026, time.December, 6, 10, 0, 0, 0, time.UTC)
 }
