@@ -119,9 +119,17 @@ func TestLoaderDropsStaleAttestationHeader(t *testing.T) {
 		t.Fatal("interactive flavor missing from loaded map")
 	}
 
+	unreplayed := []string{
+		"x-cc-atis",
+		"x-claude-code-request-class",
+		"x-claude-code-context-compacted",
+	}
+
 	for _, header := range flavor.StaticHeaders {
-		if strings.EqualFold(header.Name, "x-cc-atis") {
-			t.Fatalf("attestation header projected into StaticHeaders with value %q", header.Value)
+		for _, name := range unreplayed {
+			if strings.EqualFold(header.Name, name) {
+				t.Fatalf("header %q replayed with value %q", name, header.Value)
+			}
 		}
 
 		if header.Value == testStaleAttestationToken {
@@ -129,10 +137,12 @@ func TestLoaderDropsStaleAttestationHeader(t *testing.T) {
 		}
 	}
 
-	// The rest of the constant identity set must survive, so the exclusion is
-	// scoped to the attestation token and does not blank the flavor.
 	if !hasStaticHeader(flavor, "X-App", "cli") {
-		t.Fatalf("expected X-App to survive projection; got %+v", flavor.StaticHeaders)
+		t.Fatalf("expected X-App in StaticHeaders; got %+v", flavor.StaticHeaders)
+	}
+
+	if !hasStaticHeader(flavor, "X-Stainless-Os", "MacOS") {
+		t.Fatalf("expected X-Stainless-Os in StaticHeaders; got %+v", flavor.StaticHeaders)
 	}
 }
 
