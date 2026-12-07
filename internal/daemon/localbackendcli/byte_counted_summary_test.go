@@ -57,18 +57,19 @@ func TestExportRecoversMatchingByteCountedSummaryFromForkParent(t *testing.T) {
 		),
 		recoveryStringMessage(t, "user", recoveryProbeLastBefore),
 	}
-	protected := reorienttag.FramedTranscriptV2([]reorienttag.Segment{
-		{
-			Role: reorienttag.SegmentRoleAssistant,
-			Kind: reorienttag.SegmentKindThinking,
-			Text: thinking,
-		},
-		{
-			Role: reorienttag.SegmentRoleAssistant,
-			Kind: reorienttag.SegmentKindChat,
-			Text: recoveryProbeAssistantChat,
-		},
+	thinkingFrame := reorienttag.EncodeSegmentV2(reorienttag.Segment{
+		Role: reorienttag.SegmentRoleAssistant,
+		Kind: reorienttag.SegmentKindThinking,
+		Text: thinking,
 	})
+	chatFrame := reorienttag.EncodeSegmentV2(reorienttag.Segment{
+		Role: reorienttag.SegmentRoleAssistant,
+		Kind: reorienttag.SegmentKindChat,
+		Text: recoveryProbeAssistantChat,
+	})
+	protected := reorienttag.PreCompactionTranscriptOpen + "\n" +
+		reorienttag.TranscriptFormatMarkerV2 + "\n" + thinkingFrame + "\n\n" + chatFrame + "\n" +
+		reorienttag.PreCompactionTranscriptClose
 	wrapper := strings.ReplaceAll(protected, "\n\n\n", "\n\n")
 	summary := injectedProbeSummaryPreface + recoveryProbeProseOne + "\n\n" + wrapper
 	parent := recoveryProbeLines{session: recoveryProbeSession}
