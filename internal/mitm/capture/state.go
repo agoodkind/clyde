@@ -33,13 +33,32 @@ var stateLegacyTablesSQL string
 //go:embed sql/state_copy_legacy_table.sql
 var stateCopyLegacyTableSQL string
 
+type legacyCopySkip string
+
+const (
+	legacyCopyNotSkipped  legacyCopySkip = ""
+	legacyCopySkipUnset   legacyCopySkip = "legacy_path_unset"
+	legacyCopySkipMissing legacyCopySkip = "legacy_file_missing"
+	legacyCopySkipEmpty   legacyCopySkip = "legacy_file_empty"
+)
+
 var stateTableNames = []string{"drift_shapes", "baselines", "baseline_diffs", "drift_checks"}
 
-func (s *Store) statePath() string {
-	return filepath.Join(s.cfg.Dir, stateFileName)
+// StatePath returns the state database path inside a capture directory.
+//
+// The capture store and the daemon hard reset both read state.db at this path.
+//
+//	StatePath("/var/state/clyde/mitm") == "/var/state/clyde/mitm/state.db"
+func StatePath(dir string) string {
+	return filepath.Join(dir, stateFileName)
 }
 
-func (s *Store) openStateDatabase(ctx context.Context, timings *openTimings) (*sql.DB, error) {
+func (s *Store) statePath() string {
+	return StatePath(s.cfg.Dir)
+}
+
+func (s *Store) openStateDatabase(ctx context.Context) (*sql.DB, error) {
+	timings := &openTimings{steps: nil}
 	stateDB, err := openStateWriter(ctx, s.statePath(), s.log, timings)
 	if err != nil {
 		return nil, err
@@ -55,6 +74,8 @@ func (s *Store) openStateDatabase(ctx context.Context, timings *openTimings) (*s
 
 		return nil, err
 	}
+
+	timings.log(ctx, s.log, s.statePath())
 
 	return stateDB, nil
 }
@@ -134,7 +155,7 @@ func copyLegacyState(
 		return nil
 	}
 
-	legacyExists, err := legacyDatabaseExists(ctx, legacyPath, log)
+	skipReason, err := legacyCopySkipReason(ctx, legacyPath, log)
 	if err != nil {
 		return err
 	}
@@ -148,10 +169,19 @@ func copyLegacyState(
 
 	defer func() { _ = connection.Close() }()
 
-	if legacyExists {
+	if skipReason == legacyCopyNotSkipped {
 		if err := copyLegacyTables(ctx, connection, legacyPath, log); err != nil {
 			return err
 		}
+	} else {
+		log.InfoContext(
+			ctx,
+			"mitm.capture.legacy_state_copy_skipped",
+			"legacy_path",
+			legacyPath,
+			"reason",
+			string(skipReason),
+		)
 	}
 
 	pragma := fmt.Sprintf("PRAGMA user_version = %d", stateSchemaVersion)
@@ -164,14 +194,18 @@ func copyLegacyState(
 	return nil
 }
 
-func legacyDatabaseExists(ctx context.Context, legacyPath string, log *slog.Logger) (bool, error) {
+func legacyCopySkipReason(
+	ctx context.Context,
+	legacyPath string,
+	log *slog.Logger,
+) (legacyCopySkip, error) {
 	if legacyPath == "" {
-		return false, nil
+		return legacyCopySkipUnset, nil
 	}
 
 	info, err := os.Stat(legacyPath)
 	if errors.Is(err, fs.ErrNotExist) {
-		return false, nil
+		return legacyCopySkipMissing, nil
 	}
 
 	if err != nil {
@@ -184,10 +218,18 @@ func legacyDatabaseExists(ctx context.Context, legacyPath string, log *slog.Logg
 			err,
 		)
 
-		return false, fmt.Errorf("capture: stat legacy state %s: %w", legacyPath, err)
+		return legacyCopyNotSkipped, fmt.Errorf(
+			"capture: stat legacy state %s: %w",
+			legacyPath,
+			err,
+		)
 	}
 
-	return info.Size() > 0, nil
+	if info.Size() == 0 {
+		return legacyCopySkipEmpty, nil
+	}
+
+	return legacyCopyNotSkipped, nil
 }
 
 func copyLegacyTables(

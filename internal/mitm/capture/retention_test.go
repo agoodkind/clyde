@@ -45,7 +45,7 @@ func openRetentionStore(t *testing.T, cfg capture.Config) *retentionTestStore {
 	return &retentionTestStore{
 		Store:     store,
 		path:      cfg.DBPath,
-		statePath: filepath.Join(cfg.Dir, "state.db"),
+		statePath: capture.StatePath(cfg.Dir),
 	}
 }
 
@@ -399,7 +399,7 @@ func TestRetentionDefersPinnedReaderWithoutBlockingAndResumes(t *testing.T) {
 	store := &retentionTestStore{
 		Store:     opened,
 		path:      databasePath,
-		statePath: filepath.Join(directory, "state.db"),
+		statePath: capture.StatePath(directory),
 	}
 	t.Cleanup(func() { _ = store.Close(context.Background(), "test cleanup") })
 	stop := runTestRetention(t, store)

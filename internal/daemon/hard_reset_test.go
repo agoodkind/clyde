@@ -329,6 +329,9 @@ func TestHardResetDefaultInventoryIncludesHooksLogsAndLocks(t *testing.T) {
 		filepath.Join(config.DefaultStateDir(), "clyde-cli.jsonl.lock"),
 		filepath.Join(config.DefaultStateDir(), "clyde-daemon.jsonl.lock"),
 		filepath.Join(config.DefaultStateDir(), "update.lock"),
+		capture.StatePath(cfg.MITM.CaptureDir),
+		capture.StatePath(cfg.MITM.CaptureDir) + "-wal",
+		capture.StatePath(cfg.MITM.CaptureDir) + "-shm",
 	}
 	for _, path := range want {
 		found := false

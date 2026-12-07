@@ -18,6 +18,7 @@ import (
 	"goodkind.io/clyde/internal/daemonsupervisor"
 	"goodkind.io/clyde/internal/deploy"
 	"goodkind.io/clyde/internal/homedir"
+	"goodkind.io/clyde/internal/mitm/capture"
 	"goodkind.io/clyde/internal/providers/claude/oauthcredentials"
 	codexstore "goodkind.io/clyde/internal/providers/codex/store"
 	cursorstore "goodkind.io/clyde/internal/providers/cursor/store"
@@ -446,7 +447,7 @@ func captureResetTargets(cfg *config.Config, roots []string) ([]resetTarget, err
 	}{
 		{path: cfg.MITM.CaptureStore.DBPath, suffixes: []string{"", "-wal", "-shm", "-journal"}},
 		{
-			path:     filepath.Join(cfg.MITM.CaptureDir, "state.db"),
+			path:     capture.StatePath(cfg.MITM.CaptureDir),
 			suffixes: []string{"", "-wal", "-shm"},
 		},
 	}

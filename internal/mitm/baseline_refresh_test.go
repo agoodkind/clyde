@@ -291,7 +291,7 @@ func TestRefreshBaselineBeforeWriterStartsSkipsBaselineAndCheck(t *testing.T) {
 		t.Fatalf("Close: %v", err)
 	}
 
-	statePath := filepath.Join(filepath.Dir(dbPath), "state.db")
+	statePath := capture.StatePath(filepath.Dir(dbPath))
 	verifier, err := sql.Open("sqlite3", "file:"+statePath+"?_busy_timeout=5000")
 	if err != nil {
 		t.Fatalf("open verifier: %v", err)

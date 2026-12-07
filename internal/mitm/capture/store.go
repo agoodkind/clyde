@@ -21,7 +21,6 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
-	"path/filepath"
 	"strconv"
 	"sync"
 	"sync/atomic"
@@ -83,7 +82,7 @@ type Config struct {
 	InitializeRetention bool
 	// DBPath is the SQLite database file path. Required.
 	DBPath string
-	// Dir is the capture directory where StartWriter creates state.db. Required.
+	// Dir is the required capture directory where StartWriter creates state.db.
 	Dir string
 	// LegacyDBPath is the capture database that StartWriter copies state rows from
 	// into a new state.db.
@@ -224,7 +223,8 @@ type Store struct {
 	reclamationDeferredReported bool
 }
 
-// Open opens the read-only pool and allocates the record queues.
+// Open opens the capture and state read-only pools and allocates the
+// record queues.
 func Open(ctx context.Context, cfg Config, log *slog.Logger) (*Store, error) {
 	cfg = cfg.withDefaults()
 	if cfg.RetentionMaxAge < 0 || cfg.RetentionMaxBytes < 0 || cfg.RetentionInterval <= 0 {
@@ -250,23 +250,27 @@ func Open(ctx context.Context, cfg Config, log *slog.Logger) (*Store, error) {
 	}
 
 	timings := &openTimings{steps: nil}
-	rdb, err := openReadHandle(ctx, cfg.DBPath, log, timings)
+	rdb, err := openReadHandle(ctx, cfg.DBPath, "open_read_handle", log, timings)
 	if err != nil {
 		return nil, err
 	}
 
-	stateRDB, err := openReadHandle(ctx, filepath.Join(cfg.Dir, stateFileName), log, timings)
+	timings.log(ctx, log, cfg.DBPath)
+	statePath := StatePath(cfg.Dir)
+	stateTimings := &openTimings{steps: nil}
+	stateRDB, err := openReadHandle(ctx, statePath, "open_state_read_handle", log, stateTimings)
 	if err != nil {
 		_ = rdb.Close()
 		return nil, err
 	}
 
-	timings.log(ctx, log, cfg.DBPath)
+	stateTimings.log(ctx, log, statePath)
 
 	return newStore(cfg, log, rdb, stateRDB), nil
 }
 
-// StartWriter opens the capture writer and starts the write loop.
+// StartWriter opens the state writer, copies legacy state, and starts the
+// capture writer.
 func (s *Store) StartWriter(ctx context.Context) error {
 	s.writerMu.Lock()
 	defer s.writerMu.Unlock()
@@ -280,12 +284,12 @@ func (s *Store) StartWriter(ctx context.Context) error {
 		return ErrStoreClosed
 	}
 
-	timings := &openTimings{steps: nil}
-	stateDB, err := s.openStateDatabase(ctx, timings)
+	stateDB, err := s.openStateDatabase(ctx)
 	if err != nil {
 		return err
 	}
 
+	timings := &openTimings{steps: nil}
 	if err := s.openCaptureWriter(ctx, timings); err != nil {
 		_ = stateDB.Close()
 		return err
@@ -328,13 +332,14 @@ func writerDSN(path string) string {
 func openReadHandle(
 	ctx context.Context,
 	path string,
+	stepName string,
 	log *slog.Logger,
 	timings *openTimings,
 ) (*sql.DB, error) {
 	rdsn := "file:" + path + "?mode=ro&_journal_mode=WAL&_busy_timeout=5000"
 	var rdb *sql.DB
 	if err := timings.measure(
-		"open_read_handle",
+		stepName,
 		func() error {
 			var openErr error
 

@@ -156,7 +156,7 @@ func assertRecordingCounts(t *testing.T, path string, expected ...int) {
 
 	defer func() { _ = database.Close() }()
 	database.SetMaxOpenConns(1)
-	statePath := "file:" + filepath.Join(filepath.Dir(path), "state.db") + "?mode=ro"
+	statePath := "file:" + capture.StatePath(filepath.Dir(path)) + "?mode=ro"
 	if _, err := database.Exec(`ATTACH DATABASE ? AS state`, statePath); err != nil {
 		t.Fatal(err)
 	}

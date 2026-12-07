@@ -132,7 +132,7 @@ func TestStartWriterRepeatsInterruptedLegacyCopyWithoutDuplicates(t *testing.T) 
 		t.Fatal(err)
 	}
 
-	execTestSQL(t, filepath.Join(directory, "state.db"), resetUserVersionSQL)
+	execTestSQL(t, capture.StatePath(directory), resetUserVersionSQL)
 	repeated := startLegacyStore(t, directory)
 	assertLegacyBaseline(t, repeated)
 	assertLegacyShape(t, repeated, 7)
