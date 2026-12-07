@@ -25,7 +25,6 @@ type openTimings struct {
 	steps []openStep
 }
 
-// measure runs one open step and records its duration.
 func (t *openTimings) measure(name string, run func() error) error {
 	started := clock.Now()
 	err := run()
@@ -34,7 +33,6 @@ func (t *openTimings) measure(name string, run func() error) error {
 	return err
 }
 
-// log reports the total open duration and each slow step.
 func (t *openTimings) log(ctx context.Context, log *slog.Logger, path string) {
 	var total time.Duration
 	var slowest openStep
@@ -71,8 +69,6 @@ func (t *openTimings) log(ctx context.Context, log *slog.Logger, path string) {
 	)
 }
 
-// autoVacuumOption returns the DSN option that sets incremental auto vacuum on
-// a database file that has no pages yet.
 func autoVacuumOption(path string) string {
 	info, err := os.Stat(path)
 	if err == nil && info.Size() > 0 {
@@ -93,7 +89,6 @@ func readUserVersion(ctx context.Context, db *sql.DB) (int, error) {
 	return version, nil
 }
 
-// applyCaptureSchema applies the capture schema when user_version is older.
 func applyCaptureSchema(
 	ctx context.Context,
 	database *sql.DB,
@@ -150,7 +145,6 @@ func applyCaptureSchema(
 		return err
 	}
 
-	// A checkpoint failure is logged and does not stop the open.
 	_ = timings.measure(
 		"initial_checkpoint",
 		func() error {

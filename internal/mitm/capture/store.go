@@ -266,6 +266,8 @@ func Open(ctx context.Context, cfg Config, log *slog.Logger) (*Store, error) {
 		_ = rdb.Close()
 		_ = db.Close()
 
+		log.WarnContext(ctx, "mitm.capture.read_initial_cutoff_failed", "err", err)
+
 		return nil, fmt.Errorf("capture: read initial retention cutoff: %w", err)
 	}
 
@@ -303,8 +305,6 @@ func Open(ctx context.Context, cfg Config, log *slog.Logger) (*Store, error) {
 	return s, nil
 }
 
-// openReadHandle opens the read-only handle that serves the per-request adapter
-// baseline reads and drift queries without contending on the writer connection.
 func openReadHandle(
 	ctx context.Context,
 	path string,
