@@ -65,7 +65,7 @@ type artifactResult struct {
 	InlineText  string
 	Tokens      *tokencount.Spec
 	ExactTokens *tokencount.Estimate
-	MaxTokens   string
+	Requested   []statPair
 	Truncated   bool
 	Original    *daemon.ExportSize
 }
@@ -284,11 +284,16 @@ func resultStructuredPayload(result Result) StructuredPayload {
 	}
 }
 
+type statPair struct {
+	label string
+	value string
+}
+
 type bodyStats struct {
 	exact     *tokencount.Estimate
 	estimate  tokencount.Estimate
 	model     string
-	maxTokens string
+	requested []statPair
 	truncated bool
 	original  *daemon.ExportSize
 }
@@ -306,16 +311,12 @@ const (
 	sectionIndent = "    "
 )
 
+type statSection struct {
+	title string
+	pairs []statPair
+}
+
 func statsLines(body []byte, stats bodyStats) string {
-	var lines strings.Builder
-	if stats.model != "" {
-		writeStat(&lines, statIndent, "model", stats.model)
-	}
-
-	if stats.maxTokens != "" {
-		writeStat(&lines, statIndent, "max tokens", stats.maxTokens)
-	}
-
 	final := daemon.ExportSize{
 		Lines:  util.CountLines(body),
 		Chars:  utf8.RuneCount(body),
@@ -328,56 +329,99 @@ func statsLines(body []byte, stats bodyStats) string {
 		tokenizer = stats.exact.Tokenizer
 	}
 
-	if !stats.truncated || stats.original == nil {
-		writeSize(&lines, statIndent, final, tokenizer)
-		writeEstimate(&lines, statIndent, stats.estimate)
-
-		return lines.String()
+	var header []statPair
+	if stats.model != "" {
+		header = append(header, statPair{label: "model", value: stats.model})
 	}
 
-	original := *stats.original
-	trimmed := daemon.ExportSize{
-		Lines:  original.Lines - final.Lines,
-		Chars:  original.Chars - final.Chars,
-		Bytes:  original.Bytes - final.Bytes,
-		Tokens: 0,
-	}
-	if original.Tokens > 0 && final.Tokens > 0 {
-		trimmed.Tokens = original.Tokens - final.Tokens
+	finalPairs := append(sizePairs(final, tokenizer, ""), estimatePairs(stats.estimate)...)
+	truncated := stats.truncated && stats.original != nil
+	if len(stats.requested) == 0 && !truncated {
+		untitled := statSection{title: "", pairs: append(header, finalPairs...)}
+
+		return renderSections([]statSection{untitled})
 	}
 
-	writeSection(&lines, "original", original, tokenizer)
-	writeSection(&lines, "trimmed", trimmed, tokenizer)
-	writeSection(&lines, "final", final, tokenizer)
-	writeEstimate(&lines, sectionIndent, stats.estimate)
+	sections := []statSection{
+		{title: "", pairs: header},
+		{title: "requested", pairs: stats.requested},
+	}
+	if truncated {
+		original := *stats.original
+		trimmed := daemon.ExportSize{
+			Lines:  original.Lines - final.Lines,
+			Chars:  original.Chars - final.Chars,
+			Bytes:  original.Bytes - final.Bytes,
+			Tokens: 0,
+		}
+		if original.Tokens > 0 && final.Tokens > 0 {
+			trimmed.Tokens = original.Tokens - final.Tokens
+		}
 
-	return lines.String()
+		sections = append(
+			sections,
+			statSection{title: "original", pairs: sizePairs(original, tokenizer, "")},
+			statSection{title: "trimmed", pairs: sizePairs(trimmed, tokenizer, "-")},
+		)
+	}
+
+	sections = append(sections, statSection{title: "final", pairs: finalPairs})
+
+	return renderSections(sections)
 }
 
-func writeSection(lines *strings.Builder, title string, size daemon.ExportSize, tokenizer string) {
-	_, _ = fmt.Fprintf(lines, "\n%s%s\n", statIndent, title)
-	writeSize(lines, sectionIndent, size, tokenizer)
-}
-
-func writeSize(lines *strings.Builder, indent string, size daemon.ExportSize, tokenizer string) {
-	writeStat(lines, indent, "lines", strconv.Itoa(size.Lines))
-	writeStat(lines, indent, "chars", strconv.Itoa(size.Chars))
-	writeStat(lines, indent, "size", util.FormatHumanBytes(int64(size.Bytes)))
-
+func sizePairs(size daemon.ExportSize, tokenizer string, sign string) []statPair {
+	pairs := []statPair{
+		{label: "lines", value: sign + strconv.Itoa(size.Lines)},
+		{label: "chars", value: sign + strconv.Itoa(size.Chars)},
+		{label: "size", value: sign + util.FormatHumanBytes(int64(size.Bytes))},
+	}
 	if size.Tokens > 0 {
 		tokens := tokencount.Estimate{Tokenizer: tokenizer, Tokens: size.Tokens}
-		writeStat(lines, indent, "tokens", formatEstimate(tokens))
+		pairs = append(pairs, statPair{label: "tokens", value: sign + formatEstimate(tokens)})
 	}
+
+	return pairs
 }
 
-func writeEstimate(lines *strings.Builder, indent string, estimate tokencount.Estimate) {
-	if estimate.Tokenizer != "" {
-		writeStat(lines, indent, "estimate", formatEstimate(estimate))
+func estimatePairs(estimate tokencount.Estimate) []statPair {
+	if estimate.Tokenizer == "" {
+		return nil
 	}
+
+	return []statPair{{label: "estimate", value: formatEstimate(estimate)}}
 }
 
-func writeStat(lines *strings.Builder, indent, label, value string) {
-	_, _ = fmt.Fprintf(lines, "%s%-12s%s\n", indent, label+":", value)
+func renderSections(sections []statSection) string {
+	var lines strings.Builder
+
+	for _, section := range sections {
+		if len(section.pairs) == 0 {
+			continue
+		}
+
+		indent := statIndent
+		if section.title != "" {
+			if lines.Len() > 0 {
+				lines.WriteString("\n")
+			}
+
+			_, _ = fmt.Fprintf(&lines, "%s%s\n", statIndent, section.title)
+			indent = sectionIndent
+		}
+
+		width := 0
+
+		for _, pair := range section.pairs {
+			width = max(width, len(pair.label)+1)
+		}
+
+		for _, pair := range section.pairs {
+			_, _ = fmt.Fprintf(&lines, "%s%-*s %s\n", indent, width, pair.label+":", pair.value)
+		}
+	}
+
+	return lines.String()
 }
 
 func formatEstimate(estimate tokencount.Estimate) string {
@@ -389,7 +433,7 @@ func resultStats(result Result, body []byte) bodyStats {
 		exact:     nil,
 		estimate:  tokencount.Estimate{Tokenizer: "", Tokens: 0},
 		model:     "",
-		maxTokens: "",
+		requested: nil,
 		truncated: false,
 		original:  nil,
 	}
@@ -406,7 +450,7 @@ func resultStats(result Result, body []byte) bodyStats {
 
 	if bytes.Equal(body, typed.Body) {
 		stats.exact = typed.ExactTokens
-		stats.maxTokens = typed.MaxTokens
+		stats.requested = typed.Requested
 		stats.truncated = typed.Truncated
 		stats.original = typed.Original
 	}

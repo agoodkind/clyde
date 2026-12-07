@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"unicode"
 
@@ -58,49 +59,86 @@ var whitespaceValues = []string{
 }
 
 // exportBind writes one declared export argument into exportInput. Exactly one
-// field is non-nil, matching the declaration's kind.
+// setter is non-nil, matching the declaration's kind. read returns the resolved
+// value for the export stats, or "" when the argument is unset.
 type exportBind struct {
 	str      func(in *exportInput, v string)
 	integer  func(in *exportInput, v int)
 	boolean  func(in *exportInput, v bool)
 	strSlice func(in *exportInput, v []string)
+	read     func(options conv.ExportOptions) string
 }
 
-func stringBind(set func(in *exportInput, v string)) exportBind {
-	return exportBind{str: set, integer: nil, boolean: nil, strSlice: nil}
+type optionReader func(options conv.ExportOptions) string
+
+func stringBind(set func(in *exportInput, v string), read optionReader) exportBind {
+	return exportBind{str: set, integer: nil, boolean: nil, strSlice: nil, read: read}
 }
 
-func intBind(set func(in *exportInput, v int)) exportBind {
-	return exportBind{str: nil, integer: set, boolean: nil, strSlice: nil}
+func intBind(set func(in *exportInput, v int), read optionReader) exportBind {
+	return exportBind{str: nil, integer: set, boolean: nil, strSlice: nil, read: read}
 }
 
-func boolBind(set func(in *exportInput, v bool)) exportBind {
-	return exportBind{str: nil, integer: nil, boolean: set, strSlice: nil}
+func boolBind(set func(in *exportInput, v bool), read optionReader) exportBind {
+	return exportBind{str: nil, integer: nil, boolean: set, strSlice: nil, read: read}
 }
 
-func strSliceBind(set func(in *exportInput, v []string)) exportBind {
-	return exportBind{str: nil, integer: nil, boolean: nil, strSlice: set}
+func strSliceBind(set func(in *exportInput, v []string), read optionReader) exportBind {
+	return exportBind{str: nil, integer: nil, boolean: nil, strSlice: set, read: read}
+}
+
+func readInt(value int) string {
+	if value == 0 {
+		return ""
+	}
+
+	return strconv.Itoa(value)
+}
+
+func readBool(value bool) string {
+	if !value {
+		return ""
+	}
+
+	return strconv.FormatBool(value)
+}
+
+func readContentKinds(options conv.ExportOptions) string {
+	kinds := options.Content.Kinds()
+
+	names := make([]string, 0, len(kinds))
+	for _, kind := range kinds {
+		names = append(names, string(kind))
+	}
+
+	return strings.Join(names, ", ")
 }
 
 // whitespaceShortcutBind records the selection as well as the mode. Prepare
 // reads the recorded selections to reject two conflicting whitespace flags.
 func whitespaceShortcutBind(mode conv.WhitespaceMode) exportBind {
-	return boolBind(func(in *exportInput, v bool) {
-		if v {
-			in.Options.Whitespace = mode
-			recordWhitespaceSelection(in, mode)
-		}
-	})
+	return boolBind(
+		func(in *exportInput, v bool) {
+			if v {
+				in.Options.Whitespace = mode
+				recordWhitespaceSelection(in, mode)
+			}
+		},
+		nil,
+	)
 }
 
 // contentShortcutBind appends the selector to the same list --only appends to.
 // conv.ResolveContentKinds then resolves both through one call.
 func contentShortcutBind(selector string) exportBind {
-	return boolBind(func(in *exportInput, v bool) {
-		if v {
-			in.Kinds = append(in.Kinds, selector)
-		}
-	})
+	return boolBind(
+		func(in *exportInput, v bool) {
+			if v {
+				in.Kinds = append(in.Kinds, selector)
+			}
+		},
+		nil,
+	)
 }
 
 // exportBinds returns one closure per declared export argument, keyed by
@@ -110,31 +148,47 @@ func exportBinds() map[string]exportBind {
 	binds := map[string]exportBind{
 		"format": stringBind(
 			func(in *exportInput, v string) { in.Options.Format = conv.ExportFormat(v) },
+			func(o conv.ExportOptions) string { return string(o.Format) },
 		),
-		"whitespace": stringBind(func(in *exportInput, v string) {
-			mode := conv.WhitespaceMode(v)
-			in.Options.Whitespace = mode
-			recordWhitespaceSelection(in, mode)
-		}),
+		"whitespace": stringBind(
+			func(in *exportInput, v string) {
+				mode := conv.WhitespaceMode(v)
+				in.Options.Whitespace = mode
+				recordWhitespaceSelection(in, mode)
+			},
+			func(o conv.ExportOptions) string { return string(o.Whitespace) },
+		),
 		"history_start": intBind(
 			func(in *exportInput, v int) { in.Options.HistoryStart = v },
+			func(o conv.ExportOptions) string { return readInt(o.HistoryStart) },
 		),
 		"include_compactions": stringBind(
 			func(in *exportInput, v string) { in.Options.Compaction.IncludeSelector = v },
+			func(o conv.ExportOptions) string { return o.Compaction.IncludeSelector },
 		),
 		"full_history": boolBind(
 			func(in *exportInput, v bool) { in.Options.Compaction.FullHistory = v },
+			func(o conv.ExportOptions) string { return readBool(o.Compaction.FullHistory) },
 		),
-		"last_n":    intBind(func(in *exportInput, v int) { in.Options.LastN = v }),
-		"max_lines": intBind(func(in *exportInput, v int) { in.Options.MaxLines = v }),
+		"last_n": intBind(
+			func(in *exportInput, v int) { in.Options.LastN = v },
+			func(o conv.ExportOptions) string { return readInt(o.LastN) },
+		),
+		"max_lines": intBind(
+			func(in *exportInput, v int) { in.Options.MaxLines = v },
+			func(o conv.ExportOptions) string { return readInt(o.MaxLines) },
+		),
 		"max_tokens": stringBind(
 			func(in *exportInput, v string) { in.Options.MaxTokens = v },
+			func(o conv.ExportOptions) string { return o.MaxTokens },
 		),
 		"token_model": stringBind(
 			func(in *exportInput, v string) { in.Options.TokenModel = v },
+			func(o conv.ExportOptions) string { return o.TokenModel },
 		),
 		"only": strSliceBind(
 			func(in *exportInput, v []string) { in.Kinds = append(in.Kinds, v...) },
+			readContentKinds,
 		),
 	}
 
@@ -479,7 +533,7 @@ func runExportTranscriptResult(ctx context.Context, p exportPayload) (Result, er
 
 	text := ""
 	if path != "" {
-		text = wroteConfirmation(path, body, exportStats(exported, spec, p.Options.MaxTokens))
+		text = wroteConfirmation(path, body, exportStats(exported, spec, p.Options))
 	}
 
 	return artifactResult{
@@ -497,7 +551,7 @@ func runExportTranscriptResult(ctx context.Context, p exportPayload) (Result, er
 		InlineText:  string(body),
 		Tokens:      spec,
 		ExactTokens: exported.Tokens,
-		MaxTokens:   p.Options.MaxTokens,
+		Requested:   requestedParams(p.Options),
 		Truncated:   exported.Truncated,
 		Original:    exported.Original,
 	}, nil
@@ -744,7 +798,7 @@ func writeCLIExportFile(
 
 	spec := exportTokenSpec(ctx, p.ConversationID, p.Options.TokenModel)
 	if err := sink.Text(
-		wroteConfirmation(path, body, exportStats(exported, spec, p.Options.MaxTokens)),
+		wroteConfirmation(path, body, exportStats(exported, spec, p.Options)),
 	); err != nil {
 		return fmt.Errorf("export transcript: write confirmation: %w", err)
 	}
@@ -836,7 +890,7 @@ func exportTokenSpec(ctx context.Context, conversationID, tokenModel string) *to
 func exportStats(
 	exported daemon.ExportResult,
 	spec *tokencount.Spec,
-	maxTokens string,
+	options conv.ExportOptions,
 ) bodyStats {
 	result := artifactResult{
 		Payload:     nil,
@@ -847,10 +901,28 @@ func exportStats(
 		InlineText:  "",
 		Tokens:      spec,
 		ExactTokens: exported.Tokens,
-		MaxTokens:   maxTokens,
+		Requested:   requestedParams(options),
 		Truncated:   exported.Truncated,
 		Original:    exported.Original,
 	}
 
 	return resultStats(result, exported.Body)
+}
+
+func requestedParams(options conv.ExportOptions) []statPair {
+	binds := exportBinds()
+	var params []statPair
+
+	for _, declaration := range exportargs.Declarations() {
+		read := binds[declaration.Canonical].read
+		if read == nil {
+			continue
+		}
+
+		if value := read(options); value != "" {
+			params = append(params, statPair{label: declaration.Canonical, value: value})
+		}
+	}
+
+	return params
 }

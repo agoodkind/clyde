@@ -334,18 +334,8 @@ func TestCobraRenderJSONUsesStructuredPayloadForInlineArtifact(t *testing.T) {
 	}
 }
 
-func statLine(label, value string) string {
-	return fmt.Sprintf("  %-12s%s\n", label+":", value)
-}
-
-func sectionLine(label, value string) string {
-	return fmt.Sprintf("    %-12s%s\n", label+":", value)
-}
-
 func sizeStats(lines, chars int, size string) string {
-	return statLine("lines", fmt.Sprint(lines)) +
-		statLine("chars", fmt.Sprint(chars)) +
-		statLine("size", size)
+	return fmt.Sprintf("  lines: %d\n  chars: %d\n  size:  %s\n", lines, chars, size)
 }
 
 func TestStatsLinesCountsBody(t *testing.T) {
@@ -387,33 +377,43 @@ func TestWroteConfirmation(t *testing.T) {
 func TestWroteConfirmationListsEveryStat(t *testing.T) {
 	t.Parallel()
 	stats := bodyStats{
-		exact:     &tokencount.Estimate{Tokenizer: "anthropic count_tokens", Tokens: 40},
-		estimate:  tokencount.Estimate{Tokenizer: "o200k x 1.3", Tokens: 42},
-		model:     "claude-opus-5-5",
-		maxTokens: "500k",
+		exact:    &tokencount.Estimate{Tokenizer: "anthropic count_tokens", Tokens: 40},
+		estimate: tokencount.Estimate{Tokenizer: "o200k x 1.3", Tokens: 42},
+		model:    "claude-opus-5-5",
+		requested: []statPair{
+			{label: "max_tokens", value: "500k"},
+			{label: "only", value: "chat, tool_outputs"},
+		},
 		truncated: true,
 		original:  &daemon.ExportSize{Lines: 5, Chars: 30, Bytes: 2048, Tokens: 100},
 	}
 	got := wroteConfirmation("/tmp/out.md", []byte("alpha\nbeta\n"), stats)
-	want := "wrote: /tmp/out.md\n" +
-		statLine("model", "claude-opus-5-5") +
-		statLine("max tokens", "500k") +
-		"\n  original\n" +
-		sectionLine("lines", "5") +
-		sectionLine("chars", "30") +
-		sectionLine("size", "2.0 KB") +
-		sectionLine("tokens", "100 (anthropic count_tokens)") +
-		"\n  trimmed\n" +
-		sectionLine("lines", "3") +
-		sectionLine("chars", "19") +
-		sectionLine("size", "2.0 KB") +
-		sectionLine("tokens", "60 (anthropic count_tokens)") +
-		"\n  final\n" +
-		sectionLine("lines", "2") +
-		sectionLine("chars", "11") +
-		sectionLine("size", "11 B") +
-		sectionLine("tokens", "40 (anthropic count_tokens)") +
-		sectionLine("estimate", "42 (o200k x 1.3)")
+	want := `wrote: /tmp/out.md
+  model: claude-opus-5-5
+
+  requested
+    max_tokens: 500k
+    only:       chat, tool_outputs
+
+  original
+    lines:  5
+    chars:  30
+    size:   2.0 KB
+    tokens: 100 (anthropic count_tokens)
+
+  trimmed
+    lines:  -3
+    chars:  -19
+    size:   -2.0 KB
+    tokens: -60 (anthropic count_tokens)
+
+  final
+    lines:    2
+    chars:    11
+    size:     11 B
+    tokens:   40 (anthropic count_tokens)
+    estimate: 42 (o200k x 1.3)
+`
 	if got != want {
 		t.Fatalf("wroteConfirmation() = %q, want %q", got, want)
 	}
@@ -423,7 +423,7 @@ func TestCopyConfirmationIncludesEstimate(t *testing.T) {
 	t.Parallel()
 	stats := bodyStats{estimate: tokencount.Estimate{Tokenizer: "o200k", Tokens: 7}}
 	got := copyConfirmation([]byte("alpha\nbeta\n"), stats)
-	want := "copied to clipboard\n" + sizeStats(2, 11, "11 B") + statLine("estimate", "7 (o200k)")
+	want := "copied to clipboard\n  lines:    2\n  chars:    11\n  size:     11 B\n  estimate: 7 (o200k)\n"
 	if got != want {
 		t.Fatalf("copyConfirmation() = %q, want %q", got, want)
 	}
@@ -1494,7 +1494,15 @@ func TestWriteCLIExportFileConfirmationIncludesSize(t *testing.T) {
 		t.Fatalf("export file body = %q, want %q", string(gotBody), string(body))
 	}
 
-	want := "wrote: " + path + "\n" + sizeStats(2, 11, "11 B")
+	want := "wrote: " + path + `
+  requested
+    format: markdown
+
+  final
+    lines: 2
+    chars: 11
+    size:  11 B
+`
 	if got := out.String(); got != want {
 		t.Fatalf("write confirmation = %q, want %q", got, want)
 	}
@@ -1531,7 +1539,9 @@ func TestWriteCLIExportFileConfirmationIncludesTokens(t *testing.T) {
 		t.Fatalf("writeCLIExportFile: %v", err)
 	}
 
-	want := wroteConfirmation(path, body, bodyStats{estimate: spec.Count(string(body))})
+	requested := []statPair{{label: "format", value: "markdown"}}
+	stats := bodyStats{estimate: spec.Count(string(body)), requested: requested}
+	want := wroteConfirmation(path, body, stats)
 	if got := out.String(); got != want {
 		t.Fatalf("write confirmation = %q, want %q", got, want)
 	}
@@ -1572,25 +1582,31 @@ func TestWriteCLIExportFileConfirmationPrefersExactTokens(t *testing.T) {
 	}
 
 	estimate := spec.Count(string(body))
-	want := "wrote: " + path + "\n" +
-		statLine("model", "claude-opus-5-5") +
-		statLine("max tokens", "500k") +
-		"\n  original\n" +
-		sectionLine("lines", "6") +
-		sectionLine("chars", "40") +
-		sectionLine("size", "40 B") +
-		sectionLine("tokens", "12 (anthropic count_tokens)") +
-		"\n  trimmed\n" +
-		sectionLine("lines", "4") +
-		sectionLine("chars", "29") +
-		sectionLine("size", "29 B") +
-		sectionLine("tokens", "7 (anthropic count_tokens)") +
-		"\n  final\n" +
-		sectionLine("lines", "2") +
-		sectionLine("chars", "11") +
-		sectionLine("size", "11 B") +
-		sectionLine("tokens", "5 (anthropic count_tokens)") +
-		sectionLine("estimate", fmt.Sprintf("%d (%s)", estimate.Tokens, estimate.Tokenizer))
+	want := "wrote: " + path + `
+  model: claude-opus-5-5
+
+  requested
+    format:     markdown
+    max_tokens: 500k
+
+  original
+    lines:  6
+    chars:  40
+    size:   40 B
+    tokens: 12 (anthropic count_tokens)
+
+  trimmed
+    lines:  -4
+    chars:  -29
+    size:   -29 B
+    tokens: -7 (anthropic count_tokens)
+
+  final
+    lines:    2
+    chars:    11
+    size:     11 B
+    tokens:   5 (anthropic count_tokens)
+` + fmt.Sprintf("    estimate: %d (%s)\n", estimate.Tokens, estimate.Tokenizer)
 	if got := out.String(); got != want {
 		t.Fatalf("write confirmation = %q, want %q", got, want)
 	}
@@ -1627,11 +1643,8 @@ func TestRenderCLIResultPrintsStdoutStatsToStderr(t *testing.T) {
 		t.Fatalf("stdout = %q, want body %q", out.String(), body)
 	}
 
-	want := "wrote: stdout\n" + sizeStats(
-		2,
-		11,
-		"11 B",
-	) + "  tokens:     5 (anthropic count_tokens)\n"
+	want := "wrote: stdout\n  lines:  2\n  chars:  11\n  size:   11 B\n" +
+		"  tokens: 5 (anthropic count_tokens)\n"
 	if got := errOut.String(); got != want {
 		t.Fatalf("stderr = %q, want %q", got, want)
 	}
