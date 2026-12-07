@@ -134,6 +134,8 @@ type Registry struct {
 	defaultModel         string
 	openAICompat         config.AdapterOpenAICompatPassthrough
 	loadedUnix           int64
+	anthropicEnabled     bool
+	anthropicWireProfile string
 }
 
 // LoadedUnix returns the Unix time in seconds when NewRegistry built this
@@ -162,10 +164,12 @@ func NewRegistry(cfg config.AdapterConfig) (*Registry, error) {
 			map[string]config.AdapterPassthroughOverride,
 			len(cfg.PassthroughOverrides),
 		),
-		routes:       make([]routeRule, 0, len(cfg.ModelRoutes)),
-		defaultModel: strings.TrimSpace(cfg.DefaultModel),
-		openAICompat: cfg.OpenAICompatPassthrough,
-		loadedUnix:   clock.Now().Unix(),
+		routes:               make([]routeRule, 0, len(cfg.ModelRoutes)),
+		defaultModel:         strings.TrimSpace(cfg.DefaultModel),
+		openAICompat:         cfg.OpenAICompatPassthrough,
+		loadedUnix:           clock.Now().Unix(),
+		anthropicEnabled:     providerEnabled(cfg, config.AdapterModelProviderAnthropic),
+		anthropicWireProfile: defaultWireProfile(cfg, config.AdapterModelProviderAnthropic),
 	}
 	for name, passthrough := range cfg.PassthroughOverrides {
 		registry.passthroughOverrides[strings.ToLower(strings.TrimSpace(name))] = passthrough
