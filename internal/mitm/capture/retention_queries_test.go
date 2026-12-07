@@ -17,9 +17,6 @@ var testCountDecodedBodiesSQL string
 //go:embed testdata/retention/count_decoded_tool_events.sql
 var testCountDecodedToolEventsSQL string
 
-//go:embed testdata/retention/freelist_count.sql
-var testFreelistCountSQL string
-
 //go:embed testdata/retention/count_old_requests.sql
 var testCountOldRequestsSQL string
 

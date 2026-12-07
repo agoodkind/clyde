@@ -204,8 +204,9 @@ func TestRecordPersistsConversationIdentity(t *testing.T) {
 
 // TestOpenMigratesLegacyRequestsTableIdentityColumns covers the upgrade path a
 // fresh database never exercises: an existing hour file with a requests table
-// that predates the conversation identity columns. Open must add both columns and
-// then accept a recorded identity.
+// that predates the conversation identity columns. StartWriter adds the
+// conversation_id, conversation_source, and legacy_request_id columns and the
+// idx_requests_legacy_id index, and the store then accepts a recorded identity.
 func TestOpenMigratesLegacyRequestsTableIdentityColumns(t *testing.T) {
 	directory := t.TempDir()
 	path := testSegmentPath(t, directory)
@@ -284,6 +285,32 @@ func TestOpenMigratesLegacyRequestsTableIdentityColumns(t *testing.T) {
 
 	if conversationSource != "header" {
 		t.Fatalf("conversation_source = %q, want header", conversationSource)
+	}
+
+	var legacyColumnCount int
+	if err := db.QueryRow(
+		`SELECT count(*) FROM pragma_table_info('requests') WHERE name='legacy_request_id'`,
+	).Scan(
+		&legacyColumnCount,
+	); err != nil {
+		t.Fatalf("query legacy_request_id column: %v", err)
+	}
+
+	if legacyColumnCount != 1 {
+		t.Fatalf("legacy_request_id columns = %d, want 1", legacyColumnCount)
+	}
+
+	var legacyIndexCount int
+	if err := db.QueryRow(
+		`SELECT count(*) FROM sqlite_master WHERE type='index' AND name='idx_requests_legacy_id'`,
+	).Scan(
+		&legacyIndexCount,
+	); err != nil {
+		t.Fatalf("query idx_requests_legacy_id: %v", err)
+	}
+
+	if legacyIndexCount != 1 {
+		t.Fatalf("idx_requests_legacy_id indexes = %d, want 1", legacyIndexCount)
 	}
 }
 

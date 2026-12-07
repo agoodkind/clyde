@@ -225,8 +225,6 @@ func historyProbeCaptureNow() time.Time {
 	return time.Date(2026, time.July, 1, 11, 0, 0, 0, time.UTC)
 }
 
-// historyProbeWriteCapture records exchanges with the given body limit and
-// returns the capture hour file path. A limit of zero uses the default.
 func historyProbeWriteCapture(
 	t *testing.T,
 	databasePath string,

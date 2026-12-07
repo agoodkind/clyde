@@ -567,7 +567,7 @@ func TestNativeCodexResponsesZstdCapturesDecodedRedactedCopies(t *testing.T) {
 	dbPath := filepath.Join(t.TempDir(), "capture.db")
 	store, err := capture.Open(
 		context.Background(),
-		capture.Config{DBPath: dbPath, Dir: filepath.Dir(dbPath)},
+		capture.Config{DBPath: dbPath, Dir: filepath.Dir(dbPath), Now: fixedCaptureNow},
 		nil,
 	)
 	if err != nil {
@@ -836,7 +836,7 @@ func TestNativeCodexResponsesCapturesFourRedactedStages(t *testing.T) {
 	dbPath := filepath.Join(t.TempDir(), "capture.db")
 	store, err := capture.Open(
 		context.Background(),
-		capture.Config{DBPath: dbPath, Dir: filepath.Dir(dbPath)},
+		capture.Config{DBPath: dbPath, Dir: filepath.Dir(dbPath), Now: fixedCaptureNow},
 		nil,
 	)
 	if err != nil {

@@ -17,6 +17,9 @@ var retentionHistorySQL string
 //go:embed sql/retention_prepare.sql
 var retentionPrepareSQL string
 
+//go:embed sql/retention_hour_file_state.sql
+var retentionHourFileStateSQL string
+
 //go:embed sql/retention_progress.sql
 var retentionProgressSQL string
 

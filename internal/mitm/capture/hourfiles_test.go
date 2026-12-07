@@ -26,6 +26,13 @@ func (c *steppedClock) Now() time.Time {
 	return c.current
 }
 
+func (c *steppedClock) set(now time.Time) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	c.current = now
+}
+
 func (c *steppedClock) queue(times ...time.Time) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -105,5 +112,62 @@ func TestInsertRotatesToNewHourFile(t *testing.T) {
 		if bodyCount != 2 {
 			t.Fatalf("%s bodies = %d, want 2", file.Path, bodyCount)
 		}
+	}
+}
+
+func TestReloadAfterRotationKeepsCurrentHourRows(t *testing.T) {
+	clock := &steppedClock{
+		mu:       sync.Mutex{},
+		current:  time.Date(2026, time.December, 6, 10, 30, 0, 0, time.UTC),
+		upcoming: nil,
+	}
+	directory := t.TempDir()
+	cfg := Config{
+		DBPath:              filepath.Join(directory, "capture.db"),
+		Dir:                 directory,
+		Now:                 clock.Now,
+		InitializeRetention: true,
+		RetentionResolved:   true,
+		RetentionMaxAge:     7 * 24 * time.Hour,
+		RetentionInterval:   time.Millisecond,
+	}
+	first := openTestStore(t, cfg)
+	clock.set(time.Date(2026, time.December, 6, 11, 5, 0, 0, time.UTC))
+
+	for _, requestID := range []string{"a", "b", "c"} {
+		first.Record(Record{
+			Timestamp:   time.Now(),
+			RequestID:   requestID,
+			RequestBody: []byte("x"),
+		})
+	}
+
+	if err := first.Close(context.Background(), "test"); err != nil {
+		t.Fatalf("Close first store: %v", err)
+	}
+
+	clock.set(time.Date(2026, time.December, 6, 11, 20, 0, 0, time.UTC))
+	second := openTestStore(t, cfg)
+	if second.CurrentSegmentPath() != first.CurrentSegmentPath() {
+		t.Fatalf(
+			"reopened hour file = %s, want %s",
+			second.CurrentSegmentPath(),
+			first.CurrentSegmentPath(),
+		)
+	}
+
+	second.prune(context.Background())
+	if err := second.Close(context.Background(), "test"); err != nil {
+		t.Fatalf("Close second store: %v", err)
+	}
+
+	database := openVerifier(t, second.CurrentSegmentPath())
+	var requestCount int
+	if err := database.QueryRow(`SELECT count(*) FROM requests`).Scan(&requestCount); err != nil {
+		t.Fatalf("count requests: %v", err)
+	}
+
+	if requestCount != 3 {
+		t.Fatalf("requests after reload and retention = %d, want 3", requestCount)
 	}
 }

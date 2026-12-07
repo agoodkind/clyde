@@ -80,13 +80,13 @@ type Config struct {
 	RetentionResolved bool
 	// InitializeRetention persists the daemon's first cleanup cutoff before writes.
 	InitializeRetention bool
-	// DBPath is the legacy SQLite capture database file path. Required.
+	// DBPath is the required path of the legacy SQLite capture database file.
 	DBPath string
 	// Dir is the required capture directory where StartWriter creates state.db and
 	// the capture folder of hour files.
 	Dir string
-	// Now returns the time that selects the hour file for each exchange. Defaults to
-	// clock.Now.
+	// Now returns the time that selects the hour file for each exchange, and Config
+	// uses clock.Now when Now is nil.
 	Now func() time.Time
 	// LegacyDBPath is the capture database that StartWriter copies state rows from
 	// into a new state.db.

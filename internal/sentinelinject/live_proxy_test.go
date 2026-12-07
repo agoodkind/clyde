@@ -83,6 +83,7 @@ func TestLiveMITMProxyRewritesMessagesSSEWithoutExchangeRecording(t *testing.T) 
 		capture.Config{
 			DBPath:            databasePath,
 			Dir:               filepath.Dir(databasePath),
+			Now:               fixedCaptureNow,
 			RecordingDisabled: true,
 		},
 		nil,
@@ -431,4 +432,8 @@ func assertProxyByteCounts(t *testing.T, logs io.Reader, requestBytes, responseB
 	}
 
 	t.Fatal("proxy did not log completed request byte counts")
+}
+
+func fixedCaptureNow() time.Time {
+	return time.Date(2026, time.December, 6, 10, 0, 0, 0, time.UTC)
 }

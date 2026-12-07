@@ -156,6 +156,26 @@ func applyCaptureSchema(
 		},
 	)
 
+	if err := timings.measure(
+		"write_hour_file_retention_state",
+		func() error {
+			if _, err := database.ExecContext(ctx, retentionHourFileStateSQL); err != nil {
+				log.WarnContext(
+					ctx,
+					"mitm.capture.write_hour_file_retention_state_failed",
+					"err",
+					err,
+				)
+
+				return fmt.Errorf("capture: write hour file retention state: %w", err)
+			}
+
+			return nil
+		},
+	); err != nil {
+		return err
+	}
+
 	return timings.measure(
 		"write_user_version",
 		func() error {

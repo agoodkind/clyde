@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"goodkind.io/clyde/internal/clock"
 	"goodkind.io/clyde/internal/mitm/capture"
@@ -22,7 +23,7 @@ func TestAdapterEgressRecordedToCaptureStore(t *testing.T) {
 	dbPath := filepath.Join(t.TempDir(), "capture.db")
 	store, err := capture.Open(
 		context.Background(),
-		capture.Config{DBPath: dbPath, Dir: filepath.Dir(dbPath)},
+		capture.Config{DBPath: dbPath, Dir: filepath.Dir(dbPath), Now: fixedCaptureNow},
 		nil,
 	)
 	if err != nil {
@@ -175,4 +176,8 @@ func TestAdapterEgressNilStoreLeavesBodyUntouched(t *testing.T) {
 	if resp.Body != original {
 		t.Fatalf("resp.Body was wrapped despite nil store and wire capture off")
 	}
+}
+
+func fixedCaptureNow() time.Time {
+	return time.Date(2026, time.December, 6, 10, 0, 0, 0, time.UTC)
 }
