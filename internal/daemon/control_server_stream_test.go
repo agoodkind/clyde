@@ -251,10 +251,11 @@ func TestStreamExportChunksRoundTripsExactTokens(t *testing.T) {
 	t.Parallel()
 
 	tokens := &tokencount.Estimate{Tokenizer: "anthropic count_tokens", Tokens: 42}
+	original := &ExportSize{Lines: 9, Chars: 99, Bytes: 999, Tokens: 84}
 
 	for _, body := range [][]byte{{}, repeatByte(0x06, controlStreamChunkBytes*2+5)} {
 		server := newRecordingExportStream()
-		exported := ExportResult{Body: body, Tokens: tokens, Truncated: true}
+		exported := ExportResult{Body: body, Tokens: tokens, Truncated: true, Original: original}
 		if err := streamExportChunks(server, exported); err != nil {
 			t.Fatalf("streamExportChunks: %v", err)
 		}
@@ -266,7 +267,7 @@ func TestStreamExportChunksRoundTripsExactTokens(t *testing.T) {
 		}
 
 		if !bytes.Equal(got.Body, body) || got.Tokens == nil || *got.Tokens != *tokens ||
-			!got.Truncated {
+			!got.Truncated || got.Original == nil || *got.Original != *original {
 			t.Fatalf("reassembled %d bytes, tokens %v", len(got.Body), got.Tokens)
 		}
 	}

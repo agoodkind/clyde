@@ -9,6 +9,7 @@ import (
 	"os"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -336,6 +337,56 @@ type ExportResult struct {
 	Body      []byte
 	Tokens    *tokencount.Estimate
 	Truncated bool
+	// Original is the size before the token cap, set only when Truncated.
+	Original *ExportSize
+}
+
+// ExportSize is the size of an export body. Tokens is zero without an exact
+// count.
+type ExportSize struct {
+	Lines  int
+	Chars  int
+	Bytes  int
+	Tokens int
+}
+
+func measureExport(
+	ctx context.Context,
+	body []byte,
+	exact tokencount.ExactCounter,
+	model string,
+) *ExportSize {
+	size := &ExportSize{
+		Lines:  util.CountLines(body),
+		Chars:  utf8.RuneCount(body),
+		Bytes:  len(body),
+		Tokens: 0,
+	}
+	if exact == nil {
+		return size
+	}
+
+	tokens, err := exact.Count(ctx, string(body), model)
+	if err != nil {
+		slog.WarnContext(
+			ctx,
+			"daemon.stream_export.original_count_failed",
+			"concern",
+			"process.daemon.lifecycle",
+			"component",
+			"daemon",
+			"model",
+			model,
+			"err",
+			err,
+		)
+
+		return size
+	}
+
+	size.Tokens = tokens
+
+	return size
 }
 
 type exactCounterBuilder func(tokencount.Family) (tokencount.ExactCounter, string)
@@ -355,7 +406,7 @@ func capExportBodyTokens(
 ) (ExportResult, error) {
 	budget, err := parseExportBudget(ctx, maxTokens, record)
 	if err != nil {
-		return ExportResult{Body: nil, Tokens: nil, Truncated: false}, err
+		return ExportResult{Body: nil, Tokens: nil, Truncated: false, Original: nil}, err
 	}
 
 	spec := specForExport(record, tokenModel, cfg.settings)
@@ -390,6 +441,11 @@ func capExportBodyTokens(
 		capped.ExactTokens, capped.Err = exact.Count(ctx, capped.Body, spec.Model)
 	}
 
+	var original *ExportSize
+	if capped.Truncated {
+		original = measureExport(ctx, body, exact, spec.Model)
+	}
+
 	if capped.Err != nil {
 		slog.WarnContext(
 			ctx,
@@ -407,7 +463,12 @@ func capExportBodyTokens(
 		)
 	}
 
-	result := ExportResult{Body: []byte(capped.Body), Tokens: nil, Truncated: capped.Truncated}
+	result := ExportResult{
+		Body:      []byte(capped.Body),
+		Tokens:    nil,
+		Truncated: capped.Truncated,
+		Original:  original,
+	}
 	if capped.ExactTokens > 0 {
 		result.Tokens = &tokencount.Estimate{
 			Tokenizer: exact.Tokenizer(),
@@ -644,6 +705,34 @@ func streamTextChunks(
 // streamExportChunks sends body as a sequence of ExportChunk frames, each at most
 // controlStreamChunkBytes bytes. An empty body sends no frames, which the
 // reassembler reads as an empty byte slice.
+func newExportChunk(body []byte) *clydev1.ExportChunk {
+	return &clydev1.ExportChunk{
+		Body:           body,
+		ExactTokens:    0,
+		Tokenizer:      "",
+		Truncated:      false,
+		OriginalLines:  0,
+		OriginalChars:  0,
+		OriginalBytes:  0,
+		OriginalTokens: 0,
+	}
+}
+
+func setExportChunkStats(chunk *clydev1.ExportChunk, result ExportResult) {
+	chunk.Truncated = result.Truncated
+	if result.Tokens != nil {
+		chunk.ExactTokens = int64(result.Tokens.Tokens)
+		chunk.Tokenizer = result.Tokens.Tokenizer
+	}
+
+	if result.Original != nil {
+		chunk.OriginalLines = int64(result.Original.Lines)
+		chunk.OriginalChars = int64(result.Original.Chars)
+		chunk.OriginalBytes = int64(result.Original.Bytes)
+		chunk.OriginalTokens = int64(result.Original.Tokens)
+	}
+}
+
 func streamExportChunks(
 	stream grpc.ServerStreamingServer[clydev1.ExportChunk],
 	result ExportResult,
@@ -653,34 +742,15 @@ func streamExportChunks(
 
 	for offset := 0; offset < len(body); offset += controlStreamChunkBytes {
 		end := min(offset+controlStreamChunkBytes, len(body))
-		chunk := &clydev1.ExportChunk{
-			Body:        body[offset:end],
-			ExactTokens: 0,
-			Tokenizer:   "",
-			Truncated:   false,
-		}
-		chunks = append(chunks, chunk)
+		chunks = append(chunks, newExportChunk(body[offset:end]))
 	}
 
 	if result.Tokens != nil || result.Truncated {
 		if len(chunks) == 0 {
-			chunks = append(
-				chunks,
-				&clydev1.ExportChunk{
-					Body:        nil,
-					ExactTokens: 0,
-					Tokenizer:   "",
-					Truncated:   false,
-				},
-			)
+			chunks = append(chunks, newExportChunk(nil))
 		}
 
-		last := chunks[len(chunks)-1]
-		last.Truncated = result.Truncated
-		if result.Tokens != nil {
-			last.ExactTokens = int64(result.Tokens.Tokens)
-			last.Tokenizer = result.Tokens.Tokenizer
-		}
+		setExportChunkStats(chunks[len(chunks)-1], result)
 	}
 
 	for _, chunk := range chunks {

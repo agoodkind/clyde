@@ -499,6 +499,7 @@ func runExportTranscriptResult(ctx context.Context, p exportPayload) (Result, er
 		ExactTokens: exported.Tokens,
 		MaxTokens:   p.Options.MaxTokens,
 		Truncated:   exported.Truncated,
+		Original:    exported.Original,
 	}, nil
 }
 
@@ -848,6 +849,7 @@ func exportStats(
 		ExactTokens: exported.Tokens,
 		MaxTokens:   maxTokens,
 		Truncated:   exported.Truncated,
+		Original:    exported.Original,
 	}
 
 	return resultStats(result, exported.Body)

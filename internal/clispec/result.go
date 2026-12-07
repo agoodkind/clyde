@@ -16,6 +16,7 @@ import (
 
 	"goodkind.io/clyde/internal/cli/clipboard"
 	"goodkind.io/clyde/internal/cli/output"
+	"goodkind.io/clyde/internal/daemon"
 	"goodkind.io/clyde/internal/response"
 	"goodkind.io/clyde/internal/tokencount"
 	"goodkind.io/clyde/internal/util"
@@ -66,6 +67,7 @@ type artifactResult struct {
 	ExactTokens *tokencount.Estimate
 	MaxTokens   string
 	Truncated   bool
+	Original    *daemon.ExportSize
 }
 
 func (valueResult) isClispecResult()    {}
@@ -282,27 +284,13 @@ func resultStructuredPayload(result Result) StructuredPayload {
 	}
 }
 
-// copyLineCount counts lines in body, treating a missing trailing newline as a
-// final line. Empty body has zero lines.
-func copyLineCount(body []byte) int {
-	if len(body) == 0 {
-		return 0
-	}
-
-	count := bytes.Count(body, []byte("\n"))
-	if body[len(body)-1] != '\n' {
-		count++
-	}
-
-	return count
-}
-
 type bodyStats struct {
 	exact     *tokencount.Estimate
 	estimate  tokencount.Estimate
 	model     string
 	maxTokens string
 	truncated bool
+	original  *daemon.ExportSize
 }
 
 func copyConfirmation(body []byte, stats bodyStats) string {
@@ -313,34 +301,83 @@ func wroteConfirmation(path string, body []byte, stats bodyStats) string {
 	return "wrote: " + path + "\n" + statsLines(body, stats)
 }
 
+const (
+	statIndent    = "  "
+	sectionIndent = "    "
+)
+
 func statsLines(body []byte, stats bodyStats) string {
 	var lines strings.Builder
-	writeStat(&lines, "lines", strconv.Itoa(copyLineCount(body)))
-	writeStat(&lines, "chars", strconv.Itoa(utf8.RuneCount(body)))
-	writeStat(&lines, "size", util.FormatHumanBytes(int64(len(body))))
-
-	if stats.exact != nil {
-		writeStat(&lines, "tokens", formatEstimate(*stats.exact))
-	}
-
-	if stats.estimate.Tokenizer != "" {
-		writeStat(&lines, "estimate", formatEstimate(stats.estimate))
-	}
-
 	if stats.model != "" {
-		writeStat(&lines, "model", stats.model)
+		writeStat(&lines, statIndent, "model", stats.model)
 	}
 
 	if stats.maxTokens != "" {
-		writeStat(&lines, "max tokens", stats.maxTokens)
-		writeStat(&lines, "truncated", strconv.FormatBool(stats.truncated))
+		writeStat(&lines, statIndent, "max tokens", stats.maxTokens)
 	}
+
+	final := daemon.ExportSize{
+		Lines:  util.CountLines(body),
+		Chars:  utf8.RuneCount(body),
+		Bytes:  len(body),
+		Tokens: 0,
+	}
+	tokenizer := ""
+	if stats.exact != nil {
+		final.Tokens = stats.exact.Tokens
+		tokenizer = stats.exact.Tokenizer
+	}
+
+	if !stats.truncated || stats.original == nil {
+		writeSize(&lines, statIndent, final, tokenizer)
+		writeEstimate(&lines, statIndent, stats.estimate)
+
+		return lines.String()
+	}
+
+	original := *stats.original
+	trimmed := daemon.ExportSize{
+		Lines:  original.Lines - final.Lines,
+		Chars:  original.Chars - final.Chars,
+		Bytes:  original.Bytes - final.Bytes,
+		Tokens: 0,
+	}
+	if original.Tokens > 0 && final.Tokens > 0 {
+		trimmed.Tokens = original.Tokens - final.Tokens
+	}
+
+	writeSection(&lines, "original", original, tokenizer)
+	writeSection(&lines, "trimmed", trimmed, tokenizer)
+	writeSection(&lines, "final", final, tokenizer)
+	writeEstimate(&lines, sectionIndent, stats.estimate)
 
 	return lines.String()
 }
 
-func writeStat(lines *strings.Builder, label, value string) {
-	_, _ = fmt.Fprintf(lines, "  %-12s%s\n", label+":", value)
+func writeSection(lines *strings.Builder, title string, size daemon.ExportSize, tokenizer string) {
+	_, _ = fmt.Fprintf(lines, "\n%s%s\n", statIndent, title)
+	writeSize(lines, sectionIndent, size, tokenizer)
+}
+
+func writeSize(lines *strings.Builder, indent string, size daemon.ExportSize, tokenizer string) {
+	writeStat(lines, indent, "lines", strconv.Itoa(size.Lines))
+	writeStat(lines, indent, "chars", strconv.Itoa(size.Chars))
+	writeStat(lines, indent, "size", util.FormatHumanBytes(int64(size.Bytes)))
+
+	if size.Tokens > 0 {
+		tokens := tokencount.Estimate{Tokenizer: tokenizer, Tokens: size.Tokens}
+		writeStat(lines, indent, "tokens", formatEstimate(tokens))
+	}
+}
+
+func writeEstimate(lines *strings.Builder, indent string, estimate tokencount.Estimate) {
+	if estimate.Tokenizer != "" {
+		writeStat(lines, indent, "estimate", formatEstimate(estimate))
+	}
+}
+
+func writeStat(lines *strings.Builder, indent, label, value string) {
+	_, _ = fmt.Fprintf(lines, "%s%-12s%s\n", indent, label+":", value)
 }
 
 func formatEstimate(estimate tokencount.Estimate) string {
@@ -354,6 +391,7 @@ func resultStats(result Result, body []byte) bodyStats {
 		model:     "",
 		maxTokens: "",
 		truncated: false,
+		original:  nil,
 	}
 
 	typed, ok := result.(artifactResult)
@@ -370,6 +408,7 @@ func resultStats(result Result, body []byte) bodyStats {
 		stats.exact = typed.ExactTokens
 		stats.maxTokens = typed.MaxTokens
 		stats.truncated = typed.Truncated
+		stats.original = typed.Original
 	}
 
 	return stats

@@ -334,33 +334,18 @@ func TestCobraRenderJSONUsesStructuredPayloadForInlineArtifact(t *testing.T) {
 	}
 }
 
-func TestCopyLineCount(t *testing.T) {
-	t.Parallel()
+func statLine(label, value string) string {
+	return fmt.Sprintf("  %-12s%s\n", label+":", value)
+}
 
-	cases := []struct {
-		name string
-		body string
-		want int
-	}{
-		{name: "trailing newline", body: "a\nb\nc\n", want: 3},
-		{name: "no trailing newline", body: "a\nb\nc", want: 3},
-		{name: "empty", body: "", want: 0},
-	}
-	for _, tc := range cases {
-		t.Run(
-			tc.name,
-			func(t *testing.T) {
-				t.Parallel()
-				if got := copyLineCount([]byte(tc.body)); got != tc.want {
-					t.Errorf("copyLineCount() = %d, want %d", got, tc.want)
-				}
-			},
-		)
-	}
+func sectionLine(label, value string) string {
+	return fmt.Sprintf("    %-12s%s\n", label+":", value)
 }
 
 func sizeStats(lines, chars int, size string) string {
-	return fmt.Sprintf("  lines:      %d\n  chars:      %d\n  size:       %s\n", lines, chars, size)
+	return statLine("lines", fmt.Sprint(lines)) +
+		statLine("chars", fmt.Sprint(chars)) +
+		statLine("size", size)
 }
 
 func TestStatsLinesCountsBody(t *testing.T) {
@@ -407,14 +392,28 @@ func TestWroteConfirmationListsEveryStat(t *testing.T) {
 		model:     "claude-opus-5-5",
 		maxTokens: "500k",
 		truncated: true,
+		original:  &daemon.ExportSize{Lines: 5, Chars: 30, Bytes: 2048, Tokens: 100},
 	}
 	got := wroteConfirmation("/tmp/out.md", []byte("alpha\nbeta\n"), stats)
-	want := "wrote: /tmp/out.md\n" + sizeStats(2, 11, "11 B") +
-		"  tokens:     40 (anthropic count_tokens)\n" +
-		"  estimate:   42 (o200k x 1.3)\n" +
-		"  model:      claude-opus-5-5\n" +
-		"  max tokens: 500k\n" +
-		"  truncated:  true\n"
+	want := "wrote: /tmp/out.md\n" +
+		statLine("model", "claude-opus-5-5") +
+		statLine("max tokens", "500k") +
+		"\n  original\n" +
+		sectionLine("lines", "5") +
+		sectionLine("chars", "30") +
+		sectionLine("size", "2.0 KB") +
+		sectionLine("tokens", "100 (anthropic count_tokens)") +
+		"\n  trimmed\n" +
+		sectionLine("lines", "3") +
+		sectionLine("chars", "19") +
+		sectionLine("size", "2.0 KB") +
+		sectionLine("tokens", "60 (anthropic count_tokens)") +
+		"\n  final\n" +
+		sectionLine("lines", "2") +
+		sectionLine("chars", "11") +
+		sectionLine("size", "11 B") +
+		sectionLine("tokens", "40 (anthropic count_tokens)") +
+		sectionLine("estimate", "42 (o200k x 1.3)")
 	if got != want {
 		t.Fatalf("wroteConfirmation() = %q, want %q", got, want)
 	}
@@ -424,7 +423,7 @@ func TestCopyConfirmationIncludesEstimate(t *testing.T) {
 	t.Parallel()
 	stats := bodyStats{estimate: tokencount.Estimate{Tokenizer: "o200k", Tokens: 7}}
 	got := copyConfirmation([]byte("alpha\nbeta\n"), stats)
-	want := "copied to clipboard\n" + sizeStats(2, 11, "11 B") + "  estimate:   7 (o200k)\n"
+	want := "copied to clipboard\n" + sizeStats(2, 11, "11 B") + statLine("estimate", "7 (o200k)")
 	if got != want {
 		t.Fatalf("copyConfirmation() = %q, want %q", got, want)
 	}
@@ -1560,7 +1559,12 @@ func TestWriteCLIExportFileConfirmationPrefersExactTokens(t *testing.T) {
 			},
 			OutputPath: path,
 		},
-		daemon.ExportResult{Body: body, Tokens: &exact, Truncated: true},
+		daemon.ExportResult{
+			Body:      body,
+			Tokens:    &exact,
+			Truncated: true,
+			Original:  &daemon.ExportSize{Lines: 6, Chars: 40, Bytes: 40, Tokens: 12},
+		},
 		NewCLISink(&out),
 	)
 	if err != nil {
@@ -1568,12 +1572,25 @@ func TestWriteCLIExportFileConfirmationPrefersExactTokens(t *testing.T) {
 	}
 
 	estimate := spec.Count(string(body))
-	want := "wrote: " + path + "\n" + sizeStats(2, 11, "11 B") +
-		"  tokens:     5 (anthropic count_tokens)\n" +
-		fmt.Sprintf("  estimate:   %d (%s)\n", estimate.Tokens, estimate.Tokenizer) +
-		"  model:      claude-opus-5-5\n" +
-		"  max tokens: 500k\n" +
-		"  truncated:  true\n"
+	want := "wrote: " + path + "\n" +
+		statLine("model", "claude-opus-5-5") +
+		statLine("max tokens", "500k") +
+		"\n  original\n" +
+		sectionLine("lines", "6") +
+		sectionLine("chars", "40") +
+		sectionLine("size", "40 B") +
+		sectionLine("tokens", "12 (anthropic count_tokens)") +
+		"\n  trimmed\n" +
+		sectionLine("lines", "4") +
+		sectionLine("chars", "29") +
+		sectionLine("size", "29 B") +
+		sectionLine("tokens", "7 (anthropic count_tokens)") +
+		"\n  final\n" +
+		sectionLine("lines", "2") +
+		sectionLine("chars", "11") +
+		sectionLine("size", "11 B") +
+		sectionLine("tokens", "5 (anthropic count_tokens)") +
+		sectionLine("estimate", fmt.Sprintf("%d (%s)", estimate.Tokens, estimate.Tokenizer))
 	if got := out.String(); got != want {
 		t.Fatalf("write confirmation = %q, want %q", got, want)
 	}
