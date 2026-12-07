@@ -6,8 +6,6 @@ import (
 	_ "embed"
 	"errors"
 	"fmt"
-	"io/fs"
-	"os"
 	"strings"
 	"time"
 )
@@ -26,8 +24,6 @@ const (
 var legacyImportBatchSize = 64
 
 var legacyImportWait = waitForLegacyImportPause
-
-var legacyDatabaseFileSuffixes = []string{"-wal", "-shm", "-journal", ""}
 
 var errLegacyImportMismatch = errors.New("capture: legacy import row count mismatch")
 
@@ -741,16 +737,18 @@ func (s *Store) finishLegacyImport(
 }
 
 func (s *Store) deleteLegacyDatabase(ctx context.Context, legacyPath string) error {
-	for _, suffix := range legacyDatabaseFileSuffixes {
-		path := legacyPath + suffix
-		err := os.Remove(path)
-		if err == nil || errors.Is(err, fs.ErrNotExist) {
-			continue
-		}
+	failedPath, err := removeDatabaseFiles(ctx, legacyPath, legacyDatabaseFileSuffixes, s.log)
+	if err != nil {
+		s.log.WarnContext(
+			ctx,
+			"mitm.capture.legacy_import_delete_failed",
+			"path",
+			failedPath,
+			"err",
+			err,
+		)
 
-		s.log.WarnContext(ctx, "mitm.capture.legacy_import_delete_failed", "path", path, "err", err)
-
-		return fmt.Errorf("capture: delete legacy capture %s: %w", path, err)
+		return fmt.Errorf("capture: delete legacy capture %s: %w", failedPath, err)
 	}
 
 	return nil

@@ -20,8 +20,6 @@ const (
 
 var errHourFileDelete = errors.New("capture: delete hour file")
 
-var databaseFileSuffixes = []string{"-wal", "-shm", ""}
-
 // RunRetention performs bounded maintenance until ctx or Close stops it.
 // The caller owns the worker and must join it before closing the store.
 func (s *Store) RunRetention(ctx context.Context) {
@@ -157,18 +155,20 @@ func (s *Store) deleteHourFile(ctx context.Context, file hourFile, reason string
 		return 0, err
 	}
 
-	for _, suffix := range databaseFileSuffixes {
-		path := file.Path + suffix
-		err := os.Remove(path)
-		if err == nil || errors.Is(err, fs.ErrNotExist) {
-			continue
+	failedPath, err := removeDatabaseFiles(ctx, file.Path, databaseFileSuffixes, s.log)
+	if err != nil {
+		if s.deleteFailureReportDue(failedPath) {
+			s.log.WarnContext(
+				ctx,
+				"mitm.capture.retention_delete_failed",
+				"path",
+				failedPath,
+				"err",
+				err,
+			)
 		}
 
-		if s.deleteFailureReportDue(path) {
-			s.log.WarnContext(ctx, "mitm.capture.retention_delete_failed", "path", path, "err", err)
-		}
-
-		return 0, fmt.Errorf("%w %s: %w", errHourFileDelete, path, err)
+		return 0, fmt.Errorf("%w %s: %w", errHourFileDelete, failedPath, err)
 	}
 
 	for _, suffix := range databaseFileSuffixes {

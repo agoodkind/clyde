@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 )
@@ -32,6 +33,9 @@ var stateUserVersionOneSQL string
 
 //go:embed testdata/legacy_import/legacy_capture_newer_row.sql
 var legacyCaptureNewerRowSQL string
+
+//go:embed testdata/legacy_import/delete_legacy_request_3.sql
+var deleteLegacyRequestThreeSQL string
 
 var (
 	legacyImportNow         = time.Date(2026, time.December, 6, 12, 30, 0, 0, time.UTC)
@@ -100,12 +104,7 @@ func execFixture(t *testing.T, path string, query string) {
 	}
 }
 
-func openLegacyImportStore(
-	t *testing.T,
-	directory string,
-	fixture string,
-	cfg Config,
-) (*Store, string) {
+func legacyImportConfig(t *testing.T, directory string, fixture string, cfg Config) Config {
 	t.Helper()
 	legacyPath := filepath.Join(directory, "capture.db")
 	execFixture(t, legacyPath, fixture)
@@ -114,7 +113,65 @@ func openLegacyImportStore(
 	cfg.LegacyDBPath = legacyPath
 	cfg.Now = func() time.Time { return legacyImportNow }
 
-	return openTestStore(t, cfg), legacyPath
+	return cfg
+}
+
+func openLegacyImportStore(
+	t *testing.T,
+	directory string,
+	fixture string,
+	cfg Config,
+) (*Store, string) {
+	t.Helper()
+	cfg = legacyImportConfig(t, directory, fixture, cfg)
+
+	return openTestStore(t, cfg), cfg.LegacyDBPath
+}
+
+type recordedLogEvent struct {
+	level   slog.Level
+	message string
+}
+
+type logEventRecorder struct {
+	mu     sync.Mutex
+	events []recordedLogEvent
+}
+
+func (r *logEventRecorder) Enabled(context.Context, slog.Level) bool {
+	return true
+}
+
+func (r *logEventRecorder) Handle(_ context.Context, record slog.Record) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	r.events = append(r.events, recordedLogEvent{level: record.Level, message: record.Message})
+
+	return nil
+}
+
+func (r *logEventRecorder) WithAttrs([]slog.Attr) slog.Handler {
+	return r
+}
+
+func (r *logEventRecorder) WithGroup(string) slog.Handler {
+	return r
+}
+
+func (r *logEventRecorder) count(level slog.Level, message string) int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	matches := 0
+
+	for _, event := range r.events {
+		if event.level == level && event.message == message {
+			matches++
+		}
+	}
+
+	return matches
 }
 
 func readImportedExchanges(t *testing.T, path string) []importedExchange {
@@ -317,6 +374,61 @@ func TestLegacyImportIgnoresRowsAboveSavedUpperBound(t *testing.T) {
 		[]importedExchange{legacyFixtureExchange(1, "1")},
 	)
 	assertLegacyImportCompleted(t, store, legacyPath, 3, legacyImportStopExhausted)
+}
+
+func TestLegacyImportKeepsLegacyFileOnCountMismatch(t *testing.T) {
+	const mismatchEvent = "mitm.capture.legacy_import_mismatch"
+	setLegacyImportBatchSize(t, 2)
+	directory := t.TempDir()
+	cfg := legacyImportConfig(t, directory, legacyCaptureFixtureSQL, Config{})
+	recorder := &logEventRecorder{mu: sync.Mutex{}, events: nil}
+	store, err := Open(t.Context(), cfg, slog.New(recorder))
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+
+	t.Cleanup(func() { _ = store.Close(context.Background(), "test cleanup") })
+	if err := store.StartWriter(t.Context()); err != nil {
+		t.Fatalf("StartWriter: %v", err)
+	}
+
+	interruptedContext, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	setLegacyImportWait(t, func(context.Context, <-chan struct{}) { cancel() })
+	if err := store.RunLegacyImport(interruptedContext); err != nil {
+		t.Fatalf("interrupted RunLegacyImport: %v", err)
+	}
+
+	legacyWriter := openVerifier(t, cfg.LegacyDBPath)
+	if _, err := legacyWriter.Exec(deleteLegacyRequestThreeSQL); err != nil {
+		t.Fatalf("delete legacy request 3: %v", err)
+	}
+
+	setLegacyImportWait(t, skipLegacyImportWait)
+	if err := store.RunLegacyImport(t.Context()); err != nil {
+		t.Fatalf("resumed RunLegacyImport: %v", err)
+	}
+
+	for _, suffix := range []string{walFileSuffix, shmFileSuffix, mainFileSuffix} {
+		if _, err := os.Stat(cfg.LegacyDBPath + suffix); err != nil {
+			t.Fatalf("stat %s after mismatch: %v", cfg.LegacyDBPath+suffix, err)
+		}
+	}
+
+	progress, err := store.readLegacyImportProgress(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if progress.completed || progress.rowsImported != 3 ||
+		progress.stopReason != legacyImportStopExhausted {
+		t.Fatalf("progress = %+v, want 3 rows, stop reason exhausted, not completed", progress)
+	}
+
+	if count := recorder.count(slog.LevelError, mismatchEvent); count != 1 {
+		t.Fatalf("%s logged %d times at Error, want 1", mismatchEvent, count)
+	}
 }
 
 func TestLegacyImportSkipsRowsCopiedBeforeLostProgress(t *testing.T) {
