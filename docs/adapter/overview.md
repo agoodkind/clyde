@@ -54,9 +54,26 @@ resolve to the Anthropic provider.
 
 ## Advertise known models
 
-The `/v1/models` response contains only advertised exact catalog IDs and
-aliases for enabled providers. Wildcard matches route immediately but never
-appear in that response.
+The `/v1/models` response contains advertised exact catalog IDs and aliases for
+enabled providers. Wildcard matches route immediately but never appear in that
+response.
+
+When the Anthropic provider is enabled, the daemon also asks the Anthropic
+Models API which models the Claude account offers. It asks once at startup and
+then every 30 minutes. If a request fails, Clyde keeps the last list it
+received. For each account model `M`, `/v1/models` lists these names:
+
+| Name | When Clyde lists it | Effort | Model sent to Anthropic |
+|---|---|---|---|
+| `M` | Always | `medium` by default when `M` supports it | `M` |
+| `M[1m]` | `M` accepts at least 1,000,000 input tokens | `medium` by default when `M` supports it | `M` |
+| `M-<effort>` | Once for each effort that `M` supports | Fixed to `<effort>` | `M` |
+
+Each of these names resolves with the context window, output limit, efforts,
+vision support, and adaptive thinking that Anthropic reports for `M`. A request
+for `M-<effort>` that sets a different effort fails with an invalid request
+error. When the configuration already declares one of these names, Clyde
+resolves the name from the configuration and still lists it.
 
 An exact model uses its profile for context, output, reasoning, tool, vision,
 and thinking capabilities. Clyde validates caller values against that profile.
