@@ -146,6 +146,13 @@ func isContextWindowError(err error) bool {
 }
 
 func codexResponseFailedError(message string) error {
+	if strings.HasPrefix(
+		strings.ToLower(strings.TrimSpace(message)),
+		"invalid prompt: your prompt was flagged as potentially violating our usage policy",
+	) {
+		return &PolicyRejectionError{message: "Codex rejected the prompt under its usage policy."}
+	}
+
 	if isCodexContextWindowMessage(message) {
 		return &ContextWindowError{Message: strings.TrimSpace(message)}
 	}

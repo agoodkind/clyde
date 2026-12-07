@@ -2,15 +2,22 @@ package adapter
 
 import (
 	"encoding/json"
+	"io"
+	"log/slog"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
+
+	"github.com/gorilla/websocket"
 
 	adaptercodex "goodkind.io/clyde/internal/adapter/codex"
 	adapteropenai "goodkind.io/clyde/internal/adapter/openai"
+	adapterprovider "goodkind.io/clyde/internal/adapter/provider"
 	"goodkind.io/clyde/internal/adapter/replay"
+	adapterresolver "goodkind.io/clyde/internal/adapter/resolver"
 	"goodkind.io/clyde/internal/config"
 )
 
@@ -455,6 +462,97 @@ func TestOpenAIConformanceChatMidStreamFailure(t *testing.T) {
 				listener.wantType,
 			)
 		}
+	}
+}
+
+func TestOpenAIConformanceChatReportsCodexPolicyRejectionMidStream(t *testing.T) {
+	upgrader := websocket.Upgrader{}
+	var upstreamRequests atomic.Int32
+	upstream := newLoopbackHTTPServer(
+		t,
+		http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/backend-api/wham/usage" {
+				_, _ = w.Write([]byte(`{}`))
+
+				return
+			}
+
+			connection, err := upgrader.Upgrade(w, r, nil)
+			if err != nil {
+				t.Errorf("upgrade upstream connection: %v", err)
+
+				return
+			}
+
+			defer func() { _ = connection.Close() }()
+
+			if _, _, err := connection.ReadMessage(); err != nil {
+				t.Errorf("read upstream request: %v", err)
+
+				return
+			}
+
+			upstreamRequests.Add(1)
+
+			for _, event := range []string{
+				`{"type":"response.output_text.delta","delta":"partial"}`,
+				`{"type":"error","error":{"message":"Invalid prompt: your prompt was flagged as potentially violating our usage policy. Please try again with a different prompt: https://example.invalid/policy"}}`,
+			} {
+				if err := connection.WriteMessage(
+					websocket.TextMessage,
+					[]byte(event),
+				); err != nil {
+					t.Errorf("write upstream event: %v", err)
+
+					return
+				}
+			}
+		}),
+	)
+	cfg := baseConfig()
+	addTestCodexModel(&cfg)
+	cfg.Codex.BaseURL = upstream.URL + "/backend-api/codex/responses"
+	cfg.Codex.WebsocketEnabled = true
+
+	server, err := New(
+		t.Context(),
+		cfg,
+		config.LoggingConfig{},
+		Deps{
+			GetAuth:    func(adapterresolver.ProviderID) adapterprovider.AuthLookup { return routingTestAuth{} },
+			ReplyStore: testReplyStore(t),
+		},
+		slog.New(slog.NewTextHandler(io.Discard, nil)),
+	)
+	if err != nil {
+		t.Fatalf("create adapter: %v", err)
+	}
+
+	openAI, _ := startRoutingListeners(t, server)
+	stream := postConformance(
+		t,
+		openAI+"/v1/chat/completions",
+		`{"model":"gpt-5.4","stream":true,"messages":[{"role":"user","content":"hello"}]}`,
+	)
+	if stream.status != http.StatusOK ||
+		!strings.Contains(string(stream.body), `"content":"partial"`) {
+		t.Fatalf("expected a stream with a partial response, got %d %s", stream.status, stream.body)
+	}
+
+	frames := requireSingleTrailingDone(t, sseDataFrames(t, stream.body))
+	failure := decodeErrorEnvelope(t, []byte(frames[len(frames)-1]))
+	if failure.Type != "invalid_request_error" || failure.Code != "upstream_policy_rejected" ||
+		!strings.HasPrefix(failure.Message, "Codex rejected the prompt under its usage policy.") ||
+		strings.Contains(failure.Message, "example.invalid") {
+		t.Fatalf("expected policy rejection, got %+v", failure)
+	}
+
+	if failure.Clyde == nil || failure.Clyde.RequestID == "" {
+		t.Fatalf("expected Clyde request ID, got %+v", failure)
+	}
+
+	if count := upstreamRequests.Load(); count != 1 {
+		t.Fatalf("upstream received %d requests, want 1", count)
 	}
 }
 

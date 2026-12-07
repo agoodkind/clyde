@@ -570,6 +570,14 @@ func (s *Server) logCodexProviderTerminalFailure(
 }
 
 func codexProviderAdapterError(err error) *adapterError {
+	if policyRejection, ok := errors.AsType[*adaptercodex.PolicyRejectionError](err); ok {
+		aerr := adapterErrInvalidRequest(policyRejection.Error(), err)
+		aerr.Code = "upstream_policy_rejected"
+		aerr.Provider = adapterresolver.ProviderCodex.String()
+
+		return aerr
+	}
+
 	var contextErr *adaptercodex.ContextWindowError
 	if errors.As(err, &contextErr) {
 		aerr := newAdapterError(
