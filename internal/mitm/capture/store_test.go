@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"sync"
 	"testing"
@@ -627,6 +628,15 @@ func TestCloseWaitsForStartWriterBlockedOnWriteLock(t *testing.T) {
 	closeResult := make(chan error, 1)
 
 	go func() { startResult <- store.StartWriter(context.Background()) }()
+
+	for {
+		if !store.writerMu.TryLock() {
+			break
+		}
+
+		store.writerMu.Unlock()
+		runtime.Gosched()
+	}
 
 	go func() { closeResult <- store.Close(context.Background(), "test") }()
 

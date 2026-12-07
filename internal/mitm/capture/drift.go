@@ -218,7 +218,7 @@ func (s *Store) writeShape(ctx context.Context, shape DriftShape) error {
 
 // HasShapes reports whether the corpus contains a shape for the upstream.
 func (s *Store) HasShapes(ctx context.Context, upstream string) (bool, error) {
-	if s == nil || s.rdb == nil || !s.databaseFileExists() {
+	if s == nil || s.rdb == nil || !s.databaseFileExists(ctx) {
 		return false, nil
 	}
 
@@ -236,7 +236,7 @@ func (s *Store) HasShapes(ctx context.Context, upstream string) (bool, error) {
 	switch {
 	case err == nil:
 		return true, nil
-	case errors.Is(err, sql.ErrNoRows), s.isMissingDatabase(err):
+	case errors.Is(err, sql.ErrNoRows), s.isMissingDatabase(ctx, err):
 		return false, nil
 	}
 
@@ -389,7 +389,7 @@ func (s *Store) ShapesForUpstream(
 	ctx context.Context,
 	upstream string,
 ) ([]DriftShape, error) {
-	if s == nil || s.rdb == nil || !s.databaseFileExists() {
+	if s == nil || s.rdb == nil || !s.databaseFileExists(ctx) {
 		return nil, nil
 	}
 
@@ -407,7 +407,7 @@ func (s *Store) ShapesForUpstream(
 	}
 
 	rows, err := s.rdb.QueryContext(ctx, query, args...)
-	if s.isMissingDatabase(err) {
+	if s.isMissingDatabase(ctx, err) {
 		return nil, nil
 	}
 
@@ -472,7 +472,7 @@ func (s *Store) CurrentBaseline(
 	ctx context.Context,
 	upstream string,
 ) (json.RawMessage, bool, error) {
-	if s == nil || s.rdb == nil || !s.databaseFileExists() {
+	if s == nil || s.rdb == nil || !s.databaseFileExists(ctx) {
 		return nil, false, nil
 	}
 
@@ -486,7 +486,7 @@ func (s *Store) CurrentBaseline(
 
 	var snapshot string
 	switch err := s.rdb.QueryRowContext(ctx, query, args...).Scan(&snapshot); {
-	case err == sql.ErrNoRows, s.isMissingDatabase(err):
+	case err == sql.ErrNoRows, s.isMissingDatabase(ctx, err):
 		return nil, false, nil
 	case err != nil:
 		s.log.WarnContext(
@@ -508,7 +508,7 @@ func (s *Store) CurrentBaseline(
 // nanos), or 0 when no baseline row exists. It is the cheap cache token the
 // adapter loaders poll per request in place of a file mtime.
 func (s *Store) CurrentBaselineUpdatedAt(ctx context.Context, upstream string) (int64, error) {
-	if s == nil || s.rdb == nil || !s.databaseFileExists() {
+	if s == nil || s.rdb == nil || !s.databaseFileExists(ctx) {
 		return 0, nil
 	}
 
@@ -522,7 +522,7 @@ func (s *Store) CurrentBaselineUpdatedAt(ctx context.Context, upstream string) (
 
 	var updatedAt int64
 	switch err := s.rdb.QueryRowContext(ctx, query, args...).Scan(&updatedAt); {
-	case err == sql.ErrNoRows, s.isMissingDatabase(err):
+	case err == sql.ErrNoRows, s.isMissingDatabase(ctx, err):
 		return 0, nil
 	case err != nil:
 		s.log.WarnContext(
@@ -543,7 +543,7 @@ func (s *Store) CurrentBaselineUpdatedAt(ctx context.Context, upstream string) (
 // BaselineDiffs returns the deduped difference matrix for an upstream, newest
 // last-seen first.
 func (s *Store) BaselineDiffs(ctx context.Context, upstream string) ([]BaselineDiff, error) {
-	if s == nil || s.rdb == nil || !s.databaseFileExists() {
+	if s == nil || s.rdb == nil || !s.databaseFileExists(ctx) {
 		return nil, nil
 	}
 
@@ -561,7 +561,7 @@ func (s *Store) BaselineDiffs(ctx context.Context, upstream string) ([]BaselineD
 	}
 
 	rows, err := s.rdb.QueryContext(ctx, query, args...)
-	if s.isMissingDatabase(err) {
+	if s.isMissingDatabase(ctx, err) {
 		return nil, nil
 	}
 
@@ -614,21 +614,29 @@ func (s *Store) BaselineDiffs(ctx context.Context, upstream string) ([]BaselineD
 	return out, nil
 }
 
-func (s *Store) databaseFileExists() bool {
+func (s *Store) databaseFileExists(ctx context.Context) bool {
 	_, err := os.Stat(s.cfg.DBPath)
 	if err == nil {
 		return true
 	}
 
 	if !errors.Is(err, fs.ErrNotExist) {
-		s.log.Warn("mitm.capture.stat_database_failed", "path", s.cfg.DBPath, "err", err)
+		s.log.WarnContext(
+			ctx,
+			"mitm.capture.stat_database_failed",
+			"path",
+			s.cfg.DBPath,
+			"err",
+			err,
+		)
+
 		return true
 	}
 
 	return false
 }
 
-func (s *Store) isMissingDatabase(err error) bool {
+func (s *Store) isMissingDatabase(ctx context.Context, err error) bool {
 	if err == nil {
 		return false
 	}
@@ -637,7 +645,7 @@ func (s *Store) isMissingDatabase(err error) bool {
 		return true
 	}
 
-	return !s.databaseFileExists()
+	return !s.databaseFileExists(ctx)
 }
 
 func encodeStringMap(m map[string]string) string {
