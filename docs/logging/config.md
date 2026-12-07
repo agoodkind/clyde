@@ -9,13 +9,13 @@ Capture settings:
 | Setting | Default | Behavior |
 |---|---|---|
 | `record_until` | Empty | Enables full exchange recording until this RFC3339 timestamp. An empty or expired value disables recording. |
-| `retention_max_age` | `168h` | Deletes older exchanges and drift checks. Zero disables age retention. |
+| `retention_max_age` | `168h` | Zero disables age retention. |
 | `retention_max_bytes` | `5000000000` | Limits the combined database, WAL, and SHM file sizes. Zero disables size retention. |
 | `retention_interval` | `1s` | Controls the maintenance interval. |
 
 The recording deadline applies to MITM HTTP and websocket exchanges, adapter egress, and optional adapter ingress. The store checks the deadline when an exchange completes. An exchange that completes after expiration does not persist. Reloading preserves the absolute deadline. Disabled recording does not disable proxying, injection hooks, baseline learning, or retention of existing captures.
 
-At least one retention limit must stay enabled. Limits cannot be negative, and the maintenance interval must be positive. Maintenance deletes exchanges with their raw bodies, decoded bodies, and decoded tool events in one transaction. The age limit applies to exchanges and drift checks, and the size limit applies only to exchanges. Capture retention preserves drift shapes, current baselines, and baseline differences.
+At least one retention limit must stay enabled. Limits cannot be negative, and the maintenance interval must be positive. Maintenance deletes exchanges with their raw bodies, decoded bodies, and decoded tool events in one transaction. Capture retention preserves drift shapes and current baselines.
 
 Clyde keeps the first sample of each distinct drift shape. Later observations update its count and last-seen time. Baseline seeding and refresh read every stored shape for the upstream before applying caller filters.
 
