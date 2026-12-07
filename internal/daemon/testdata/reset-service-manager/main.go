@@ -26,8 +26,9 @@ import (
 type oldDaemonRole string
 
 const (
-	oldDaemonSupervisor oldDaemonRole = "run"
-	oldDaemonWorker     oldDaemonRole = "worker"
+	oldDaemonSupervisor   oldDaemonRole = "run"
+	oldDaemonWorker       oldDaemonRole = "worker"
+	launchdPlistArguments               = 3
 )
 
 var (
@@ -52,14 +53,57 @@ func run() error {
 		return runOldDaemon(root, oldDaemonRole(os.Args[2]))
 	}
 
+	command := filepath.Base(os.Args[0])
 	args := os.Args[1:]
+	if command == "systemctl" && len(args) > 0 && args[0] == "--user" {
+		args = args[1:]
+	}
+
 	if len(args) == 0 {
 		return errors.New("missing fixture command")
 	}
+
+	fixture, err := os.OpenRoot(root)
+	if err != nil {
+		slog.Error("reset_fixture.command_root.failed", "err", err)
+
+		return fmt.Errorf("open service command fixture root: %w", err)
+	}
+
+	defer func() {
+		if err := fixture.Close(); err != nil {
+			slog.Error("reset_fixture.command_root.close_failed", "err", err)
+		}
+	}()
+	if err := recordServiceCommand(fixture, command, args); err != nil {
+		return err
+	}
+
 	action := args[0]
 	switch action {
-	case "bootout", "stop":
+	case "print", "status":
+		status := "fixture old registration"
+		if _, err := fixture.Stat("installed"); err == nil {
+			status = "fixture daemon is running"
+		}
+
+		_, _ = fmt.Fprintln(os.Stdout, status)
+
+		return nil
+	case "show":
+		_, _ = fmt.Fprintln(os.Stdout, "loaded")
+
+		return nil
+	case "bootout":
+		if len(args) == launchdPlistArguments {
+			return nil
+		}
+
 		return removeFixtureService(root)
+	case "stop":
+		return removeFixtureService(root)
+	case "disable", "daemon-reload", "enable":
+		return nil
 	case "bootstrap", "restart":
 		if err := checkData(root, false); err != nil {
 			return err
@@ -72,6 +116,24 @@ func run() error {
 	default:
 		return fmt.Errorf("unexpected service manager command %q", action)
 	}
+}
+
+func recordServiceCommand(fixture *os.Root, command string, args []string) error {
+	file, err := fixture.OpenFile("commands", os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		slog.Error("reset_fixture.command_log.open_failed", "err", err)
+
+		return fmt.Errorf("open service command log: %w", err)
+	}
+
+	_, writeErr := fmt.Fprintln(file, command, strings.Join(args, " "))
+	if err := errors.Join(writeErr, file.Close()); err != nil {
+		slog.Error("reset_fixture.command_log.write_failed", "err", err)
+
+		return fmt.Errorf("save service command: %w", err)
+	}
+
+	return nil
 }
 
 func runOldDaemon(root string, role oldDaemonRole) error {

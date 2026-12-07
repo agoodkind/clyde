@@ -430,25 +430,8 @@ func TestHardResetUsesNativeInstallerAndPreservesProtectedFiles(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	script, err := os.ReadFile("testdata/reset-service-manager/native-service.sh")
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	scriptPath := filepath.Join(managerDir, "native-service")
-	if err := os.WriteFile(scriptPath, script, 0o700); err != nil {
-		t.Fatal(err)
-	}
-
-	if err := os.Symlink(
-		managerBinary,
-		filepath.Join(managerDir, "reset-service-manager"),
-	); err != nil {
-		t.Fatal(err)
-	}
-
 	for _, name := range []string{"launchctl", "systemctl"} {
-		if err := os.Symlink(scriptPath, filepath.Join(managerDir, name)); err != nil {
+		if err := os.Symlink(managerBinary, filepath.Join(managerDir, name)); err != nil {
 			t.Fatal(err)
 		}
 	}

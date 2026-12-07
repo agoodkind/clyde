@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"os"
 	"os/exec"
@@ -17,8 +18,10 @@ import (
 )
 
 const (
-	binaryEnv       = "CLYDE_TEST_BINARY"
-	resetManagerEnv = "CLYDE_TEST_RESET_SERVICE_MANAGER"
+	binaryEnv          = "CLYDE_TEST_BINARY"
+	resetManagerEnv    = "CLYDE_TEST_RESET_SERVICE_MANAGER"
+	clydeBuildTarget   = "./cmd/clyde"
+	resetManagerTarget = "./internal/daemon/testdata/reset-service-manager"
 )
 
 var (
@@ -28,14 +31,10 @@ var (
 	buildDirectory  string
 	sharedDirectory = sync.OnceValues(makeBuildDirectory)
 	sharedBinary    = sync.OnceValues(func() (string, error) {
-		return findOrBuild(binaryEnv, "clyde", "./cmd/clyde")
+		return findOrBuild(binaryEnv, "clyde", clydeBuildTarget)
 	})
 	sharedResetManager = sync.OnceValues(func() (string, error) {
-		return findOrBuild(
-			resetManagerEnv,
-			"reset-service-manager",
-			"./internal/daemon/testdata/reset-service-manager",
-		)
+		return findOrBuild(resetManagerEnv, "reset-service-manager", resetManagerTarget)
 	})
 )
 
@@ -144,31 +143,78 @@ func findOrBuild(environment string, name string, target string) (string, error)
 	}
 
 	path := filepath.Join(directory, name)
-	started := clock.Now()
-	command := exec.CommandContext(
-		context.Background(),
-		"go",
-		"build",
-		"-ldflags=-w",
-		"-o",
-		path,
-		target,
-	)
-	command.Dir = root
-	if output, err := command.CombinedOutput(); err != nil {
-		slog.Error("testcli.build.failed", "target", target, "err", err)
+	if err := buildExecutable(context.Background(), root, path, target, os.Stderr); err != nil {
+		return "", err
+	}
 
-		return "", fmt.Errorf("build %s test executable: %w\n%s", name, err, output)
+	return path, nil
+}
+
+// PrepareSuite builds the subprocess fixtures and starts Clyde once.
+//
+// Use a temporary directory for the executables. Setup timings go to output.
+// Add the returned variables to the test command's environment.
+//
+//	environment, err := testcli.PrepareSuite(ctx, directory, os.Stderr)
+func PrepareSuite(ctx context.Context, directory string, output io.Writer) ([]string, error) {
+	root, err := repositoryRoot()
+	if err != nil {
+		return nil, err
+	}
+
+	clyde := filepath.Join(directory, "clyde")
+	manager := filepath.Join(directory, "reset-service-manager")
+	if err := buildExecutable(ctx, root, clyde, clydeBuildTarget, output); err != nil {
+		return nil, err
+	}
+
+	if err := buildExecutable(ctx, root, manager, resetManagerTarget, output); err != nil {
+		return nil, err
+	}
+
+	started := clock.Now()
+	probe := exec.CommandContext(ctx, clyde, "__clyde_self_reload_probe__")
+	probe.Env = append(os.Environ(), "CLYDE_SELF_RELOAD_PROBE=1")
+	if result, err := probe.CombinedOutput(); err != nil {
+		slog.ErrorContext(ctx, "testcli.first_launch.failed", "err", err)
+
+		return nil, fmt.Errorf("start Clyde test executable: %w\n%s", err, result)
 	}
 
 	_, _ = fmt.Fprintf(
-		os.Stderr,
+		output,
+		"Started Clyde in %s.\n",
+		clock.Since(started).Round(time.Millisecond),
+	)
+
+	return []string{binaryEnv + "=" + clyde, resetManagerEnv + "=" + manager}, nil
+}
+
+func buildExecutable(
+	ctx context.Context,
+	root string,
+	path string,
+	target string,
+	output io.Writer,
+) error {
+	name := filepath.Base(path)
+	started := clock.Now()
+	command := exec.CommandContext(ctx, "go", "build", "-ldflags=-w", "-o", path, target)
+	command.Dir = root
+	if result, err := command.CombinedOutput(); err != nil {
+		slog.ErrorContext(ctx, "testcli.build.failed", "target", target, "err", err)
+
+		return fmt.Errorf("build %s test executable: %w\n%s", name, err, result)
+	}
+
+	_, _ = fmt.Fprintf(
+		output,
 		"Built %s in %s.\n",
 		name,
 		clock.Since(started).Round(time.Millisecond),
 	)
 
-	return path, nil
+	return nil
 }
 
 func repositoryRoot() (string, error) {
