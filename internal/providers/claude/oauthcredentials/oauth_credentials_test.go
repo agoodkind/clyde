@@ -3,8 +3,10 @@ package oauthcredentials
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 )
@@ -120,37 +122,128 @@ func TestReadCandidates_DarwinKeychainPolicyDoesNotFallBackToFile(t *testing.T) 
 		},
 	)
 
-	// Use a unique test-only service that is guaranteed to be absent from the
-	// real keychain so the darwin reader returns Present=false; on non-darwin
-	// the keychain stub returns Present=false unconditionally. Either way the
-	// darwin policy must NOT fall back to the .credentials.json file.
-	service := "io.goodkind.clyde-test-missing-" + t.Name()
 	results := ReadCandidates(
 		context.Background(),
 		ReadOptions{
 			CredentialsDir:  dir,
-			KeychainService: service,
+			KeychainService: "io.goodkind.clyde-test-missing",
 			Platform:        "darwin",
 			Now:             time.Now(),
+			KeychainRunner:  scriptedKeychain(t, map[string]KeychainCommandResult{}),
+			CurrentUsername: func() string { return "test-user" },
 		},
 	)
 
-	if len(results) != 1 {
-		t.Fatalf("len(results) = %d, want 1", len(results))
+	if len(results) == 0 {
+		t.Fatal("no results")
 	}
 
-	result := results[0]
-	if result.Source != SourceKeychain {
-		t.Fatalf("source = %q, want %q", result.Source, SourceKeychain)
+	for _, result := range results {
+		if result.Source != SourceKeychain {
+			t.Fatalf("source = %q, want %q", result.Source, SourceKeychain)
+		}
+
+		if result.Err != nil {
+			t.Fatalf("read err = %v, want nil for missing keychain item", result.Err)
+		}
+
+		if result.Present || result.Tokens != nil {
+			t.Fatal("missing keychain item fell back to a file credential")
+		}
+	}
+}
+
+func TestReadCandidates_DarwinReadsUserAndDefaultKeychainItems(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("keychain reads run only on darwin")
 	}
 
-	if result.Err != nil {
-		t.Fatalf("read err = %v, want nil for missing keychain item", result.Err)
+	live := keychainPayload(
+		t,
+		&Tokens{
+			AccessToken:  "access-live",
+			RefreshToken: "refresh-live",
+			ExpiresAt:    time.Now().Add(time.Hour).UnixMilli(),
+		},
+	)
+	loggedOut := keychainPayload(t, &Tokens{AccessToken: "", RefreshToken: "", ExpiresAt: 0})
+
+	results := ReadCandidates(
+		t.Context(),
+		ReadOptions{
+			KeychainService: DefaultKeychainService,
+			Platform:        "darwin",
+			Now:             time.Now(),
+			KeychainRunner: scriptedKeychain(
+				t,
+				map[string]KeychainCommandResult{
+					"test-user": {Stdout: live, Stderr: nil, ExitCode: 0, Err: nil},
+					"":          {Stdout: loggedOut, Stderr: nil, ExitCode: 0, Err: nil},
+				},
+			),
+			CurrentUsername: func() string { return "test-user" },
+		},
+	)
+
+	if len(results) != 2 {
+		t.Fatalf("len(results) = %d, want 2", len(results))
 	}
 
-	if result.Present || result.Tokens != nil {
-		t.Fatal("missing keychain item fell back to a file credential")
+	if results[0].Label() != "keychain[test-user]" || !results[0].Metadata.AccessTokenPresent {
+		t.Fatalf(
+			"first result = %s access=%t",
+			results[0].Label(),
+			results[0].Metadata.AccessTokenPresent,
+		)
 	}
+
+	if results[1].Label() != "keychain[default]" || results[1].Metadata.AccessTokenPresent {
+		t.Fatalf(
+			"second result = %s access=%t",
+			results[1].Label(),
+			results[1].Metadata.AccessTokenPresent,
+		)
+	}
+}
+
+func scriptedKeychain(
+	t *testing.T,
+	byAccount map[string]KeychainCommandResult,
+) KeychainCommandRunner {
+	t.Helper()
+
+	return func(_ context.Context, args []string) KeychainCommandResult {
+		account := ""
+
+		for i := 0; i+1 < len(args); i++ {
+			if args[i] == "-a" {
+				account = args[i+1]
+			}
+		}
+
+		result, ok := byAccount[account]
+		if !ok {
+			return KeychainCommandResult{
+				Stdout:   nil,
+				Stderr:   []byte("item not found"),
+				ExitCode: 44,
+				Err:      errors.New("exit status 44"),
+			}
+		}
+
+		return result
+	}
+}
+
+func keychainPayload(t *testing.T, tokens *Tokens) []byte {
+	t.Helper()
+
+	encoded, err := json.Marshal(Document{ClaudeAIOauth: tokens})
+	if err != nil {
+		t.Fatalf("marshal keychain payload: %v", err)
+	}
+
+	return encoded
 }
 
 func TestReadCandidates_LinuxPolicyUsesFileEvenWithKeychainService(t *testing.T) {
@@ -195,17 +288,8 @@ func TestReadCandidates_LinuxPolicyUsesFileEvenWithKeychainService(t *testing.T)
 
 func writeTestCredentials(t *testing.T, dir string, tokens *Tokens) {
 	t.Helper()
-	encoded, err := json.Marshal(
-		struct {
-			ClaudeAIOauth *Tokens `json:"claudeAiOauth"`
-		}{
-			ClaudeAIOauth: tokens,
-		},
-	)
-	if err != nil {
-		t.Fatalf("marshal test credentials: %v", err)
-	}
 
+	encoded := keychainPayload(t, tokens)
 	if err := os.WriteFile(filepath.Join(dir, ".credentials.json"), encoded, 0o600); err != nil {
 		t.Fatalf("write test credentials: %v", err)
 	}

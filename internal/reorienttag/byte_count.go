@@ -28,16 +28,6 @@ func EncodeSegmentV2(segment Segment) string {
 	return builder.String()
 }
 
-// FramedTranscriptV2 recreates a byte-counted transcript.
-//
-// Use the complete wrapper to compare a replayed request with a saved
-// version 2 summary.
-//
-//	original := FramedTranscriptV2(segments)
-func FramedTranscriptV2(segments []Segment) string {
-	return wrapTranscript(encodeTranscript(segments, TranscriptFormatMarkerV2, EncodeSegmentV2))
-}
-
 func readByteCountedText(text string, position int) (string, int, bool) {
 	length, position, valid := readByteCount(text, position)
 	if !valid || length > len(text)-position {

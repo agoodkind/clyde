@@ -31,7 +31,8 @@ Anthropic on the Cursor ingress surface. These claims come from ordered
 preserves the requested model for the selected provider.
 
 Wildcard matches route immediately but never appear in `/v1/models`. Cursor
-sees only exact catalog IDs and aliases that the configuration advertises.
+sees the exact catalog IDs and aliases that the configuration advertises, plus
+the Claude account models that Clyde reads from the Anthropic Models API.
 
 Semantic validation rejects a route for a disabled provider before publishing
 the catalog. A published route match is final and does not fall through to

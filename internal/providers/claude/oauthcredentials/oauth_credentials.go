@@ -9,11 +9,13 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"os/user"
 	"path/filepath"
 	"runtime"
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -66,11 +68,21 @@ type Metadata struct {
 
 // ReadResult describes one credential source read.
 type ReadResult struct {
-	Source   Source   `json:"source"`
-	Tokens   *Tokens  `json:"-"`
-	Present  bool     `json:"present"`
-	Err      error    `json:"-"`
-	Metadata Metadata `json:"metadata"`
+	Source          Source   `json:"source"`
+	KeychainAccount string   `json:"keychainAccount,omitempty"`
+	Tokens          *Tokens  `json:"-"`
+	Present         bool     `json:"present"`
+	Err             error    `json:"-"`
+	Metadata        Metadata `json:"metadata"`
+}
+
+// Label returns the source with its keychain account, such as "keychain[alice]".
+func (r ReadResult) Label() string {
+	if r.KeychainAccount == "" {
+		return string(r.Source)
+	}
+
+	return string(r.Source) + "[" + r.KeychainAccount + "]"
 }
 
 // ReadOptions configures Claude Code credential discovery.
@@ -79,6 +91,8 @@ type ReadOptions struct {
 	KeychainService string
 	Platform        string
 	Now             time.Time
+	KeychainRunner  KeychainCommandRunner
+	CurrentUsername func() string
 }
 
 // Store reads one Claude OAuth credential source.
@@ -104,37 +118,43 @@ func ReadCandidates(ctx context.Context, options ReadOptions) []ReadResult {
 	options = normalizeReadOptions(options)
 	stores := credentialStores(options)
 
-	results := make([]ReadResult, 0, len(stores))
-	for _, store := range stores {
-		select {
-		case <-ctx.Done():
-			results = append(
-				results,
-				ReadResult{
-					Source:  store.Source(),
-					Err:     ctx.Err(),
-					Tokens:  nil,
-					Present: false,
-					Metadata: Metadata{
-						AccessTokenPresent:  false,
-						RefreshTokenPresent: false,
-						ExpiresAtPresent:    false,
-						ExpiresAt:           0,
-						Expired:             false,
-						Scopes:              nil,
-						Fingerprint:         "",
-						FileMtime:           0,
-					},
-				},
-			)
-			continue
-		default:
-		}
+	results := make([]ReadResult, len(stores))
 
-		results = append(results, store.Read(ctx))
+	var wait sync.WaitGroup
+
+	for index, store := range stores {
+		wait.Go(func() {
+			results[index] = readStore(ctx, store)
+		})
 	}
 
+	wait.Wait()
+
 	return results
+}
+
+func readStore(ctx context.Context, store Store) ReadResult {
+	if ctx.Err() != nil {
+		return ReadResult{
+			Source:          store.Source(),
+			KeychainAccount: "",
+			Err:             ctx.Err(),
+			Tokens:          nil,
+			Present:         false,
+			Metadata: Metadata{
+				AccessTokenPresent:  false,
+				RefreshTokenPresent: false,
+				ExpiresAtPresent:    false,
+				ExpiresAt:           0,
+				Expired:             false,
+				Scopes:              nil,
+				Fingerprint:         "",
+				FileMtime:           0,
+			},
+		}
+	}
+
+	return store.Read(ctx)
 }
 
 // NewMetadata builds safe metadata for a token payload.
@@ -239,12 +259,25 @@ func normalizeReadOptionsWithClock(options ReadOptions, nowFunc func() time.Time
 
 func credentialStores(options ReadOptions) []Store {
 	if options.Platform == "darwin" && options.KeychainService != "" {
-		return []Store{
-			keychainStore{
-				keychainService: options.KeychainService,
-				now:             options.Now,
-			},
+		accounts := []string{""}
+		if username := currentKeychainUsername(options); username != "" {
+			accounts = []string{username, ""}
 		}
+
+		stores := make([]Store, 0, len(accounts))
+		for _, account := range accounts {
+			stores = append(
+				stores,
+				keychainStore{
+					keychainService: options.KeychainService,
+					account:         account,
+					now:             options.Now,
+					run:             options.KeychainRunner,
+				},
+			)
+		}
+
+		return stores
 	}
 
 	return []Store{
@@ -253,6 +286,34 @@ func credentialStores(options ReadOptions) []Store {
 			now:            options.Now,
 		},
 	}
+}
+
+func currentKeychainUsername(options ReadOptions) string {
+	lookup := options.CurrentUsername
+	if lookup == nil {
+		lookup = osUsername
+	}
+
+	return strings.TrimSpace(lookup())
+}
+
+func osUsername() string {
+	current, err := user.Current()
+	if err != nil {
+		slog.Warn(
+			"oauthcredentials.keychain.user_lookup_failed",
+			"concern",
+			"providers.claude.oauth",
+			"component",
+			"oauthcredentials",
+			"err",
+			err,
+		)
+
+		return ""
+	}
+
+	return current.Username
 }
 
 func parseBlob(data []byte, now time.Time, fileMtime int64) (*Tokens, Metadata, error) {

@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/http"
 	"strings"
+	"sync/atomic"
 
 	"goodkind.io/clyde/internal/adapter/anthropic/anthmode"
 	"goodkind.io/clyde/internal/mitm/capture"
@@ -70,6 +71,7 @@ type Client struct {
 	oauth        OAuthSource
 	cfg          Config
 	flavorLoader *WireFlavorsLoader
+	modelLines   atomic.Pointer[map[string]string]
 }
 
 // OAuthSource is the minimum surface anthropic.Client needs from an auth
@@ -84,6 +86,11 @@ type OAuthSource interface {
 type OAuthRefresher interface {
 	OAuthSource
 	ForceRefresh(ctx context.Context) (string, error)
+}
+
+// TokenRejecter marks a token that Anthropic rejected.
+type TokenRejecter interface {
+	RejectToken(ctx context.Context, token string)
 }
 
 // CacheControl marks a block / tool / system element as a prompt
