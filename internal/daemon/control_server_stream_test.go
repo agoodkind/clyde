@@ -223,7 +223,7 @@ func TestStreamExportChunksRoundTrips(t *testing.T) {
 			func(t *testing.T) {
 				t.Parallel()
 				server := newRecordingExportStream()
-				exported := ExportResult{Body: body, Tokens: nil}
+				exported := ExportResult{Body: body, Tokens: nil, Truncated: false}
 				if err := streamExportChunks(server, exported); err != nil {
 					t.Fatalf("streamExportChunks: %v", err)
 				}
@@ -254,7 +254,7 @@ func TestStreamExportChunksRoundTripsExactTokens(t *testing.T) {
 
 	for _, body := range [][]byte{{}, repeatByte(0x06, controlStreamChunkBytes*2+5)} {
 		server := newRecordingExportStream()
-		exported := ExportResult{Body: body, Tokens: tokens}
+		exported := ExportResult{Body: body, Tokens: tokens, Truncated: true}
 		if err := streamExportChunks(server, exported); err != nil {
 			t.Fatalf("streamExportChunks: %v", err)
 		}
@@ -265,7 +265,8 @@ func TestStreamExportChunksRoundTripsExactTokens(t *testing.T) {
 			t.Fatalf("reassembleExportChunks: %v", err)
 		}
 
-		if !bytes.Equal(got.Body, body) || got.Tokens == nil || *got.Tokens != *tokens {
+		if !bytes.Equal(got.Body, body) || got.Tokens == nil || *got.Tokens != *tokens ||
+			!got.Truncated {
 			t.Fatalf("reassembled %d bytes, tokens %v", len(got.Body), got.Tokens)
 		}
 	}

@@ -359,7 +359,11 @@ func TestCopyLineCount(t *testing.T) {
 	}
 }
 
-func TestBodySizeSummary(t *testing.T) {
+func sizeStats(lines, chars int, size string) string {
+	return fmt.Sprintf("  lines:      %d\n  chars:      %d\n  size:       %s\n", lines, chars, size)
+}
+
+func TestStatsLinesCountsBody(t *testing.T) {
 	t.Parallel()
 
 	cases := []struct {
@@ -367,19 +371,19 @@ func TestBodySizeSummary(t *testing.T) {
 		body string
 		want string
 	}{
-		{name: "two ascii lines", body: "alpha\nbeta\n", want: "2 lines, 11 chars, 11 B"},
-		{name: "one line no newline", body: "value text", want: "1 line, 10 chars, 10 B"},
-		{name: "empty", body: "", want: "0 lines, 0 chars, 0 B"},
-		{name: "unicode runes differ from bytes", body: "é\n", want: "1 line, 2 chars, 3 B"},
-		{name: "kibibyte", body: strings.Repeat("x", 1024), want: "1 line, 1024 chars, 1.0 KB"},
+		{name: "two ascii lines", body: "alpha\nbeta\n", want: sizeStats(2, 11, "11 B")},
+		{name: "one line no newline", body: "value text", want: sizeStats(1, 10, "10 B")},
+		{name: "empty", body: "", want: sizeStats(0, 0, "0 B")},
+		{name: "unicode runes differ from bytes", body: "é\n", want: sizeStats(1, 2, "3 B")},
+		{name: "kibibyte", body: strings.Repeat("x", 1024), want: sizeStats(1, 1024, "1.0 KB")},
 	}
 	for _, tc := range cases {
 		t.Run(
 			tc.name,
 			func(t *testing.T) {
 				t.Parallel()
-				if got := bodySizeSummary([]byte(tc.body)); got != tc.want {
-					t.Fatalf("bodySizeSummary() = %q, want %q", got, tc.want)
+				if got := statsLines([]byte(tc.body), bodyStats{}); got != tc.want {
+					t.Fatalf("statsLines() = %q, want %q", got, tc.want)
 				}
 			},
 		)
@@ -388,45 +392,39 @@ func TestBodySizeSummary(t *testing.T) {
 
 func TestWroteConfirmation(t *testing.T) {
 	t.Parallel()
-	path := "/tmp/out.md"
-	got := wroteConfirmation(
-		path,
-		[]byte("alpha\nbeta\n"),
-		tokencount.Estimate{Tokenizer: "", Tokens: 0},
-	)
-	want := "wrote: /tmp/out.md (2 lines, 11 chars, 11 B)\n"
+	got := wroteConfirmation("/tmp/out.md", []byte("alpha\nbeta\n"), bodyStats{})
+	want := "wrote: /tmp/out.md\n" + sizeStats(2, 11, "11 B")
 	if got != want {
 		t.Fatalf("wroteConfirmation() = %q, want %q", got, want)
 	}
 }
 
-func TestWroteConfirmationIncludesTokens(t *testing.T) {
+func TestWroteConfirmationListsEveryStat(t *testing.T) {
 	t.Parallel()
-	path := "/tmp/out.md"
-	got := wroteConfirmation(
-		path,
-		[]byte("alpha\nbeta\n"),
-		tokencount.Estimate{
-			Tokenizer: "o200k x 1.3",
-			Tokens:    42,
-		},
-	)
-	want := "wrote: /tmp/out.md (2 lines, 11 chars, 11 B, 42 tokens (o200k x 1.3))\n"
+	stats := bodyStats{
+		exact:     &tokencount.Estimate{Tokenizer: "anthropic count_tokens", Tokens: 40},
+		estimate:  tokencount.Estimate{Tokenizer: "o200k x 1.3", Tokens: 42},
+		model:     "claude-opus-5-5",
+		maxTokens: "500k",
+		truncated: true,
+	}
+	got := wroteConfirmation("/tmp/out.md", []byte("alpha\nbeta\n"), stats)
+	want := "wrote: /tmp/out.md\n" + sizeStats(2, 11, "11 B") +
+		"  tokens:     40 (anthropic count_tokens)\n" +
+		"  estimate:   42 (o200k x 1.3)\n" +
+		"  model:      claude-opus-5-5\n" +
+		"  max tokens: 500k\n" +
+		"  truncated:  true\n"
 	if got != want {
 		t.Fatalf("wroteConfirmation() = %q, want %q", got, want)
 	}
 }
 
-func TestCopyConfirmationIncludesTokens(t *testing.T) {
+func TestCopyConfirmationIncludesEstimate(t *testing.T) {
 	t.Parallel()
-	got := copyConfirmation(
-		[]byte("alpha\nbeta\n"),
-		tokencount.Estimate{
-			Tokenizer: "o200k",
-			Tokens:    7,
-		},
-	)
-	want := "copied 2 lines, 11 chars, 11 B, 7 tokens (o200k)\n"
+	stats := bodyStats{estimate: tokencount.Estimate{Tokenizer: "o200k", Tokens: 7}}
+	got := copyConfirmation([]byte("alpha\nbeta\n"), stats)
+	want := "copied to clipboard\n" + sizeStats(2, 11, "11 B") + "  estimate:   7 (o200k)\n"
 	if got != want {
 		t.Fatalf("copyConfirmation() = %q, want %q", got, want)
 	}
@@ -475,8 +473,12 @@ func TestRenderCopyResultCopiesArtifactBody(t *testing.T) {
 		t.Fatalf("normal output = %q, want %q", got, "human-text")
 	}
 
-	if got := errOut.String(); got != "copied 2 lines, 11 chars, 11 B\n" {
-		t.Fatalf("copy confirmation = %q, want %q", got, "copied 2 lines, 11 chars, 11 B\n")
+	if got := errOut.String(); got != "copied to clipboard\n"+sizeStats(2, 11, "11 B") {
+		t.Fatalf(
+			"copy confirmation = %q, want %q",
+			got,
+			"copied to clipboard\n"+sizeStats(2, 11, "11 B"),
+		)
 	}
 }
 
@@ -559,8 +561,12 @@ func TestRenderCopyOnlyArtifactWritesNoFile(t *testing.T) {
 		t.Fatalf("copied body = %q, want %q", string(copied), "a\nb\n")
 	}
 
-	if got := errOut.String(); got != "copied 2 lines, 4 chars, 4 B\n" {
-		t.Fatalf("copy confirmation = %q, want %q", got, "copied 2 lines, 4 chars, 4 B\n")
+	if got := errOut.String(); got != "copied to clipboard\n"+sizeStats(2, 4, "4 B") {
+		t.Fatalf(
+			"copy confirmation = %q, want %q",
+			got,
+			"copied to clipboard\n"+sizeStats(2, 4, "4 B"),
+		)
 	}
 }
 
@@ -601,8 +607,12 @@ func TestRenderCopyResultCopiesValueText(t *testing.T) {
 		t.Fatalf("normal output = %q, want %q", got, "value text")
 	}
 
-	if got := errOut.String(); got != "copied 1 line, 10 chars, 10 B\n" {
-		t.Fatalf("copy confirmation = %q, want %q", got, "copied 1 line, 10 chars, 10 B\n")
+	if got := errOut.String(); got != "copied to clipboard\n"+sizeStats(1, 10, "10 B") {
+		t.Fatalf(
+			"copy confirmation = %q, want %q",
+			got,
+			"copied to clipboard\n"+sizeStats(1, 10, "10 B"),
+		)
 	}
 }
 
@@ -649,7 +659,7 @@ func TestRenderCopyResultJSONCopiesJSON(t *testing.T) {
 		t.Fatalf("copied JSON %q does not match rendered stdout %q", string(copied), got)
 	}
 
-	wantConfirm := "copied " + bodySizeSummary(copied) + "\n"
+	wantConfirm := copyConfirmation(copied, bodyStats{})
 	if got := errOut.String(); got != wantConfirm {
 		t.Fatalf("copy confirmation = %q, want %q", got, wantConfirm)
 	}
@@ -698,8 +708,9 @@ func TestRenderCopyResultAdditiveWithStdout(t *testing.T) {
 		t.Fatalf("copied body = %q, want %q", string(copied), string(body))
 	}
 
-	if got := errOut.String(); got != "copied 3 lines, 18 chars, 18 B\n" {
-		t.Fatalf("copy confirmation = %q, want %q", got, "copied 3 lines, 18 chars, 18 B\n")
+	want := "copied to clipboard\n" + sizeStats(3, 18, "18 B")
+	if got := errOut.String(); got != want {
+		t.Fatalf("copy confirmation = %q, want %q", got, want)
 	}
 }
 
@@ -781,7 +792,7 @@ func TestRenderCopyResultIncludesTokenizer(t *testing.T) {
 		t.Fatalf("copied body = %q, want %q", string(copied), string(body))
 	}
 
-	want := copyConfirmation(body, wantEstimate)
+	want := copyConfirmation(body, bodyStats{estimate: wantEstimate})
 	if got := errOut.String(); got != want {
 		t.Fatalf("copy confirmation = %q, want %q", got, want)
 	}
@@ -824,12 +835,12 @@ func TestRenderCopyJSONRecountsCopiedBytes(t *testing.T) {
 		t.Fatal("copied the transcript body, want the JSON document")
 	}
 
-	want := copyConfirmation(copied, spec.Count(string(copied)))
+	want := copyConfirmation(copied, bodyStats{estimate: spec.Count(string(copied))})
 	if got := errOut.String(); got != want {
 		t.Fatalf("copy confirmation = %q, want %q", got, want)
 	}
 
-	transcriptWant := copyConfirmation(body, spec.Count(string(body)))
+	transcriptWant := copyConfirmation(body, bodyStats{estimate: spec.Count(string(body))})
 	if errOut.String() == transcriptWant {
 		t.Fatal("copy confirmation used transcript tokens, want JSON document tokens")
 	}
@@ -845,7 +856,7 @@ func TestRenderCLIArtifactWriteIncludesSize(t *testing.T) {
 		Body:        body,
 		DefaultPath: path,
 		Pipe:        false,
-		Text:        wroteConfirmation(path, body, tokencount.Estimate{Tokenizer: "", Tokens: 0}),
+		Text:        wroteConfirmation(path, body, bodyStats{}),
 		InlineText:  string(body),
 	}
 	if err := renderCLIResult(
@@ -868,7 +879,7 @@ func TestRenderCLIArtifactWriteIncludesSize(t *testing.T) {
 		t.Fatalf("export file body = %q, want %q", string(gotBody), string(body))
 	}
 
-	want := "wrote: " + path + " (2 lines, 11 chars, 11 B)\n"
+	want := "wrote: " + path + "\n" + sizeStats(2, 11, "11 B")
 	if got := out.String(); got != want {
 		t.Fatalf("write confirmation = %q, want %q", got, want)
 	}
@@ -1468,7 +1479,7 @@ func TestWriteCLIExportFileConfirmationIncludesSize(t *testing.T) {
 			},
 			OutputPath: path,
 		},
-		daemon.ExportResult{Body: body, Tokens: nil},
+		daemon.ExportResult{Body: body, Tokens: nil, Truncated: false},
 		sink,
 	)
 	if err != nil {
@@ -1484,7 +1495,7 @@ func TestWriteCLIExportFileConfirmationIncludesSize(t *testing.T) {
 		t.Fatalf("export file body = %q, want %q", string(gotBody), string(body))
 	}
 
-	want := "wrote: " + path + " (2 lines, 11 chars, 11 B)\n"
+	want := "wrote: " + path + "\n" + sizeStats(2, 11, "11 B")
 	if got := out.String(); got != want {
 		t.Fatalf("write confirmation = %q, want %q", got, want)
 	}
@@ -1514,14 +1525,14 @@ func TestWriteCLIExportFileConfirmationIncludesTokens(t *testing.T) {
 			},
 			OutputPath: path,
 		},
-		daemon.ExportResult{Body: body, Tokens: nil},
+		daemon.ExportResult{Body: body, Tokens: nil, Truncated: false},
 		sink,
 	)
 	if err != nil {
 		t.Fatalf("writeCLIExportFile: %v", err)
 	}
 
-	want := wroteConfirmation(path, body, spec.Count(string(body)))
+	want := wroteConfirmation(path, body, bodyStats{estimate: spec.Count(string(body))})
 	if got := out.String(); got != want {
 		t.Fatalf("write confirmation = %q, want %q", got, want)
 	}
@@ -1530,9 +1541,10 @@ func TestWriteCLIExportFileConfirmationIncludesTokens(t *testing.T) {
 func TestWriteCLIExportFileConfirmationPrefersExactTokens(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "out.md")
 	body := []byte("alpha\nbeta\n")
+	spec := &tokencount.Spec{Family: tokencount.FamilyClaude, Model: "claude-opus-5-5"}
 	originalLookup := lookupExportTokenSpec
 	lookupExportTokenSpec = func(_ context.Context, _, _ string) (*tokencount.Spec, error) {
-		return &tokencount.Spec{Family: tokencount.FamilyClaude}, nil
+		return spec, nil
 	}
 	t.Cleanup(func() { lookupExportTokenSpec = originalLookup })
 
@@ -1542,17 +1554,26 @@ func TestWriteCLIExportFileConfirmationPrefersExactTokens(t *testing.T) {
 		context.Background(),
 		exportPayload{
 			ConversationID: "claude:probe",
-			Options:        conv.ExportOptions{Format: conv.ExportFormatMarkdown},
-			OutputPath:     path,
+			Options: conv.ExportOptions{
+				Format:    conv.ExportFormatMarkdown,
+				MaxTokens: "500k",
+			},
+			OutputPath: path,
 		},
-		daemon.ExportResult{Body: body, Tokens: &exact},
+		daemon.ExportResult{Body: body, Tokens: &exact, Truncated: true},
 		NewCLISink(&out),
 	)
 	if err != nil {
 		t.Fatalf("writeCLIExportFile: %v", err)
 	}
 
-	want := "wrote: " + path + " (2 lines, 11 chars, 11 B, 5 tokens (anthropic count_tokens))\n"
+	estimate := spec.Count(string(body))
+	want := "wrote: " + path + "\n" + sizeStats(2, 11, "11 B") +
+		"  tokens:     5 (anthropic count_tokens)\n" +
+		fmt.Sprintf("  estimate:   %d (%s)\n", estimate.Tokens, estimate.Tokenizer) +
+		"  model:      claude-opus-5-5\n" +
+		"  max tokens: 500k\n" +
+		"  truncated:  true\n"
 	if got := out.String(); got != want {
 		t.Fatalf("write confirmation = %q, want %q", got, want)
 	}
@@ -1589,7 +1610,11 @@ func TestRenderCLIResultPrintsStdoutStatsToStderr(t *testing.T) {
 		t.Fatalf("stdout = %q, want body %q", out.String(), body)
 	}
 
-	want := "wrote: stdout (2 lines, 11 chars, 11 B, 5 tokens (anthropic count_tokens))\n"
+	want := "wrote: stdout\n" + sizeStats(
+		2,
+		11,
+		"11 B",
+	) + "  tokens:     5 (anthropic count_tokens)\n"
 	if got := errOut.String(); got != want {
 		t.Fatalf("stderr = %q, want %q", got, want)
 	}

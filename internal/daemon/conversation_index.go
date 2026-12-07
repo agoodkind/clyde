@@ -189,7 +189,7 @@ func ExportTranscriptLocal(
 	conversationID string,
 	options conversation.ExportOptions,
 ) (ExportResult, error) {
-	empty := ExportResult{Body: nil, Tokens: nil}
+	empty := ExportResult{Body: nil, Tokens: nil, Truncated: false}
 	index := newLocalConversationIndex()
 	record, err := index.ResolveForExport(ctx, conversationID)
 	if err != nil {

@@ -479,7 +479,7 @@ func runExportTranscriptResult(ctx context.Context, p exportPayload) (Result, er
 
 	text := ""
 	if path != "" {
-		text = wroteConfirmation(path, body, exportTokenEstimate(exported, spec))
+		text = wroteConfirmation(path, body, exportStats(exported, spec, p.Options.MaxTokens))
 	}
 
 	return artifactResult{
@@ -497,6 +497,8 @@ func runExportTranscriptResult(ctx context.Context, p exportPayload) (Result, er
 		InlineText:  string(body),
 		Tokens:      spec,
 		ExactTokens: exported.Tokens,
+		MaxTokens:   p.Options.MaxTokens,
+		Truncated:   exported.Truncated,
 	}, nil
 }
 
@@ -741,7 +743,7 @@ func writeCLIExportFile(
 
 	spec := exportTokenSpec(ctx, p.ConversationID, p.Options.TokenModel)
 	if err := sink.Text(
-		wroteConfirmation(path, body, exportTokenEstimate(exported, spec)),
+		wroteConfirmation(path, body, exportStats(exported, spec, p.Options.MaxTokens)),
 	); err != nil {
 		return fmt.Errorf("export transcript: write confirmation: %w", err)
 	}
@@ -830,14 +832,23 @@ func exportTokenSpec(ctx context.Context, conversationID, tokenModel string) *to
 	return spec
 }
 
-func exportTokenEstimate(exported daemon.ExportResult, spec *tokencount.Spec) tokencount.Estimate {
-	if exported.Tokens != nil {
-		return *exported.Tokens
+func exportStats(
+	exported daemon.ExportResult,
+	spec *tokencount.Spec,
+	maxTokens string,
+) bodyStats {
+	result := artifactResult{
+		Payload:     nil,
+		Body:        exported.Body,
+		DefaultPath: "",
+		Pipe:        false,
+		Text:        "",
+		InlineText:  "",
+		Tokens:      spec,
+		ExactTokens: exported.Tokens,
+		MaxTokens:   maxTokens,
+		Truncated:   exported.Truncated,
 	}
 
-	if spec == nil {
-		return tokencount.Estimate{Tokenizer: "", Tokens: 0}
-	}
-
-	return spec.Count(string(exported.Body))
+	return resultStats(result, exported.Body)
 }

@@ -233,6 +233,7 @@ message ExportChunk {
   bytes body = 1;
   int64 exact_tokens = 2;
   string tokenizer = 3;
+  bool truncated = 4;
 }
 
 message GetConversationContextRequest {

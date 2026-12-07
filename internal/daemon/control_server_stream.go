@@ -333,8 +333,9 @@ func readExportAPIKey(
 
 // ExportResult is an export body and its exact token count.
 type ExportResult struct {
-	Body   []byte
-	Tokens *tokencount.Estimate
+	Body      []byte
+	Tokens    *tokencount.Estimate
+	Truncated bool
 }
 
 type exactCounterBuilder func(tokencount.Family) (tokencount.ExactCounter, string)
@@ -354,7 +355,7 @@ func capExportBodyTokens(
 ) (ExportResult, error) {
 	budget, err := parseExportBudget(ctx, maxTokens, record)
 	if err != nil {
-		return ExportResult{Body: nil, Tokens: nil}, err
+		return ExportResult{Body: nil, Tokens: nil, Truncated: false}, err
 	}
 
 	spec := specForExport(record, tokenModel, cfg.settings)
@@ -384,12 +385,12 @@ func capExportBodyTokens(
 	}
 
 	local := tokencount.LocalCounter(spec.Family, spec.Model, cfg.settings)
-	text, exactTokens, capErr := capExportText(ctx, string(body), budget, local, exact, spec.Model)
-	if exact != nil && exactTokens == 0 && capErr == nil && text != "" {
-		exactTokens, capErr = exact.Count(ctx, text, spec.Model)
+	capped := capExportText(ctx, string(body), budget, local, exact, spec.Model)
+	if exact != nil && capped.ExactTokens == 0 && capped.Err == nil && capped.Body != "" {
+		capped.ExactTokens, capped.Err = exact.Count(ctx, capped.Body, spec.Model)
 	}
 
-	if capErr != nil {
+	if capped.Err != nil {
 		slog.WarnContext(
 			ctx,
 			"daemon.stream_export.exact_count_failed",
@@ -402,13 +403,16 @@ func capExportBodyTokens(
 			"model",
 			spec.Model,
 			"err",
-			capErr,
+			capped.Err,
 		)
 	}
 
-	result := ExportResult{Body: []byte(text), Tokens: nil}
-	if exactTokens > 0 {
-		result.Tokens = &tokencount.Estimate{Tokenizer: exact.Tokenizer(), Tokens: exactTokens}
+	result := ExportResult{Body: []byte(capped.Body), Tokens: nil, Truncated: capped.Truncated}
+	if capped.ExactTokens > 0 {
+		result.Tokens = &tokencount.Estimate{
+			Tokenizer: exact.Tokenizer(),
+			Tokens:    capped.ExactTokens,
+		}
 	}
 
 	return result, nil
@@ -453,20 +457,23 @@ func capExportText(
 	local tokencount.Counter,
 	exact tokencount.ExactCounter,
 	model string,
-) (string, int, error) {
+) tokencount.ExactCapResult {
 	if budget <= 0 {
-		return text, 0, nil
+		return tokencount.ExactCapResult{Body: text, Truncated: false, ExactTokens: 0, Err: nil}
 	}
 
 	if exact == nil {
-		capped, _, _ := tokencount.CapToLastTokens(text, budget, local)
+		capped, _, truncated := tokencount.CapToLastTokens(text, budget, local)
 
-		return capped, 0, nil
+		return tokencount.ExactCapResult{
+			Body:        capped,
+			Truncated:   truncated,
+			ExactTokens: 0,
+			Err:         nil,
+		}
 	}
 
-	capResult := tokencount.CapToLastTokensExact(ctx, text, budget, local, exact, model)
-
-	return capResult.Body, capResult.ExactTokens, capResult.Err
+	return tokencount.CapToLastTokensExact(ctx, text, budget, local, exact, model)
 }
 
 func (cfg exportTokenConfig) buildExactCounter(
@@ -646,18 +653,34 @@ func streamExportChunks(
 
 	for offset := 0; offset < len(body); offset += controlStreamChunkBytes {
 		end := min(offset+controlStreamChunkBytes, len(body))
-		chunk := &clydev1.ExportChunk{Body: body[offset:end], ExactTokens: 0, Tokenizer: ""}
+		chunk := &clydev1.ExportChunk{
+			Body:        body[offset:end],
+			ExactTokens: 0,
+			Tokenizer:   "",
+			Truncated:   false,
+		}
 		chunks = append(chunks, chunk)
 	}
 
-	if result.Tokens != nil {
+	if result.Tokens != nil || result.Truncated {
 		if len(chunks) == 0 {
-			chunks = append(chunks, &clydev1.ExportChunk{Body: nil, ExactTokens: 0, Tokenizer: ""})
+			chunks = append(
+				chunks,
+				&clydev1.ExportChunk{
+					Body:        nil,
+					ExactTokens: 0,
+					Tokenizer:   "",
+					Truncated:   false,
+				},
+			)
 		}
 
 		last := chunks[len(chunks)-1]
-		last.ExactTokens = int64(result.Tokens.Tokens)
-		last.Tokenizer = result.Tokens.Tokenizer
+		last.Truncated = result.Truncated
+		if result.Tokens != nil {
+			last.ExactTokens = int64(result.Tokens.Tokens)
+			last.Tokenizer = result.Tokens.Tokenizer
+		}
 	}
 
 	for _, chunk := range chunks {

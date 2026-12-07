@@ -2096,6 +2096,7 @@ type ExportChunk struct {
 	Body          []byte                 `protobuf:"bytes,1,opt,name=body,proto3" json:"body,omitempty"`
 	ExactTokens   int64                  `protobuf:"varint,2,opt,name=exact_tokens,json=exactTokens,proto3" json:"exact_tokens,omitempty"`
 	Tokenizer     string                 `protobuf:"bytes,3,opt,name=tokenizer,proto3" json:"tokenizer,omitempty"`
+	Truncated     bool                   `protobuf:"varint,4,opt,name=truncated,proto3" json:"truncated,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -2149,6 +2150,13 @@ func (x *ExportChunk) GetTokenizer() string {
 		return x.Tokenizer
 	}
 	return ""
+}
+
+func (x *ExportChunk) GetTruncated() bool {
+	if x != nil {
+		return x.Truncated
+	}
+	return false
 }
 
 type GetConversationContextRequest struct {
@@ -4713,11 +4721,12 @@ const file_clyde_v1_daemon_service_proto_rawDesc = "" +
 	"\x1aGetConversationInfoRequest\x12'\n" +
 	"\x0fconversation_id\x18\x01 \x01(\tR\x0econversationId\"'\n" +
 	"\x11ConversationChunk\x12\x12\n" +
-	"\x04text\x18\x01 \x01(\fR\x04text\"b\n" +
+	"\x04text\x18\x01 \x01(\fR\x04text\"\x80\x01\n" +
 	"\vExportChunk\x12\x12\n" +
 	"\x04body\x18\x01 \x01(\fR\x04body\x12!\n" +
 	"\fexact_tokens\x18\x02 \x01(\x03R\vexactTokens\x12\x1c\n" +
-	"\ttokenizer\x18\x03 \x01(\tR\ttokenizer\"\xd8\x01\n" +
+	"\ttokenizer\x18\x03 \x01(\tR\ttokenizer\x12\x1c\n" +
+	"\ttruncated\x18\x04 \x01(\bR\ttruncated\"\xd8\x01\n" +
 	"\x1dGetConversationContextRequest\x12'\n" +
 	"\x0fconversation_id\x18\x01 \x01(\tR\x0econversationId\x12\x1c\n" +
 	"\ttimestamp\x18\x02 \x01(\tR\ttimestamp\x12#\n" +

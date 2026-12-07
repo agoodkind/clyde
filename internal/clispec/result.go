@@ -8,6 +8,8 @@ import (
 	"io"
 	"log/slog"
 	"os"
+	"strconv"
+	"strings"
 	"unicode/utf8"
 
 	"github.com/mark3labs/mcp-go/mcp"
@@ -62,6 +64,8 @@ type artifactResult struct {
 	InlineText  string
 	Tokens      *tokencount.Spec
 	ExactTokens *tokencount.Estimate
+	MaxTokens   string
+	Truncated   bool
 }
 
 func (valueResult) isClispecResult()    {}
@@ -99,7 +103,7 @@ func writePipeStats(errOut io.Writer, result Result) error {
 		return nil
 	}
 
-	stats := wroteConfirmation("stdout", typed.Body, tokenEstimate(result, typed.Body))
+	stats := wroteConfirmation("stdout", typed.Body, resultStats(result, typed.Body))
 	if _, err := io.WriteString(errOut, stats); err != nil {
 		slog.Warn(
 			"clispec.result.stdout_stats_failed",
@@ -223,10 +227,7 @@ func copyResultToClipboard(
 		return fmt.Errorf("copy output to clipboard: %w", err)
 	}
 
-	if _, err := fmt.Fprint(
-		errOut,
-		copyConfirmation(body, tokenEstimate(result, body)),
-	); err != nil {
+	if _, err := fmt.Fprint(errOut, copyConfirmation(body, resultStats(result, body))); err != nil {
 		slog.WarnContext(
 			ctx,
 			"clispec.result.copy_confirm_failed",
@@ -296,56 +297,82 @@ func copyLineCount(body []byte) int {
 	return count
 }
 
-// bodySizeSummary describes a copied or written body as line, character, and
-// byte counts. Characters are Unicode runes, so they can differ from bytes.
-func bodySizeSummary(body []byte) string {
-	count := copyLineCount(body)
-	unit := "lines"
-	if count == 1 {
-		unit = "line"
+type bodyStats struct {
+	exact     *tokencount.Estimate
+	estimate  tokencount.Estimate
+	model     string
+	maxTokens string
+	truncated bool
+}
+
+func copyConfirmation(body []byte, stats bodyStats) string {
+	return "copied to clipboard\n" + statsLines(body, stats)
+}
+
+func wroteConfirmation(path string, body []byte, stats bodyStats) string {
+	return "wrote: " + path + "\n" + statsLines(body, stats)
+}
+
+func statsLines(body []byte, stats bodyStats) string {
+	var lines strings.Builder
+	writeStat(&lines, "lines", strconv.Itoa(copyLineCount(body)))
+	writeStat(&lines, "chars", strconv.Itoa(utf8.RuneCount(body)))
+	writeStat(&lines, "size", util.FormatHumanBytes(int64(len(body))))
+
+	if stats.exact != nil {
+		writeStat(&lines, "tokens", formatEstimate(*stats.exact))
 	}
 
-	return fmt.Sprintf(
-		"%d %s, %d chars, %s",
-		count,
-		unit,
-		utf8.RuneCount(body),
-		util.FormatHumanBytes(int64(len(body))),
-	)
-}
-
-func copyConfirmation(body []byte, estimate tokencount.Estimate) string {
-	return "copied " + sizeAndTokenSummary(body, estimate) + "\n"
-}
-
-func wroteConfirmation(path string, body []byte, estimate tokencount.Estimate) string {
-	return "wrote: " + path + " (" + sizeAndTokenSummary(body, estimate) + ")\n"
-}
-
-func sizeAndTokenSummary(body []byte, estimate tokencount.Estimate) string {
-	summary := bodySizeSummary(body)
-	if estimate.Tokenizer == "" {
-		return summary
+	if stats.estimate.Tokenizer != "" {
+		writeStat(&lines, "estimate", formatEstimate(stats.estimate))
 	}
 
-	return fmt.Sprintf("%s, %d tokens (%s)", summary, estimate.Tokens, estimate.Tokenizer)
+	if stats.model != "" {
+		writeStat(&lines, "model", stats.model)
+	}
+
+	if stats.maxTokens != "" {
+		writeStat(&lines, "max tokens", stats.maxTokens)
+		writeStat(&lines, "truncated", strconv.FormatBool(stats.truncated))
+	}
+
+	return lines.String()
 }
 
-func tokenEstimate(result Result, body []byte) tokencount.Estimate {
+func writeStat(lines *strings.Builder, label, value string) {
+	_, _ = fmt.Fprintf(lines, "  %-12s%s\n", label+":", value)
+}
+
+func formatEstimate(estimate tokencount.Estimate) string {
+	return fmt.Sprintf("%d (%s)", estimate.Tokens, estimate.Tokenizer)
+}
+
+func resultStats(result Result, body []byte) bodyStats {
+	stats := bodyStats{
+		exact:     nil,
+		estimate:  tokencount.Estimate{Tokenizer: "", Tokens: 0},
+		model:     "",
+		maxTokens: "",
+		truncated: false,
+	}
+
 	typed, ok := result.(artifactResult)
 	if !ok {
-		return tokencount.Estimate{Tokenizer: "", Tokens: 0}
+		return stats
 	}
 
-	if typed.ExactTokens != nil && bytes.Equal(body, typed.Body) {
-		return *typed.ExactTokens
+	if typed.Tokens != nil {
+		stats.estimate = typed.Tokens.Count(string(body))
+		stats.model = typed.Tokens.Model
 	}
 
-	if typed.Tokens == nil {
-		return tokencount.Estimate{Tokenizer: "", Tokens: 0}
+	if bytes.Equal(body, typed.Body) {
+		stats.exact = typed.ExactTokens
+		stats.maxTokens = typed.MaxTokens
+		stats.truncated = typed.Truncated
 	}
 
-	return typed.Tokens.Count(string(body))
+	return stats
 }
 
 func renderCLIInlineArtifactResult(
