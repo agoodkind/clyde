@@ -30,6 +30,9 @@ var forgetLegacyImportProgressSQL string
 //go:embed testdata/legacy_import/state_user_version_1.sql
 var stateUserVersionOneSQL string
 
+//go:embed testdata/legacy_import/legacy_capture_newer_row.sql
+var legacyCaptureNewerRowSQL string
+
 var (
 	legacyImportNow         = time.Date(2026, time.December, 6, 12, 30, 0, 0, time.UTC)
 	legacyImportEarlierHour = time.Date(2026, time.December, 6, 10, 0, 0, 0, time.UTC)
@@ -271,6 +274,48 @@ func TestLegacyImportSplitsByHourAndResumes(t *testing.T) {
 		[]importedExchange{legacyFixtureExchange(1, "1")},
 	)
 	assertHourFile(t, directory, legacyImportNow, nil)
+	assertLegacyImportCompleted(t, store, legacyPath, 3, legacyImportStopExhausted)
+}
+
+func TestLegacyImportIgnoresRowsAboveSavedUpperBound(t *testing.T) {
+	setLegacyImportBatchSize(t, 2)
+	directory := t.TempDir()
+	store, legacyPath := openLegacyImportStore(t, directory, legacyCaptureFixtureSQL, Config{})
+	interruptedContext, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	setLegacyImportWait(t, func(context.Context, <-chan struct{}) { cancel() })
+	if err := store.RunLegacyImport(interruptedContext); err != nil {
+		t.Fatalf("interrupted RunLegacyImport: %v", err)
+	}
+
+	progress, err := store.readLegacyImportProgress(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if progress.maxRequestID.Int64 != 3 {
+		t.Fatalf("saved max request id = %+v, want 3", progress.maxRequestID)
+	}
+
+	execFixture(t, legacyPath, legacyCaptureNewerRowSQL)
+	setLegacyImportWait(t, skipLegacyImportWait)
+	if err := store.RunLegacyImport(t.Context()); err != nil {
+		t.Fatalf("resumed RunLegacyImport: %v", err)
+	}
+
+	assertHourFile(
+		t,
+		directory,
+		legacyImportLaterHour,
+		[]importedExchange{legacyFixtureExchange(3, "3"), legacyFixtureExchange(2, "2")},
+	)
+	assertHourFile(
+		t,
+		directory,
+		legacyImportEarlierHour,
+		[]importedExchange{legacyFixtureExchange(1, "1")},
+	)
 	assertLegacyImportCompleted(t, store, legacyPath, 3, legacyImportStopExhausted)
 }
 

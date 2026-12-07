@@ -63,6 +63,7 @@ const (
 
 type legacyImportProgress struct {
 	cursorRequestID sql.NullInt64
+	maxRequestID    sql.NullInt64
 	rowsImported    int64
 	stopReason      legacyImportStop
 	completed       bool
@@ -102,14 +103,13 @@ type legacyRequest struct {
 }
 
 type legacyImportRun struct {
-	store        *Store
-	legacy       *sql.DB
-	tables       legacyTables
-	maxRequestID int64
-	progress     legacyImportProgress
-	target       *sql.DB
-	targetHour   time.Time
-	targetPath   string
+	store      *Store
+	legacy     *sql.DB
+	tables     legacyTables
+	progress   legacyImportProgress
+	target     *sql.DB
+	targetHour time.Time
+	targetPath string
 }
 
 // RunLegacyImport copies legacy capture exchanges into hour files.
@@ -233,11 +233,10 @@ func (s *Store) openLegacyImport(
 			requestsQuery:    "",
 			toolEventsQuery:  "",
 		},
-		maxRequestID: 0,
-		progress:     progress,
-		target:       nil,
-		targetHour:   time.Time{},
-		targetPath:   "",
+		progress:   progress,
+		target:     nil,
+		targetHour: time.Time{},
+		targetPath: "",
 	}
 
 	if err := run.inspectLegacyTables(ctx); err != nil {
@@ -252,7 +251,7 @@ func (s *Store) openLegacyImport(
 		"path",
 		legacyPath,
 		"max_request_id",
-		run.maxRequestID,
+		run.progress.maxRequestID.Int64,
 		"cursor_request_id",
 		progress.cursorRequestID.Int64,
 		"rows_imported",
@@ -302,12 +301,12 @@ func (r *legacyImportRun) inspectLegacyTables(ctx context.Context) error {
 		toolEventsQuery:  toolEventsQuery,
 	}
 
-	if !r.tables.hasRequests {
+	if !r.tables.hasRequests || r.progress.maxRequestID.Valid {
 		return nil
 	}
 
 	if err := r.legacy.QueryRowContext(ctx, legacyImportMaxRequestIDSQL).Scan(
-		&r.maxRequestID,
+		&r.progress.maxRequestID,
 	); err != nil {
 		r.store.log.WarnContext(ctx, "mitm.capture.legacy_import_max_id_failed", "err", err)
 
@@ -453,7 +452,7 @@ func (r *legacyImportRun) retainedRequests(requests []legacyRequest) []legacyReq
 }
 
 func (r *legacyImportRun) readRequestBatch(ctx context.Context) ([]legacyRequest, error) {
-	upperBound := r.maxRequestID + 1
+	upperBound := r.progress.maxRequestID.Int64 + 1
 	if r.progress.cursorRequestID.Valid {
 		upperBound = r.progress.cursorRequestID.Int64
 	}
@@ -646,7 +645,7 @@ func (r *legacyImportRun) countLegacyRows(ctx context.Context) (int64, error) {
 		ctx,
 		legacyImportCountRequestsSQL,
 		r.progress.cursorRequestID.Int64,
-		r.maxRequestID,
+		r.progress.maxRequestID.Int64,
 	).Scan(
 		&count,
 	); err != nil {
@@ -760,6 +759,7 @@ func (s *Store) deleteLegacyDatabase(ctx context.Context, legacyPath string) err
 func (s *Store) readLegacyImportProgress(ctx context.Context) (legacyImportProgress, error) {
 	progress := legacyImportProgress{
 		cursorRequestID: sql.NullInt64{Int64: 0, Valid: false},
+		maxRequestID:    sql.NullInt64{Int64: 0, Valid: false},
 		rowsImported:    0,
 		stopReason:      "",
 		completed:       false,
@@ -769,6 +769,7 @@ func (s *Store) readLegacyImportProgress(ctx context.Context) (legacyImportProgr
 	var completed int64
 	err := s.stateDB.QueryRowContext(ctx, legacyImportReadProgressSQL).Scan(
 		&progress.cursorRequestID,
+		&progress.maxRequestID,
 		&progress.rowsImported,
 		&stopReason,
 		&completed,
@@ -794,6 +795,7 @@ func (s *Store) saveLegacyImportProgress(ctx context.Context, progress legacyImp
 		ctx,
 		legacyImportSaveProgressSQL,
 		progress.cursorRequestID,
+		progress.maxRequestID,
 		progress.rowsImported,
 		string(progress.stopReason),
 		boolToInt(progress.completed),
