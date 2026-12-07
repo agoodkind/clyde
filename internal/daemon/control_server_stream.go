@@ -493,11 +493,7 @@ func (cfg exportTokenConfig) buildExactCounter(
 			return nil, "openai api key is not configured"
 		}
 
-		return tokencount.NewOpenAIExactCounter(
-			cfg.httpClient,
-			cfg.openAIAPIKey,
-			cfg.openAIURL,
-		), ""
+		return tokencount.NewOpenAIExactCounter(cfg.httpClient, cfg.openAIAPIKey, cfg.openAIURL), ""
 	case tokencount.FamilyUnknown, tokencount.FamilyGemini:
 		return nil, ""
 	default:
@@ -647,6 +643,7 @@ func streamExportChunks(
 ) error {
 	body := result.Body
 	chunks := []*clydev1.ExportChunk{}
+
 	for offset := 0; offset < len(body); offset += controlStreamChunkBytes {
 		end := min(offset+controlStreamChunkBytes, len(body))
 		chunk := &clydev1.ExportChunk{Body: body[offset:end], ExactTokens: 0, Tokenizer: ""}
