@@ -500,6 +500,47 @@ func TestOpenAddsDecodedTablesToExistingCaptureDatabase(t *testing.T) {
 	}
 }
 
+func TestOpenOnCurrentSchemaDoesNotWaitForWriter(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "capture.db")
+	first := openTestStore(t, Config{DBPath: path, InitializeRetention: false})
+	if err := first.Close(context.Background(), "test"); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+
+	writer := openVerifier(t, path)
+	conn, err := writer.Conn(context.Background())
+	if err != nil {
+		t.Fatalf("writer conn: %v", err)
+	}
+
+	defer func() { _ = conn.Close() }()
+
+	if _, err := conn.ExecContext(context.Background(), `BEGIN IMMEDIATE`); err != nil {
+		t.Fatalf("begin immediate: %v", err)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+
+	started := time.Now()
+	second, err := Open(ctx, Config{DBPath: path, InitializeRetention: false}, nil)
+	if err != nil {
+		t.Fatalf("Open with the write lock taken by another connection: %v", err)
+	}
+
+	if elapsed := time.Since(started); elapsed > time.Second {
+		t.Fatalf("Open took %s while another connection held the write lock", elapsed)
+	}
+
+	if _, err := conn.ExecContext(context.Background(), `ROLLBACK`); err != nil {
+		t.Fatalf("rollback: %v", err)
+	}
+
+	if err := second.Close(context.Background(), "test"); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+}
+
 func TestOpenAddsInputEncodingToExistingDecodedToolEvents(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "capture.db")
 	db, err := sql.Open("sqlite3", path)

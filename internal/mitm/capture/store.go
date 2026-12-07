@@ -232,42 +232,18 @@ func Open(ctx context.Context, cfg Config, log *slog.Logger) (*Store, error) {
 		log = slog.Default()
 	}
 
-	dsn := "file:" + cfg.DBPath + "?_journal_mode=WAL&_busy_timeout=5000&_txlock=immediate&_synchronous=NORMAL&_auto_vacuum=incremental"
+	dsnOptions := "?_journal_mode=WAL&_busy_timeout=5000&_txlock=immediate&_synchronous=NORMAL"
+	dsn := "file:" + cfg.DBPath + dsnOptions + autoVacuumOption(cfg.DBPath)
 	db, err := sql.Open("sqlite3", dsn)
 	if err != nil {
 		return nil, fmt.Errorf("capture: open sqlite %s: %w", cfg.DBPath, err)
 	}
 
 	db.SetMaxOpenConns(1)
-	if err := ensureRequestsIdentityColumns(ctx, db, log); err != nil {
+	timings := &openTimings{steps: nil}
+	if err := applyCaptureSchema(ctx, db, log, timings); err != nil {
 		_ = db.Close()
 		return nil, err
-	}
-
-	if _, err := db.ExecContext(ctx, schemaSQL); err != nil {
-		_ = db.Close()
-		return nil, fmt.Errorf("capture: apply schema: %w", err)
-	}
-
-	if err := ensureToolEventColumns(ctx, db, log); err != nil {
-		_ = db.Close()
-		return nil, err
-	}
-
-	// Checkpoint the schema write into the main database file so it carries a
-	// valid header immediately. In WAL mode the CREATE TABLE statements
-	// otherwise live only in the -wal sidecar, leaving the main file
-	// zero-length; a concurrent reader (a query tool, the daemon after reload)
-	// that opens the empty main file would discard the WAL and see no schema.
-	if _, err := db.ExecContext(ctx, `PRAGMA wal_checkpoint(TRUNCATE)`); err != nil {
-		log.WarnContext(
-			ctx,
-			"mitm.capture.initial_checkpoint_failed",
-			"path",
-			cfg.DBPath,
-			"err",
-			err,
-		)
 	}
 
 	if err := os.Chmod(cfg.DBPath, dbFileMode); err != nil {
@@ -278,10 +254,22 @@ func Open(ctx context.Context, cfg Config, log *slog.Logger) (*Store, error) {
 	// (and drift/baseline queries) without contending on the single-writer
 	// connection. WAL lets readers see committed writes concurrently.
 	rdsn := "file:" + cfg.DBPath + "?mode=ro&_journal_mode=WAL&_busy_timeout=5000"
-	rdb, err := sql.Open("sqlite3", rdsn)
-	if err != nil {
+	var rdb *sql.DB
+	if err := timings.measure(
+		"open_read_handle",
+		func() error {
+			var openErr error
+
+			rdb, openErr = sql.Open("sqlite3", rdsn)
+			if openErr != nil {
+				return fmt.Errorf("capture: open read-only sqlite %s: %w", cfg.DBPath, openErr)
+			}
+
+			return nil
+		},
+	); err != nil {
 		_ = db.Close()
-		return nil, fmt.Errorf("capture: open read-only sqlite %s: %w", cfg.DBPath, err)
+		return nil, err
 	}
 
 	rdb.SetMaxOpenConns(readPoolMaxConns)
@@ -302,8 +290,11 @@ func Open(ctx context.Context, cfg Config, log *slog.Logger) (*Store, error) {
 		lastRetentionReport:         time.Time{},
 		reclamationDeferredReported: false,
 	}
-	if err := db.QueryRowContext(ctx, retentionInitialCutoffSQL).Scan(
-		&s.initialRequestID,
+	if err := timings.measure(
+		"read_initial_cutoff",
+		func() error {
+			return db.QueryRowContext(ctx, retentionInitialCutoffSQL).Scan(&s.initialRequestID)
+		},
 	); err != nil {
 		_ = rdb.Close()
 		_ = db.Close()
@@ -312,13 +303,20 @@ func Open(ctx context.Context, cfg Config, log *slog.Logger) (*Store, error) {
 	}
 
 	if cfg.InitializeRetention {
-		if err := s.prepareRetention(ctx); err != nil {
+		if err := timings.measure(
+			"prepare_retention",
+			func() error {
+				return s.prepareRetention(ctx)
+			},
+		); err != nil {
 			_ = rdb.Close()
 			_ = db.Close()
 
 			return nil, err
 		}
 	}
+
+	timings.log(ctx, log, cfg.DBPath)
 
 	s.wg.Add(1)
 	go func() {
