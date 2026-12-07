@@ -43,7 +43,6 @@ GO_MK_GENERATE_OUTPUTS := \
 
 include bootstrap.mk
 
-.DEFAULT_GOAL := check
 
 # ---------------------------------------------------------------------------
 # Project-local
