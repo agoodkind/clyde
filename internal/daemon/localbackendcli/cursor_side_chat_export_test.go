@@ -153,7 +153,7 @@ func TestCursorSideChatRawReadsIgnoreSubagentIngestionSetting(t *testing.T) {
 
 				outputPath := filepath.Join(t.TempDir(), "side-chat.md")
 				receipt, err := lookupProbeCLI(t, d, "export", path, outputPath)
-				if err != nil || !strings.Contains(receipt, "tokens") {
+				if err != nil || !strings.Contains(receipt, "estimate:") {
 					t.Fatalf("export receipt omitted token count: %v\n%s", err, receipt)
 				}
 

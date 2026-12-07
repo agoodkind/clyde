@@ -231,6 +231,13 @@ message ConversationChunk {
 // the concatenation of every chunk's body in receive order.
 message ExportChunk {
   bytes body = 1;
+  int64 exact_tokens = 2;
+  string tokenizer = 3;
+  bool truncated = 4;
+  int64 original_lines = 5;
+  int64 original_chars = 6;
+  int64 original_bytes = 7;
+  int64 original_tokens = 8;
 }
 
 message GetConversationContextRequest {

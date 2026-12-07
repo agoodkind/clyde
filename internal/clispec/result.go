@@ -8,12 +8,15 @@ import (
 	"io"
 	"log/slog"
 	"os"
+	"strconv"
+	"strings"
 	"unicode/utf8"
 
 	"github.com/mark3labs/mcp-go/mcp"
 
 	"goodkind.io/clyde/internal/cli/clipboard"
 	"goodkind.io/clyde/internal/cli/output"
+	"goodkind.io/clyde/internal/daemon"
 	"goodkind.io/clyde/internal/response"
 	"goodkind.io/clyde/internal/tokencount"
 	"goodkind.io/clyde/internal/util"
@@ -61,6 +64,10 @@ type artifactResult struct {
 	Text        string
 	InlineText  string
 	Tokens      *tokencount.Spec
+	ExactTokens *tokencount.Estimate
+	Requested   []statPair
+	Truncated   bool
+	Original    *daemon.ExportSize
 }
 
 func (valueResult) isClispecResult()    {}
@@ -87,6 +94,30 @@ func renderCLIResult(
 
 	if copyRequested(ctx) {
 		return copyResultToClipboard(ctx, errOut, format, result)
+	}
+
+	return writePipeStats(errOut, result)
+}
+
+func writePipeStats(errOut io.Writer, result Result) error {
+	typed, ok := result.(artifactResult)
+	if !ok || !typed.Pipe || (typed.Tokens == nil && typed.ExactTokens == nil) {
+		return nil
+	}
+
+	stats := wroteConfirmation("stdout", typed.Body, resultStats(result, typed.Body))
+	if _, err := io.WriteString(errOut, stats); err != nil {
+		slog.Warn(
+			"clispec.result.stdout_stats_failed",
+			"concern",
+			"cli.output",
+			"component",
+			"clispec",
+			"err",
+			err,
+		)
+
+		return fmt.Errorf("write stdout stats: %w", err)
 	}
 
 	return nil
@@ -198,10 +229,7 @@ func copyResultToClipboard(
 		return fmt.Errorf("copy output to clipboard: %w", err)
 	}
 
-	if _, err := fmt.Fprint(
-		errOut,
-		copyConfirmation(body, tokenEstimate(result, body)),
-	); err != nil {
+	if _, err := fmt.Fprint(errOut, copyConfirmation(body, resultStats(result, body))); err != nil {
 		slog.WarnContext(
 			ctx,
 			"clispec.result.copy_confirm_failed",
@@ -256,63 +284,178 @@ func resultStructuredPayload(result Result) StructuredPayload {
 	}
 }
 
-// copyLineCount counts lines in body, treating a missing trailing newline as a
-// final line. Empty body has zero lines.
-func copyLineCount(body []byte) int {
-	if len(body) == 0 {
-		return 0
+type statPair struct {
+	label string
+	value string
+}
+
+type bodyStats struct {
+	exact     *tokencount.Estimate
+	estimate  tokencount.Estimate
+	model     string
+	requested []statPair
+	truncated bool
+	original  *daemon.ExportSize
+}
+
+func copyConfirmation(body []byte, stats bodyStats) string {
+	return "copied to clipboard\n" + statsLines(body, stats)
+}
+
+func wroteConfirmation(path string, body []byte, stats bodyStats) string {
+	return "wrote: " + path + "\n" + statsLines(body, stats)
+}
+
+const (
+	statIndent    = "  "
+	sectionIndent = "    "
+)
+
+type statSection struct {
+	title string
+	pairs []statPair
+}
+
+func statsLines(body []byte, stats bodyStats) string {
+	final := daemon.ExportSize{
+		Lines:  util.CountLines(body),
+		Chars:  utf8.RuneCount(body),
+		Bytes:  len(body),
+		Tokens: 0,
+	}
+	tokenizer := ""
+	if stats.exact != nil {
+		final.Tokens = stats.exact.Tokens
+		tokenizer = stats.exact.Tokenizer
 	}
 
-	count := bytes.Count(body, []byte("\n"))
-	if body[len(body)-1] != '\n' {
-		count++
+	var header []statPair
+	if stats.model != "" {
+		header = append(header, statPair{label: "model", value: stats.model})
 	}
 
-	return count
-}
+	finalPairs := append(sizePairs(final, tokenizer, ""), estimatePairs(stats.estimate)...)
+	truncated := stats.truncated && stats.original != nil
+	if len(stats.requested) == 0 && !truncated {
+		untitled := statSection{title: "", pairs: append(header, finalPairs...)}
 
-// bodySizeSummary describes a copied or written body as line, character, and
-// byte counts. Characters are Unicode runes, so they can differ from bytes.
-func bodySizeSummary(body []byte) string {
-	count := copyLineCount(body)
-	unit := "lines"
-	if count == 1 {
-		unit = "line"
+		return renderSections([]statSection{untitled})
 	}
 
-	return fmt.Sprintf(
-		"%d %s, %d chars, %s",
-		count,
-		unit,
-		utf8.RuneCount(body),
-		util.FormatHumanBytes(int64(len(body))),
-	)
+	sections := []statSection{
+		{title: "", pairs: header},
+		{title: "requested", pairs: stats.requested},
+	}
+	if truncated {
+		original := *stats.original
+		trimmed := daemon.ExportSize{
+			Lines:  original.Lines - final.Lines,
+			Chars:  original.Chars - final.Chars,
+			Bytes:  original.Bytes - final.Bytes,
+			Tokens: 0,
+		}
+		if original.Tokens > 0 && final.Tokens > 0 {
+			trimmed.Tokens = original.Tokens - final.Tokens
+		}
+
+		sections = append(
+			sections,
+			statSection{title: "original", pairs: sizePairs(original, tokenizer, "")},
+			statSection{title: "trimmed", pairs: sizePairs(trimmed, tokenizer, "-")},
+		)
+	}
+
+	sections = append(sections, statSection{title: "final", pairs: finalPairs})
+
+	return renderSections(sections)
 }
 
-func copyConfirmation(body []byte, estimate tokencount.Estimate) string {
-	return "copied " + sizeAndTokenSummary(body, estimate) + "\n"
+func sizePairs(size daemon.ExportSize, tokenizer string, sign string) []statPair {
+	pairs := []statPair{
+		{label: "lines", value: sign + strconv.Itoa(size.Lines)},
+		{label: "chars", value: sign + strconv.Itoa(size.Chars)},
+		{label: "size", value: sign + util.FormatHumanBytes(int64(size.Bytes))},
+	}
+	if size.Tokens > 0 {
+		tokens := tokencount.Estimate{Tokenizer: tokenizer, Tokens: size.Tokens}
+		pairs = append(pairs, statPair{label: "tokens", value: sign + formatEstimate(tokens)})
+	}
+
+	return pairs
 }
 
-func wroteConfirmation(path string, body []byte, estimate tokencount.Estimate) string {
-	return "wrote: " + path + " (" + sizeAndTokenSummary(body, estimate) + ")\n"
-}
-
-func sizeAndTokenSummary(body []byte, estimate tokencount.Estimate) string {
-	summary := bodySizeSummary(body)
+func estimatePairs(estimate tokencount.Estimate) []statPair {
 	if estimate.Tokenizer == "" {
-		return summary
+		return nil
 	}
 
-	return fmt.Sprintf("%s, %d tokens (%s)", summary, estimate.Tokens, estimate.Tokenizer)
+	return []statPair{{label: "estimate", value: formatEstimate(estimate)}}
 }
 
-func tokenEstimate(result Result, body []byte) tokencount.Estimate {
-	typed, ok := result.(artifactResult)
-	if !ok || typed.Tokens == nil {
-		return tokencount.Estimate{Tokenizer: "", Tokens: 0}
+func renderSections(sections []statSection) string {
+	var lines strings.Builder
+
+	for _, section := range sections {
+		if len(section.pairs) == 0 {
+			continue
+		}
+
+		indent := statIndent
+		if section.title != "" {
+			if lines.Len() > 0 {
+				lines.WriteString("\n")
+			}
+
+			_, _ = fmt.Fprintf(&lines, "%s%s\n", statIndent, section.title)
+			indent = sectionIndent
+		}
+
+		width := 0
+
+		for _, pair := range section.pairs {
+			width = max(width, len(pair.label)+1)
+		}
+
+		for _, pair := range section.pairs {
+			_, _ = fmt.Fprintf(&lines, "%s%-*s %s\n", indent, width, pair.label+":", pair.value)
+		}
 	}
 
-	return typed.Tokens.Count(string(body))
+	return lines.String()
+}
+
+func formatEstimate(estimate tokencount.Estimate) string {
+	return fmt.Sprintf("%d (%s)", estimate.Tokens, estimate.Tokenizer)
+}
+
+func resultStats(result Result, body []byte) bodyStats {
+	stats := bodyStats{
+		exact:     nil,
+		estimate:  tokencount.Estimate{Tokenizer: "", Tokens: 0},
+		model:     "",
+		requested: nil,
+		truncated: false,
+		original:  nil,
+	}
+
+	typed, ok := result.(artifactResult)
+	if !ok {
+		return stats
+	}
+
+	if typed.Tokens != nil {
+		stats.estimate = typed.Tokens.Count(string(body))
+		stats.model = typed.Tokens.Model
+	}
+
+	if bytes.Equal(body, typed.Body) {
+		stats.exact = typed.ExactTokens
+		stats.requested = typed.Requested
+		stats.truncated = typed.Truncated
+		stats.original = typed.Original
+	}
+
+	return stats
 }
 
 func renderCLIInlineArtifactResult(

@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"bytes"
 	"context"
 	"io"
 	"strings"
@@ -10,6 +11,7 @@ import (
 	"google.golang.org/grpc"
 
 	clydev1 "goodkind.io/clyde/api/clyde/v1"
+	"goodkind.io/clyde/internal/tokencount"
 )
 
 // recordingConversationStream is a server-stream fake that records each sent
@@ -32,10 +34,17 @@ func (r *recordingConversationStream) Context() context.Context { return context
 type recordingExportStream struct {
 	grpc.ServerStreamingServer[clydev1.ExportChunk]
 	chunks [][]byte
+	frames []*clydev1.ExportChunk
+}
+
+func newRecordingExportStream() *recordingExportStream {
+	return &recordingExportStream{ServerStreamingServer: nil, chunks: nil, frames: nil}
 }
 
 func (r *recordingExportStream) Send(chunk *clydev1.ExportChunk) error {
 	r.chunks = append(r.chunks, append([]byte(nil), chunk.GetBody()...))
+	r.frames = append(r.frames, chunk)
+
 	return nil
 }
 
@@ -66,16 +75,16 @@ func (r *replayConversationClient) Context() context.Context { return context.Ba
 // replayExportClient mirrors replayConversationClient for ExportChunk.
 type replayExportClient struct {
 	grpc.ServerStreamingClient[clydev1.ExportChunk]
-	chunks [][]byte
+	frames []*clydev1.ExportChunk
 	cursor int
 }
 
 func (r *replayExportClient) Recv() (*clydev1.ExportChunk, error) {
-	if r.cursor >= len(r.chunks) {
+	if r.cursor >= len(r.frames) {
 		return nil, io.EOF
 	}
 
-	chunk := &clydev1.ExportChunk{Body: r.chunks[r.cursor]}
+	chunk := r.frames[r.cursor]
 	r.cursor++
 
 	return chunk, nil
@@ -213,15 +222,16 @@ func TestStreamExportChunksRoundTrips(t *testing.T) {
 			name,
 			func(t *testing.T) {
 				t.Parallel()
-				server := &recordingExportStream{ServerStreamingServer: nil, chunks: nil}
-				if err := streamExportChunks(server, body); err != nil {
+				server := newRecordingExportStream()
+				exported := ExportResult{Body: body, Tokens: nil, Truncated: false}
+				if err := streamExportChunks(server, exported); err != nil {
 					t.Fatalf("streamExportChunks: %v", err)
 				}
 
 				assertChunkBounds(t, server.chunks)
 				client := &replayExportClient{
 					ServerStreamingClient: nil,
-					chunks:                server.chunks,
+					frames:                server.frames,
 					cursor:                0,
 				}
 				got, err := reassembleExportChunks(context.Background(), client)
@@ -229,17 +239,37 @@ func TestStreamExportChunksRoundTrips(t *testing.T) {
 					t.Fatalf("reassembleExportChunks: %v", err)
 				}
 
-				if len(got) != len(body) {
-					t.Fatalf("reassembled body length %d, want %d", len(got), len(body))
-				}
-
-				for i := range got {
-					if got[i] != body[i] {
-						t.Fatalf("reassembled body differs at index %d", i)
-					}
+				if !bytes.Equal(got.Body, body) || got.Tokens != nil {
+					t.Fatalf("reassembled %d bytes, tokens %v", len(got.Body), got.Tokens)
 				}
 			},
 		)
+	}
+}
+
+func TestStreamExportChunksRoundTripsExactTokens(t *testing.T) {
+	t.Parallel()
+
+	tokens := &tokencount.Estimate{Tokenizer: "anthropic count_tokens", Tokens: 42}
+	original := &ExportSize{Lines: 9, Chars: 99, Bytes: 999, Tokens: 84}
+
+	for _, body := range [][]byte{{}, repeatByte(0x06, controlStreamChunkBytes*2+5)} {
+		server := newRecordingExportStream()
+		exported := ExportResult{Body: body, Tokens: tokens, Truncated: true, Original: original}
+		if err := streamExportChunks(server, exported); err != nil {
+			t.Fatalf("streamExportChunks: %v", err)
+		}
+
+		client := &replayExportClient{ServerStreamingClient: nil, frames: server.frames, cursor: 0}
+		got, err := reassembleExportChunks(context.Background(), client)
+		if err != nil {
+			t.Fatalf("reassembleExportChunks: %v", err)
+		}
+
+		if !bytes.Equal(got.Body, body) || got.Tokens == nil || *got.Tokens != *tokens ||
+			!got.Truncated || got.Original == nil || *got.Original != *original {
+			t.Fatalf("reassembled %d bytes, tokens %v", len(got.Body), got.Tokens)
+		}
 	}
 }
 

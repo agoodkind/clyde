@@ -19,6 +19,7 @@ import (
 	"goodkind.io/clyde/internal/config"
 	"goodkind.io/clyde/internal/conversation"
 	"goodkind.io/clyde/internal/mitm"
+	"goodkind.io/clyde/internal/tokencount"
 )
 
 // controlMaxMessageBytes is the message-size ceiling for the control leg, set on
@@ -629,10 +630,11 @@ func ExportTranscript(
 	ctx context.Context,
 	conversationID string,
 	options conversation.ExportOptions,
-) ([]byte, error) {
+) (ExportResult, error) {
+	empty := ExportResult{Body: nil, Tokens: nil, Truncated: false, Original: nil}
 	client, err := connectDaemon(ctx)
 	if err != nil {
-		return nil, err
+		return empty, err
 	}
 
 	defer func() { _ = client.conn.Close() }()
@@ -644,15 +646,15 @@ func ExportTranscript(
 		exportTranscriptRequest(conversationID, options),
 	)
 	if err != nil {
-		return nil, daemonRPCError(rpcCtx, "export transcript", err)
+		return empty, daemonRPCError(rpcCtx, "export transcript", err)
 	}
 
-	body, err := reassembleExportChunks(rpcCtx, stream)
+	result, err := reassembleExportChunks(rpcCtx, stream)
 	if err != nil {
-		return nil, daemonRPCError(rpcCtx, "export transcript", err)
+		return empty, daemonRPCError(rpcCtx, "export transcript", err)
 	}
 
-	return body, nil
+	return result, nil
 }
 
 // reassembleConversationChunks reads a ConversationChunk stream to completion and
@@ -695,13 +697,13 @@ func reassembleConversationChunks(
 func reassembleExportChunks(
 	ctx context.Context,
 	stream grpc.ServerStreamingClient[clydev1.ExportChunk],
-) ([]byte, error) {
-	var body []byte
+) (ExportResult, error) {
+	result := ExportResult{Body: nil, Tokens: nil, Truncated: false, Original: nil}
 
 	for {
 		chunk, err := stream.Recv()
 		if errors.Is(err, io.EOF) {
-			return body, nil
+			return result, nil
 		}
 
 		if err != nil {
@@ -716,10 +718,31 @@ func reassembleExportChunks(
 				err,
 			)
 
-			return nil, fmt.Errorf("receive export chunk: %w", err)
+			return ExportResult{
+				Body:      nil,
+				Tokens:    nil,
+				Truncated: false,
+				Original:  nil,
+			}, fmt.Errorf("receive export chunk: %w", err)
 		}
 
-		body = append(body, chunk.GetBody()...)
+		result.Body = append(result.Body, chunk.GetBody()...)
+		result.Truncated = result.Truncated || chunk.GetTruncated()
+		if chunk.GetExactTokens() > 0 {
+			result.Tokens = &tokencount.Estimate{
+				Tokenizer: chunk.GetTokenizer(),
+				Tokens:    int(chunk.GetExactTokens()),
+			}
+		}
+
+		if chunk.GetOriginalBytes() > 0 {
+			result.Original = &ExportSize{
+				Lines:  int(chunk.GetOriginalLines()),
+				Chars:  int(chunk.GetOriginalChars()),
+				Bytes:  int(chunk.GetOriginalBytes()),
+				Tokens: int(chunk.GetOriginalTokens()),
+			}
+		}
 	}
 }
 

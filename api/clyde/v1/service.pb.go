@@ -2092,10 +2092,17 @@ func (x *ConversationChunk) GetText() []byte {
 // ExportChunk is one byte slice of a streamed export body. The full export is
 // the concatenation of every chunk's body in receive order.
 type ExportChunk struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Body          []byte                 `protobuf:"bytes,1,opt,name=body,proto3" json:"body,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	state          protoimpl.MessageState `protogen:"open.v1"`
+	Body           []byte                 `protobuf:"bytes,1,opt,name=body,proto3" json:"body,omitempty"`
+	ExactTokens    int64                  `protobuf:"varint,2,opt,name=exact_tokens,json=exactTokens,proto3" json:"exact_tokens,omitempty"`
+	Tokenizer      string                 `protobuf:"bytes,3,opt,name=tokenizer,proto3" json:"tokenizer,omitempty"`
+	Truncated      bool                   `protobuf:"varint,4,opt,name=truncated,proto3" json:"truncated,omitempty"`
+	OriginalLines  int64                  `protobuf:"varint,5,opt,name=original_lines,json=originalLines,proto3" json:"original_lines,omitempty"`
+	OriginalChars  int64                  `protobuf:"varint,6,opt,name=original_chars,json=originalChars,proto3" json:"original_chars,omitempty"`
+	OriginalBytes  int64                  `protobuf:"varint,7,opt,name=original_bytes,json=originalBytes,proto3" json:"original_bytes,omitempty"`
+	OriginalTokens int64                  `protobuf:"varint,8,opt,name=original_tokens,json=originalTokens,proto3" json:"original_tokens,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
 }
 
 func (x *ExportChunk) Reset() {
@@ -2133,6 +2140,55 @@ func (x *ExportChunk) GetBody() []byte {
 		return x.Body
 	}
 	return nil
+}
+
+func (x *ExportChunk) GetExactTokens() int64 {
+	if x != nil {
+		return x.ExactTokens
+	}
+	return 0
+}
+
+func (x *ExportChunk) GetTokenizer() string {
+	if x != nil {
+		return x.Tokenizer
+	}
+	return ""
+}
+
+func (x *ExportChunk) GetTruncated() bool {
+	if x != nil {
+		return x.Truncated
+	}
+	return false
+}
+
+func (x *ExportChunk) GetOriginalLines() int64 {
+	if x != nil {
+		return x.OriginalLines
+	}
+	return 0
+}
+
+func (x *ExportChunk) GetOriginalChars() int64 {
+	if x != nil {
+		return x.OriginalChars
+	}
+	return 0
+}
+
+func (x *ExportChunk) GetOriginalBytes() int64 {
+	if x != nil {
+		return x.OriginalBytes
+	}
+	return 0
+}
+
+func (x *ExportChunk) GetOriginalTokens() int64 {
+	if x != nil {
+		return x.OriginalTokens
+	}
+	return 0
 }
 
 type GetConversationContextRequest struct {
@@ -4697,9 +4753,16 @@ const file_clyde_v1_daemon_service_proto_rawDesc = "" +
 	"\x1aGetConversationInfoRequest\x12'\n" +
 	"\x0fconversation_id\x18\x01 \x01(\tR\x0econversationId\"'\n" +
 	"\x11ConversationChunk\x12\x12\n" +
-	"\x04text\x18\x01 \x01(\fR\x04text\"!\n" +
+	"\x04text\x18\x01 \x01(\fR\x04text\"\x9e\x02\n" +
 	"\vExportChunk\x12\x12\n" +
-	"\x04body\x18\x01 \x01(\fR\x04body\"\xd8\x01\n" +
+	"\x04body\x18\x01 \x01(\fR\x04body\x12!\n" +
+	"\fexact_tokens\x18\x02 \x01(\x03R\vexactTokens\x12\x1c\n" +
+	"\ttokenizer\x18\x03 \x01(\tR\ttokenizer\x12\x1c\n" +
+	"\ttruncated\x18\x04 \x01(\bR\ttruncated\x12%\n" +
+	"\x0eoriginal_lines\x18\x05 \x01(\x03R\roriginalLines\x12%\n" +
+	"\x0eoriginal_chars\x18\x06 \x01(\x03R\roriginalChars\x12%\n" +
+	"\x0eoriginal_bytes\x18\a \x01(\x03R\roriginalBytes\x12'\n" +
+	"\x0foriginal_tokens\x18\b \x01(\x03R\x0eoriginalTokens\"\xd8\x01\n" +
 	"\x1dGetConversationContextRequest\x12'\n" +
 	"\x0fconversation_id\x18\x01 \x01(\tR\x0econversationId\x12\x1c\n" +
 	"\ttimestamp\x18\x02 \x01(\tR\ttimestamp\x12#\n" +

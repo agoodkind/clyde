@@ -18,6 +18,8 @@ type scriptedExact struct {
 	calls  int
 }
 
+func (*scriptedExact) Tokenizer() string { return "scripted" }
+
 func (s *scriptedExact) Count(context.Context, string, string) (int, error) {
 	i := s.calls
 	s.calls++
@@ -30,6 +32,20 @@ func (s *scriptedExact) Count(context.Context, string, string) (int, error) {
 	}
 
 	return s.counts[len(s.counts)-1], nil
+}
+
+type scaledExact struct {
+	local  Counter
+	factor int
+	calls  int
+}
+
+func (*scaledExact) Tokenizer() string { return "scaled" }
+
+func (s *scaledExact) Count(_ context.Context, text, _ string) (int, error) {
+	s.calls++
+
+	return s.local.Estimate(text) * s.factor, nil
 }
 
 func lineBody(lines int) string {
@@ -45,7 +61,7 @@ func lineBody(lines int) string {
 func TestCapToLastTokensExactNilExactUsesLocal(t *testing.T) {
 	c := heuristicCounter{charsPerToken: 1}
 	body := lineBody(10)
-	got, _ := CapToLastTokensExact(context.Background(), body, 6, c, nil, "m")
+	got := CapToLastTokensExact(context.Background(), body, 6, c, nil, "m").Body
 	want, _, _ := CapToLastTokens(body, 6, c)
 	if got != want {
 		t.Fatalf("nil exact: got %q, want local %q", got, want)
@@ -56,10 +72,14 @@ func TestCapToLastTokensExactWithinBudgetKeepsCandidate(t *testing.T) {
 	c := heuristicCounter{charsPerToken: 1}
 	body := lineBody(10)
 	exact := &scriptedExact{counts: []int{5}, errAt: -1}
-	got, _ := CapToLastTokensExact(context.Background(), body, 6, c, exact, "m")
+	result := CapToLastTokensExact(context.Background(), body, 6, c, exact, "m")
 	local, _, _ := CapToLastTokens(body, 6, c)
-	if got != local {
-		t.Fatalf("within budget: got %q, want candidate %q", got, local)
+	if result.Body != local {
+		t.Fatalf("within budget: got %q, want candidate %q", result.Body, local)
+	}
+
+	if result.ExactTokens != 5 {
+		t.Fatalf("within budget: exact tokens = %d, want 5", result.ExactTokens)
 	}
 
 	if exact.calls != 1 {
@@ -71,19 +91,22 @@ func TestCapToLastTokensExactErrorFallsBackToLocal(t *testing.T) {
 	c := heuristicCounter{charsPerToken: 1}
 	body := lineBody(10)
 	exact := &scriptedExact{counts: []int{0}, errAt: 0}
-	got, _ := CapToLastTokensExact(context.Background(), body, 6, c, exact, "m")
+	result := CapToLastTokensExact(context.Background(), body, 6, c, exact, "m")
 	local, _, _ := CapToLastTokens(body, 6, c)
-	if got != local {
-		t.Fatalf("error fallback: got %q, want candidate %q", got, local)
+	if result.Body != local {
+		t.Fatalf("error fallback: got %q, want candidate %q", result.Body, local)
+	}
+
+	if result.Err == nil || result.ExactTokens != 0 {
+		t.Fatalf("error fallback: err = %v, exact tokens = %d", result.Err, result.ExactTokens)
 	}
 }
 
 func TestCapToLastTokensExactShrinksOnOvershoot(t *testing.T) {
 	c := heuristicCounter{charsPerToken: 1}
 	body := lineBody(10)
-	// First authoritative count overshoots, second is within budget.
-	exact := &scriptedExact{counts: []int{12, 2}, errAt: -1}
-	got, _ := CapToLastTokensExact(context.Background(), body, 6, c, exact, "m")
+	exact := &scaledExact{local: c, factor: 2, calls: 0}
+	got := CapToLastTokensExact(context.Background(), body, 6, c, exact, "m").Body
 	local, _, _ := CapToLastTokens(body, 6, c)
 	if len(got) >= len(local) {
 		t.Fatalf(
@@ -97,6 +120,26 @@ func TestCapToLastTokensExactShrinksOnOvershoot(t *testing.T) {
 
 	if exact.calls != 2 {
 		t.Fatalf("overshoot: exact called %d times, want 2", exact.calls)
+	}
+}
+
+func TestCapToLastTokensExactGrowsWhenLocalOverestimates(t *testing.T) {
+	c := heuristicCounter{charsPerToken: 1}
+	body := lineBody(10)
+	exact := &scriptedExact{counts: []int{8, 12}, errAt: -1}
+	result := CapToLastTokensExact(context.Background(), body, 12, c, exact, "m")
+	if result.Body != lineBody(6) || result.ExactTokens != 12 {
+		t.Fatalf("grow: body %q, exact tokens %d", result.Body, result.ExactTokens)
+	}
+}
+
+func TestCapToLastTokensExactKeepsVerifiedBodyWhenGrowthOvershoots(t *testing.T) {
+	c := heuristicCounter{charsPerToken: 1}
+	body := lineBody(10)
+	exact := &scriptedExact{counts: []int{8, 20}, errAt: -1}
+	result := CapToLastTokensExact(context.Background(), body, 12, c, exact, "m")
+	if result.Body != lineBody(4) || result.ExactTokens != 8 {
+		t.Fatalf("overshoot: body %q, exact tokens %d", result.Body, result.ExactTokens)
 	}
 }
 
