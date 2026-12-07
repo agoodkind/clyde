@@ -262,7 +262,7 @@ func TestProxyWebsocketCaptureRecordsFramesBothDirections(t *testing.T) {
 		t.Fatalf("close capture store: %v", err)
 	}
 
-	assertWebsocketCaptureStoreRow(t, dbPath, requestFrame, raw)
+	assertWebsocketCaptureStoreRow(t, store.CurrentSegmentPath(), requestFrame, raw)
 }
 
 func TestProxyWebsocketCaptureBridgesCodexRemoteControlPath(t *testing.T) {

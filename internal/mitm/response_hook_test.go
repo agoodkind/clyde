@@ -95,7 +95,7 @@ func TestRequestResponseHooksTransformPlainHTTPResponseInRegistrationOrder(t *te
 		logevent.LegMITMCaptureIndex,
 	)
 	closeHookTestCaptureStore(t, store)
-	storedResponse := latestStoredResponseBody(t, dbPath)
+	storedResponse := latestStoredResponseBody(t, store.CurrentSegmentPath())
 	if !bytes.Equal(storedResponse, wantBody) {
 		t.Fatalf("stored response body = %q want %q", storedResponse, wantBody)
 	}
@@ -181,9 +181,9 @@ func TestRequestResponseHookAppendsProviderTLSResponseBody(t *testing.T) {
 	// the exchange to the capture store, whose writer is asynchronous, so the
 	// capture-index leg does not mean the row exists yet. Closing the store
 	// first would drop a record still on its way in and leave nothing to scan.
-	waitForStoredResponseBody(t, dbPath)
+	waitForStoredResponseBody(t, store.CurrentSegmentPath())
 	closeHookTestCaptureStore(t, store)
-	storedResponse := latestStoredResponseBody(t, dbPath)
+	storedResponse := latestStoredResponseBody(t, store.CurrentSegmentPath())
 	if !bytes.Equal(storedResponse, wantBody) {
 		t.Fatalf("stored provider response body = %q want %q", storedResponse, wantBody)
 	}

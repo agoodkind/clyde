@@ -221,20 +221,25 @@ func historyProbeRecord(t *testing.T, store *capture.Store, exchange historyProb
 	record("adapter.ingress", exchange.request, exchange.client)
 }
 
-// historyProbeWriteCapture records exchanges with the given body limit. A
-// limit of zero uses the default.
+func historyProbeCaptureNow() time.Time {
+	return time.Date(2026, time.July, 1, 11, 0, 0, 0, time.UTC)
+}
+
+// historyProbeWriteCapture records exchanges with the given body limit and
+// returns the capture hour file path. A limit of zero uses the default.
 func historyProbeWriteCapture(
 	t *testing.T,
 	databasePath string,
 	maxBodyBytes int,
 	exchanges []historyProbeExchange,
-) {
+) string {
 	t.Helper()
 	store, err := capture.Open(
 		context.Background(),
 		capture.Config{
 			DBPath:       databasePath,
 			Dir:          filepath.Dir(databasePath),
+			Now:          historyProbeCaptureNow,
 			MaxBodyBytes: maxBodyBytes,
 		},
 		nil,
@@ -254,6 +259,8 @@ func historyProbeWriteCapture(
 	if err := store.Close(context.Background(), "test"); err != nil {
 		t.Fatalf("The test could not close the capture store with store.Close: %v", err)
 	}
+
+	return store.CurrentSegmentPath()
 }
 
 func historyProbeCases(t *testing.T) []historyProbeCase {
@@ -516,17 +523,25 @@ func TestExportRecoversHistoricalCodexTranscripts(t *testing.T) {
 		)
 	}
 
-	historyProbeWriteCapture(t, databasePath, 0, complete)
-	historyProbeWriteCapture(t, databasePath, historyProbeTruncatedBytes, truncated)
+	segmentPath := historyProbeWriteCapture(t, databasePath, 0, complete)
+	truncatedPath := historyProbeWriteCapture(
+		t,
+		databasePath,
+		historyProbeTruncatedBytes,
+		truncated,
+	)
+	if truncatedPath != segmentPath {
+		t.Fatalf("The truncated captures went to %s instead of %s", truncatedPath, segmentPath)
+	}
 
 	configRoot := filepath.Join(t.TempDir(), "config")
-	writeHistoryProbeConfig(t, configRoot, databasePath)
+	writeHistoryProbeConfig(t, configRoot, segmentPath)
 	environment := environmentWith(
 		append(localProofProviderEnvironment(t, home), "XDG_CONFIG_HOME="+configRoot)...,
 	)
 	settingsPath := writeSandboxSemanticSettings(t, "")
 	sandboxDaemon := startLocalProofDaemon(t, binaryPath, home, "--semantic-settings", settingsPath)
-	writeHistoryProbeConfig(t, sandboxDaemon.roots.Config, databasePath)
+	writeHistoryProbeConfig(t, sandboxDaemon.roots.Config, segmentPath)
 
 	for _, testCase := range cases {
 		t.Run(

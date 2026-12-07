@@ -80,7 +80,7 @@ func TestDisabledRecordingPreservesBaselineLearning(t *testing.T) {
 					t.Fatal(err)
 				}
 
-				assertRecordingCounts(t, path, 0, 0, 0, 0, 1, 1)
+				assertRecordingCounts(t, store, filepath.Dir(path), 0, 0, 0, 0, 1, 1)
 			},
 		)
 	}
@@ -101,14 +101,14 @@ func TestRecordingExpiresWithoutReloadAndStaysExpiredAfterReopen(t *testing.T) {
 				t.Fatal(err)
 			}
 
-			assertRecordingCounts(t, path, 1, 2, 1, 1, 0, 0)
+			assertRecordingCounts(t, store, filepath.Dir(path), 1, 2, 1, 1, 0, 0)
 			reopened := openRecordingStore(t, configuration)
 			recordDiagnosticExchange(reopened, "reopened")
 			if err := reopened.Close(context.Background(), "test reopen"); err != nil {
 				t.Fatal(err)
 			}
 
-			assertRecordingCounts(t, path, 1, 2, 1, 1, 0, 0)
+			assertRecordingCounts(t, reopened, filepath.Dir(path), 1, 2, 1, 1, 0, 0)
 		},
 	)
 }
@@ -133,6 +133,7 @@ func recordDiagnosticExchange(store *capture.Store, requestID string) {
 func openRecordingStore(t *testing.T, configuration capture.Config) *capture.Store {
 	t.Helper()
 	configuration.Dir = filepath.Dir(configuration.DBPath)
+	configuration.Now = testCaptureNow
 	store, err := capture.Open(context.Background(), configuration, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -147,16 +148,16 @@ func openRecordingStore(t *testing.T, configuration capture.Config) *capture.Sto
 	return store
 }
 
-func assertRecordingCounts(t *testing.T, path string, expected ...int) {
+func assertRecordingCounts(t *testing.T, store *capture.Store, dir string, expected ...int) {
 	t.Helper()
-	database, err := sql.Open("sqlite3", "file:"+path+"?mode=ro")
+	database, err := sql.Open("sqlite3", "file:"+store.CurrentSegmentPath()+"?mode=ro")
 	if err != nil {
 		t.Fatal(err)
 	}
 
 	defer func() { _ = database.Close() }()
 	database.SetMaxOpenConns(1)
-	statePath := "file:" + capture.StatePath(filepath.Dir(path)) + "?mode=ro"
+	statePath := "file:" + capture.StatePath(dir) + "?mode=ro"
 	if _, err := database.Exec(`ATTACH DATABASE ? AS state`, statePath); err != nil {
 		t.Fatal(err)
 	}

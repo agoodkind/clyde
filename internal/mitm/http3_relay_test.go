@@ -175,7 +175,11 @@ func TestProviderHTTP3InterceptsAndCapturesStreamingRequest(t *testing.T) {
 		t.Fatalf("close capture store: %v", err)
 	}
 
-	storedRequest, storedResponse := readStoredCaptureBodies(t, dbPath, requestID)
+	storedRequest, storedResponse := readStoredCaptureBodies(
+		t,
+		store.CurrentSegmentPath(),
+		requestID,
+	)
 	if !bytes.Contains(storedRequest, []byte(sentinel)) {
 		t.Fatalf("stored request body missing sentinel")
 	}
@@ -184,7 +188,7 @@ func TestProviderHTTP3InterceptsAndCapturesStreamingRequest(t *testing.T) {
 		t.Fatalf("stored response = %q", storedResponse)
 	}
 
-	assertStoredCaptureProtocol(t, dbPath, requestID, "cursor", "cursor.bidi")
+	assertStoredCaptureProtocol(t, store.CurrentSegmentPath(), requestID, "cursor", "cursor.bidi")
 }
 
 type notifyReader struct {

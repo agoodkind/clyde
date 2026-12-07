@@ -118,7 +118,7 @@ func TestHandleConnectSplicesUnclaimedServerFirstWithoutCapture(t *testing.T) {
 	}
 
 	storeOpen = false
-	assertNoCaptureRows(t, dbPath)
+	assertNoCaptureRows(t, store.CurrentSegmentPath())
 }
 
 // TestStopPendingConnectReadClearsDeadline guards the sniffer's deadline

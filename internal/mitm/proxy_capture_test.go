@@ -112,7 +112,7 @@ func TestProxyHTTPCapturePersistsExchangeToStore(t *testing.T) {
 		t.Fatalf("close capture store: %v", err)
 	}
 
-	db, err := sql.Open("sqlite3", "file:"+dbPath+"?_busy_timeout=5000")
+	db, err := sql.Open("sqlite3", "file:"+store.CurrentSegmentPath()+"?_busy_timeout=5000")
 	if err != nil {
 		t.Fatalf("open verifier db: %v", err)
 	}
@@ -234,7 +234,7 @@ func TestRecordCaptureStoreDecodesCursorBidiBodiesAcrossCapturePaths(t *testing.
 		t.Fatalf("close capture store: %v", err)
 	}
 
-	db := openCaptureDB(t, dbPath)
+	db := openCaptureDB(t, store.CurrentSegmentPath())
 	var decodedCount int
 	if err := db.QueryRow(
 		`SELECT count(*) FROM decoded_bodies WHERE format='test.cursor.bidi' AND status='success'`,
@@ -396,7 +396,7 @@ func TestProxyHTTPCaptureForwardsGzipBytesIntactWhileDecodingForStore(t *testing
 		t.Fatalf("close capture store: %v", err)
 	}
 
-	db, err := sql.Open("sqlite3", "file:"+dbPath+"?_busy_timeout=5000")
+	db, err := sql.Open("sqlite3", "file:"+store.CurrentSegmentPath()+"?_busy_timeout=5000")
 	if err != nil {
 		t.Fatalf("open verifier db: %v", err)
 	}
@@ -505,7 +505,7 @@ func TestFinalizePlainHTTPCaptureUsesSnapshotCaptureRulesForStoreConcern(t *test
 		t.Fatalf("close capture store: %v", err)
 	}
 
-	db := openCaptureDB(t, dbPath)
+	db := openCaptureDB(t, store.CurrentSegmentPath())
 	var concern string
 	if err := db.QueryRow(`SELECT concern FROM requests ORDER BY ts DESC LIMIT 1`).Scan(
 		&concern,

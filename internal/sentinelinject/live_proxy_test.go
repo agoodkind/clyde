@@ -141,7 +141,7 @@ func TestLiveMITMProxyRewritesMessagesSSEWithoutExchangeRecording(t *testing.T) 
 		t.Fatalf("rewritten SSE missing forced suffix: %s", text)
 	}
 
-	assertExchangeRecordingEmpty(t, proxy, store, databasePath)
+	assertExchangeRecordingEmpty(t, proxy, store, store.CurrentSegmentPath())
 	assertProxyByteCounts(t, &logs, len(requestBody), len(gotBody))
 }
 

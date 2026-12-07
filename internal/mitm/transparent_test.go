@@ -161,7 +161,11 @@ func TestTransparentRawTLSInterceptsAndCaptures(t *testing.T) {
 	}
 
 	storeOpen = false
-	storedRequest, storedResponse := readStoredCaptureBodies(t, dbPath, requestID)
+	storedRequest, storedResponse := readStoredCaptureBodies(
+		t,
+		store.CurrentSegmentPath(),
+		requestID,
+	)
 	if !bytes.Contains(storedRequest, []byte(sentinel)) {
 		t.Fatalf("stored request body did not contain sentinel")
 	}
@@ -297,7 +301,7 @@ func TestTransparentRawTLSInterceptsUnclaimedHostAndCaptures(t *testing.T) {
 	}
 
 	storeOpen = false
-	metadata := readStoredCaptureMetadata(t, dbPath, requestID)
+	metadata := readStoredCaptureMetadata(t, store.CurrentSegmentPath(), requestID)
 	if metadata.provider != "unspecified" {
 		t.Fatalf("provider = %q want unspecified", metadata.provider)
 	}
@@ -306,7 +310,11 @@ func TestTransparentRawTLSInterceptsUnclaimedHostAndCaptures(t *testing.T) {
 		t.Fatalf("host = %q want %q", metadata.host, unclaimedHost)
 	}
 
-	storedRequest, storedResponse := readStoredCaptureBodies(t, dbPath, requestID)
+	storedRequest, storedResponse := readStoredCaptureBodies(
+		t,
+		store.CurrentSegmentPath(),
+		requestID,
+	)
 	if !bytes.Contains(storedRequest, []byte(sentinel)) {
 		t.Fatalf("stored request body did not contain sentinel")
 	}

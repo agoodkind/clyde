@@ -20,8 +20,10 @@ CREATE TABLE IF NOT EXISTS requests (
 	resp_content_type TEXT NOT NULL DEFAULT '',
 	req_bytes INTEGER NOT NULL DEFAULT 0,
 	resp_bytes INTEGER NOT NULL DEFAULT 0,
-	duration_ms INTEGER NOT NULL DEFAULT 0
+	duration_ms INTEGER NOT NULL DEFAULT 0,
+	legacy_request_id INTEGER
 );
+CREATE UNIQUE INDEX IF NOT EXISTS idx_requests_legacy_id ON requests(legacy_request_id) WHERE legacy_request_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_requests_ts ON requests(ts);
 CREATE INDEX IF NOT EXISTS idx_requests_client ON requests(client);
 CREATE INDEX IF NOT EXISTS idx_requests_host ON requests(host);

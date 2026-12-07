@@ -41,7 +41,7 @@ func openIngressTestStore(t *testing.T) (*capture.Store, string) {
 		t.Fatalf("start capture writer: %v", err)
 	}
 
-	return store, dbPath
+	return store, store.CurrentSegmentPath()
 }
 
 func ingressTestServer(store *capture.Store, enabled bool) *Server {

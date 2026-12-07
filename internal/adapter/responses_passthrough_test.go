@@ -699,7 +699,7 @@ func TestResponsesPassthroughCapturesIngressAndSanitizedEgress(t *testing.T) {
 
 	storeClosed = true
 
-	db, err := sql.Open("sqlite3", "file:"+dbPath+"?_busy_timeout=5000")
+	db, err := sql.Open("sqlite3", "file:"+store.CurrentSegmentPath()+"?_busy_timeout=5000")
 	if err != nil {
 		t.Fatalf("open capture database: %v", err)
 	}
@@ -2032,7 +2032,7 @@ func TestStructuredOutputRetryFailureCapturesMatchingAttemptsAndUsesBoundary(t *
 
 	storeClosed = true
 
-	db, err := sql.Open("sqlite3", "file:"+dbPath+"?_busy_timeout=5000")
+	db, err := sql.Open("sqlite3", "file:"+store.CurrentSegmentPath()+"?_busy_timeout=5000")
 	if err != nil {
 		t.Fatalf("open capture database: %v", err)
 	}
@@ -2175,7 +2175,7 @@ func TestStructuredOutputRetryTransportFailureCapturesRequestAttempt(t *testing.
 		t.Fatalf("lifecycle stages = %v, want started then failed", stages)
 	}
 
-	db, err := sql.Open("sqlite3", "file:"+dbPath+"?_busy_timeout=5000")
+	db, err := sql.Open("sqlite3", "file:"+store.CurrentSegmentPath()+"?_busy_timeout=5000")
 	if err != nil {
 		t.Fatalf("open capture database: %v", err)
 	}
@@ -2350,7 +2350,7 @@ func TestResponsesPassthroughPrimaryTransportFailureCapturesSafeAttempt(t *testi
 		t.Fatalf("transport diagnostics leaked configured URL secret")
 	}
 
-	db, err := sql.Open("sqlite3", "file:"+dbPath+"?_busy_timeout=5000")
+	db, err := sql.Open("sqlite3", "file:"+store.CurrentSegmentPath()+"?_busy_timeout=5000")
 	if err != nil {
 		t.Fatalf("open capture database: %v", err)
 	}
@@ -2442,7 +2442,7 @@ func TestResponsesPassthroughBodyReadFailureCapturesPartialResponse(t *testing.T
 		t.Fatalf("status=%d body=%s", recorder.Code, recorder.Body.String())
 	}
 
-	db, err := sql.Open("sqlite3", "file:"+dbPath+"?_busy_timeout=5000")
+	db, err := sql.Open("sqlite3", "file:"+store.CurrentSegmentPath()+"?_busy_timeout=5000")
 	if err != nil {
 		t.Fatalf("open capture database: %v", err)
 	}
@@ -2544,7 +2544,7 @@ func TestStructuredOutputRetryBodyReadFailureCapturesPartialResponse(t *testing.
 		)
 	}
 
-	db, err := sql.Open("sqlite3", "file:"+dbPath+"?_busy_timeout=5000")
+	db, err := sql.Open("sqlite3", "file:"+store.CurrentSegmentPath()+"?_busy_timeout=5000")
 	if err != nil {
 		t.Fatalf("open capture database: %v", err)
 	}

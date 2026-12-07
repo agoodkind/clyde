@@ -17,8 +17,15 @@ import (
 
 type retentionTestStore struct {
 	*capture.Store
-	path      string
-	statePath string
+	path       string
+	legacyPath string
+	statePath  string
+}
+
+var testCaptureHour = time.Date(2026, time.December, 6, 10, 0, 0, 0, time.UTC)
+
+func testCaptureNow() time.Time {
+	return testCaptureHour
 }
 
 func openRetentionStore(t *testing.T, cfg capture.Config) *retentionTestStore {
@@ -29,6 +36,10 @@ func openRetentionStore(t *testing.T, cfg capture.Config) *retentionTestStore {
 
 	if cfg.Dir == "" {
 		cfg.Dir = filepath.Dir(cfg.DBPath)
+	}
+
+	if cfg.Now == nil {
+		cfg.Now = testCaptureNow
 	}
 
 	store, err := capture.Open(context.Background(), cfg, nil)
@@ -43,9 +54,10 @@ func openRetentionStore(t *testing.T, cfg capture.Config) *retentionTestStore {
 	t.Cleanup(func() { _ = store.Close(context.Background(), "test cleanup") })
 
 	return &retentionTestStore{
-		Store:     store,
-		path:      cfg.DBPath,
-		statePath: capture.StatePath(cfg.Dir),
+		Store:      store,
+		path:       store.CurrentSegmentPath(),
+		legacyPath: cfg.DBPath,
+		statePath:  capture.StatePath(cfg.Dir),
 	}
 }
 
@@ -133,7 +145,7 @@ func waitRetentionCount(t *testing.T, path string, query string, want int) {
 func TestInitialRetentionResumesCutoffAndPreservesBaselineData(t *testing.T) {
 	const upstream = "test"
 	seed := openRetentionStore(t, capture.Config{QueueDepth: 1024})
-	path := seed.path
+	path := seed.legacyPath
 
 	for index := range 300 {
 		seed.Record(capture.Record{
@@ -216,7 +228,7 @@ func TestRetentionReclaimsActualDatabaseFiles(t *testing.T) {
 		})
 	}
 
-	path := seed.path
+	path := seed.legacyPath
 	if err := seed.Close(context.Background(), "seed"); err != nil {
 		t.Fatal(err)
 	}
@@ -284,7 +296,7 @@ func TestSizeRetentionWithoutAgePreservesNewestExchangeAndDriftShape(t *testing.
 
 func TestRetentionRepairsExistingDecodedOrphans(t *testing.T) {
 	seed := openRetentionStore(t, capture.Config{})
-	path := seed.path
+	path := seed.legacyPath
 	seed.Record(capture.Record{
 		Timestamp:   time.Now(),
 		RequestBody: []byte("raw"),
@@ -297,7 +309,7 @@ func TestRetentionRepairsExistingDecodedOrphans(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	database := openRetentionVerifier(t, path)
+	database := openRetentionVerifier(t, seed.path)
 	if _, err := database.Exec(testDeleteRequestsSQL); err != nil {
 		t.Fatal(err)
 	}
@@ -382,6 +394,7 @@ func TestRetentionDefersPinnedReaderWithoutBlockingAndResumes(t *testing.T) {
 		capture.Config{
 			DBPath:            databasePath,
 			Dir:               directory,
+			Now:               testCaptureNow,
 			RetentionResolved: true,
 			RetentionMaxBytes: byteLimit,
 			RetentionInterval: time.Millisecond,
@@ -397,9 +410,10 @@ func TestRetentionDefersPinnedReaderWithoutBlockingAndResumes(t *testing.T) {
 	}
 
 	store := &retentionTestStore{
-		Store:     opened,
-		path:      databasePath,
-		statePath: capture.StatePath(directory),
+		Store:      opened,
+		path:       opened.CurrentSegmentPath(),
+		legacyPath: databasePath,
+		statePath:  capture.StatePath(directory),
 	}
 	t.Cleanup(func() { _ = store.Close(context.Background(), "test cleanup") })
 	stop := runTestRetention(t, store)

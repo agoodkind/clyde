@@ -32,7 +32,7 @@ func openCodexCaptureStore(t *testing.T) (*capture.Store, string) {
 		t.Fatalf("start capture writer: %v", err)
 	}
 
-	return store, dbPath
+	return store, store.CurrentSegmentPath()
 }
 
 func queryCodexRow(t *testing.T, dbPath, which string) []byte {

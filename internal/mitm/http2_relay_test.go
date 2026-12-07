@@ -341,7 +341,11 @@ func TestHandleConnectInterceptsCursorTLSHTTP2AndCapturesBodies(t *testing.T) {
 		t.Fatalf("close capture store: %v", err)
 	}
 
-	storedRequest, storedResponse := readStoredCaptureBodies(t, dbPath, requestID)
+	storedRequest, storedResponse := readStoredCaptureBodies(
+		t,
+		store.CurrentSegmentPath(),
+		requestID,
+	)
 	if !bytes.Contains(storedRequest, []byte(sentinel)) {
 		t.Fatalf("stored request body missing decoded sentinel payload")
 	}
@@ -443,7 +447,7 @@ func TestHandleConnectInterceptsUnclaimedTLSHTTP2AndCapturesBodies(t *testing.T)
 		t.Fatalf("close capture store: %v", err)
 	}
 
-	metadata := readStoredCaptureMetadata(t, dbPath, requestID)
+	metadata := readStoredCaptureMetadata(t, store.CurrentSegmentPath(), requestID)
 	if metadata.provider != "unspecified" {
 		t.Fatalf("provider = %q want unspecified", metadata.provider)
 	}
@@ -452,7 +456,11 @@ func TestHandleConnectInterceptsUnclaimedTLSHTTP2AndCapturesBodies(t *testing.T)
 		t.Fatalf("host = %q want %q", metadata.host, unclaimedHost)
 	}
 
-	storedRequest, storedResponse := readStoredCaptureBodies(t, dbPath, requestID)
+	storedRequest, storedResponse := readStoredCaptureBodies(
+		t,
+		store.CurrentSegmentPath(),
+		requestID,
+	)
 	if !bytes.Contains(storedRequest, []byte(sentinel)) {
 		t.Fatalf("stored request body did not contain sentinel")
 	}

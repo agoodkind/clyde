@@ -602,7 +602,7 @@ func TestNativeCodexResponsesZstdCapturesDecodedRedactedCopies(t *testing.T) {
 		)
 	}
 
-	db := openNativeCaptureVerifier(t, dbPath)
+	db := openNativeCaptureVerifier(t, store.CurrentSegmentPath())
 
 	stages := []struct {
 		client         string
@@ -875,7 +875,7 @@ func TestNativeCodexResponsesCapturesFourRedactedStages(t *testing.T) {
 		)
 	}
 
-	db := openNativeCaptureVerifier(t, dbPath)
+	db := openNativeCaptureVerifier(t, store.CurrentSegmentPath())
 
 	stages := []struct {
 		name       string

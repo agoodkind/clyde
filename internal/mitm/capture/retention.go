@@ -20,7 +20,10 @@ func (s *Store) RunRetention(ctx context.Context) {
 		return
 	}
 
-	if err := s.prepareRetention(ctx); err != nil {
+	s.segmentMu.RLock()
+	err := s.prepareRetention(ctx)
+	s.segmentMu.RUnlock()
+	if err != nil {
 		s.log.ErrorContext(ctx, "mitm.capture.retention_state_failed", "err", err)
 		return
 	}
@@ -73,7 +76,9 @@ func (s *Store) prune(ctx context.Context) bool {
 	}
 
 	for {
+		s.segmentMu.RLock()
 		pending, err := s.maintainBatch(ctx)
+		s.segmentMu.RUnlock()
 		if err != nil {
 			if ctx.Err() == nil {
 				s.log.WarnContext(ctx, "mitm.capture.retention_failed", "err", err)
@@ -201,7 +206,7 @@ func (s *Store) diskBytes() (int64, error) {
 	var total int64
 
 	for _, suffix := range []string{"", "-wal", "-shm"} {
-		info, err := os.Stat(s.cfg.DBPath + suffix)
+		info, err := os.Stat(s.segmentPath + suffix)
 		if os.IsNotExist(err) && suffix != "" {
 			continue
 		}
@@ -210,7 +215,7 @@ func (s *Store) diskBytes() (int64, error) {
 			s.log.Warn(
 				"mitm.capture.retention_stat_failed",
 				"path",
-				s.cfg.DBPath+suffix,
+				s.segmentPath+suffix,
 				"err",
 				err,
 			)

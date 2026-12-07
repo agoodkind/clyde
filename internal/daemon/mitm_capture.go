@@ -151,6 +151,7 @@ func openMITMCaptureStore(
 			InitializeRetention: true,
 			DBPath:              dbPath,
 			Dir:                 cfg.MITM.CaptureDir,
+			Now:                 clock.Now,
 			LegacyDBPath:        dbPath,
 			MaxBodyBytes:        cfg.MITM.CaptureStore.MaxBodyBytes,
 			RetentionMaxAge:     cfg.MITM.CaptureStore.RetentionMaxAge.AsDuration(),

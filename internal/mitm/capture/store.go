@@ -1,8 +1,8 @@
-// Package capture persists full MITM request/response exchanges to a local
-// SQLite database. It replaces the previous per-leg `.raw` sidecar files with
-// one correlatable row per request plus a side table for the request and
-// response bodies, so a human or an LLM can query exchanges with plain SQL and
-// join them by request_id or trace_id.
+// Package capture persists full MITM request/response exchanges to local
+// SQLite files, one file per UTC hour. It replaces the previous per-leg `.raw`
+// sidecar files with one correlatable row per request plus a side table for the
+// request and response bodies. A human or an LLM can query exchanges with plain
+// SQL and join them by request_id or trace_id.
 //
 // The store is single-writer by construction: callers hand records to
 // [Store.Record], which enqueues them onto a buffered channel drained by one
@@ -80,10 +80,14 @@ type Config struct {
 	RetentionResolved bool
 	// InitializeRetention persists the daemon's first cleanup cutoff before writes.
 	InitializeRetention bool
-	// DBPath is the SQLite database file path. Required.
+	// DBPath is the legacy SQLite capture database file path. Required.
 	DBPath string
-	// Dir is the required capture directory where StartWriter creates state.db.
+	// Dir is the required capture directory where StartWriter creates state.db and
+	// the capture folder of hour files.
 	Dir string
+	// Now returns the time that selects the hour file for each exchange. Defaults to
+	// clock.Now.
+	Now func() time.Time
 	// LegacyDBPath is the capture database that StartWriter copies state rows from
 	// into a new state.db.
 	LegacyDBPath string
@@ -121,6 +125,10 @@ func (c Config) withDefaults() Config {
 
 	if c.QueueDepth <= 0 {
 		c.QueueDepth = defaultQueueDepth
+	}
+
+	if c.Now == nil {
+		c.Now = clock.Now
 	}
 
 	return c
@@ -207,6 +215,7 @@ type Store struct {
 	log                         *slog.Logger
 	db                          *sql.DB
 	rdb                         *sql.DB
+	readPath                    string
 	stateDB                     *sql.DB
 	stateRDB                    *sql.DB
 	legacyRDB                   *sql.DB
@@ -217,6 +226,9 @@ type Store struct {
 	closed                      atomic.Bool
 	writerReady                 atomic.Bool
 	writerMu                    sync.Mutex
+	segmentMu                   sync.RWMutex
+	segmentHour                 time.Time
+	segmentPath                 string
 	wg                          sync.WaitGroup
 	openedAt                    time.Time
 	initialRequestID            int64
@@ -251,12 +263,13 @@ func Open(ctx context.Context, cfg Config, log *slog.Logger) (*Store, error) {
 	}
 
 	timings := &openTimings{steps: nil}
-	rdb, err := openReadHandle(ctx, cfg.DBPath, "open_read_handle", log, timings)
+	readPath := hourFilePath(cfg.Dir, cfg.Now())
+	rdb, err := openReadHandle(ctx, readPath, "open_read_handle", log, timings)
 	if err != nil {
 		return nil, err
 	}
 
-	timings.log(ctx, log, cfg.DBPath)
+	timings.log(ctx, log, readPath)
 	statePath := StatePath(cfg.Dir)
 	stateTimings := &openTimings{steps: nil}
 	stateRDB, err := openReadHandle(ctx, statePath, "open_state_read_handle", log, stateTimings)
@@ -274,7 +287,7 @@ func Open(ctx context.Context, cfg Config, log *slog.Logger) (*Store, error) {
 		return nil, err
 	}
 
-	return newStore(cfg, log, rdb, stateRDB, legacyRDB), nil
+	return newStore(cfg, log, rdb, readPath, stateRDB, legacyRDB), nil
 }
 
 // StartWriter opens the state writer, copies legacy state, and starts the
@@ -304,7 +317,7 @@ func (s *Store) StartWriter(ctx context.Context) error {
 	}
 
 	s.stateDB = stateDB
-	timings.log(ctx, s.log, s.cfg.DBPath)
+	timings.log(ctx, s.log, s.segmentPath)
 
 	loopContext := context.WithoutCancel(ctx)
 	s.wg.Add(1)
@@ -373,12 +386,20 @@ func openReadHandle(
 	return rdb, nil
 }
 
-func newStore(cfg Config, log *slog.Logger, rdb, stateRDB, legacyRDB *sql.DB) *Store {
+func newStore(
+	cfg Config,
+	log *slog.Logger,
+	rdb *sql.DB,
+	readPath string,
+	stateRDB *sql.DB,
+	legacyRDB *sql.DB,
+) *Store {
 	return &Store{
 		cfg:                         cfg,
 		log:                         log,
 		db:                          nil,
 		rdb:                         rdb,
+		readPath:                    readPath,
 		stateDB:                     nil,
 		stateRDB:                    stateRDB,
 		legacyRDB:                   legacyRDB,
@@ -390,6 +411,9 @@ func newStore(cfg Config, log *slog.Logger, rdb, stateRDB, legacyRDB *sql.DB) *S
 		closed:                      atomic.Bool{},
 		writerReady:                 atomic.Bool{},
 		writerMu:                    sync.Mutex{},
+		segmentMu:                   sync.RWMutex{},
+		segmentHour:                 time.Time{},
+		segmentPath:                 "",
 		wg:                          sync.WaitGroup{},
 		initialRequestID:            0,
 		lastRetentionReport:         time.Time{},
@@ -490,6 +514,26 @@ func ensureToolEventColumns(ctx context.Context, db *sql.DB, log *slog.Logger) e
 	return nil
 }
 
+type addedRequestColumn struct {
+	name      string
+	statement string
+}
+
+var addedRequestColumns = []addedRequestColumn{
+	{
+		name:      "conversation_id",
+		statement: `ALTER TABLE requests ADD COLUMN conversation_id TEXT NOT NULL DEFAULT ''`,
+	},
+	{
+		name:      "conversation_source",
+		statement: `ALTER TABLE requests ADD COLUMN conversation_source TEXT NOT NULL DEFAULT ''`,
+	},
+	{
+		name:      "legacy_request_id",
+		statement: `ALTER TABLE requests ADD COLUMN legacy_request_id INTEGER`,
+	},
+}
+
 func ensureRequestsIdentityColumns(ctx context.Context, db *sql.DB, log *slog.Logger) error {
 	var tableCount int
 	if err := db.QueryRowContext(
@@ -513,8 +557,7 @@ func ensureRequestsIdentityColumns(ctx context.Context, db *sql.DB, log *slog.Lo
 	}
 
 	defer func() { _ = rows.Close() }()
-	hasConversationID := false
-	hasConversationSource := false
+	existingColumns := map[string]bool{}
 
 	for rows.Next() {
 		var columnID int
@@ -535,13 +578,7 @@ func ensureRequestsIdentityColumns(ctx context.Context, db *sql.DB, log *slog.Lo
 			return fmt.Errorf("capture: scan requests identity column: %w", err)
 		}
 
-		if name == "conversation_id" {
-			hasConversationID = true
-		}
-
-		if name == "conversation_source" {
-			hasConversationSource = true
-		}
+		existingColumns[name] = true
 	}
 
 	if err := rows.Err(); err != nil {
@@ -549,23 +586,22 @@ func ensureRequestsIdentityColumns(ctx context.Context, db *sql.DB, log *slog.Lo
 		return fmt.Errorf("capture: inspect requests identity columns: %w", err)
 	}
 
-	if !hasConversationID {
-		if _, err := db.ExecContext(
-			ctx,
-			`ALTER TABLE requests ADD COLUMN conversation_id TEXT NOT NULL DEFAULT ''`,
-		); err != nil {
-			log.WarnContext(ctx, "mitm.capture.add_conversation_id_column_failed", "err", err)
-			return fmt.Errorf("capture: add conversation_id column: %w", err)
+	for _, column := range addedRequestColumns {
+		if existingColumns[column.name] {
+			continue
 		}
-	}
 
-	if !hasConversationSource {
-		if _, err := db.ExecContext(
-			ctx,
-			`ALTER TABLE requests ADD COLUMN conversation_source TEXT NOT NULL DEFAULT ''`,
-		); err != nil {
-			log.WarnContext(ctx, "mitm.capture.add_conversation_source_column_failed", "err", err)
-			return fmt.Errorf("capture: add conversation_source column: %w", err)
+		if _, err := db.ExecContext(ctx, column.statement); err != nil {
+			log.WarnContext(
+				ctx,
+				"mitm.capture.add_requests_column_failed",
+				"column",
+				column.name,
+				"err",
+				err,
+			)
+
+			return fmt.Errorf("capture: add requests column %s: %w", column.name, err)
 		}
 	}
 
@@ -659,107 +695,19 @@ func (s *Store) drain(ctx context.Context) {
 // transaction rolled back, so the writer goroutine never propagates an error.
 func (s *Store) insert(ctx context.Context, queued queuedRecord) {
 	rec := queued.record
+	if !s.selectSegment(ctx, rec) {
+		return
+	}
+
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		s.log.WarnContext(ctx, "mitm.capture.tx_begin_failed", "err", err)
 		return
 	}
 
-	requestSQL, requestArgs, err := sq.Insert("requests").
-		Columns(
-			"ts",
-			"client",
-			"provider",
-			"concern",
-			"host",
-			"method",
-			"path",
-			"status",
-			"request_id",
-			"upstream_request_id",
-			"session_id",
-			"conversation_id",
-			"conversation_source",
-			"trace_id",
-			"req_headers",
-			"resp_headers",
-			"req_content_type",
-			"resp_content_type",
-			"req_bytes",
-			"resp_bytes",
-			"duration_ms",
-		).
-		Values(
-			rec.Timestamp.UnixNano(),
-			rec.Client,
-			rec.Provider,
-			rec.Concern,
-			rec.Host,
-			rec.Method,
-			rec.Path,
-			rec.Status,
-			rec.RequestID,
-			rec.UpstreamRequestID,
-			rec.SessionID,
-			rec.ConversationID,
-			rec.ConversationSource,
-			rec.TraceID,
-			encodeHeaders(rec.RequestHeaders),
-			encodeHeaders(rec.ResponseHeaders),
-			rec.RequestType,
-			rec.ResponseType,
-			queued.requestBytes,
-			queued.responseBytes,
-			rec.Duration.Milliseconds(),
-		).
-		ToSql()
-	if err != nil {
+	rowID, ok := s.insertRequestRow(ctx, tx, queued)
+	if !ok {
 		_ = tx.Rollback()
-		s.log.WarnContext(
-			ctx,
-			"mitm.capture.build_request_insert_failed",
-			"host",
-			rec.Host,
-			"path",
-			rec.Path,
-			"err",
-			err,
-		)
-
-		return
-	}
-
-	res, err := tx.ExecContext(ctx, requestSQL, requestArgs...)
-	if err != nil {
-		_ = tx.Rollback()
-		s.log.WarnContext(
-			ctx,
-			"mitm.capture.insert_request_failed",
-			"host",
-			rec.Host,
-			"path",
-			rec.Path,
-			"err",
-			err,
-		)
-
-		return
-	}
-
-	rowID, err := res.LastInsertId()
-	if err != nil {
-		_ = tx.Rollback()
-		s.log.WarnContext(
-			ctx,
-			"mitm.capture.last_insert_id_failed",
-			"host",
-			rec.Host,
-			"path",
-			rec.Path,
-			"err",
-			err,
-		)
-
 		return
 	}
 
@@ -795,16 +743,7 @@ func (s *Store) insert(ctx context.Context, queued queuedRecord) {
 	}
 
 	if err := tx.Commit(); err != nil {
-		s.log.WarnContext(
-			ctx,
-			"mitm.capture.commit_failed",
-			"host",
-			rec.Host,
-			"path",
-			rec.Path,
-			"err",
-			err,
-		)
+		s.logExchangeFailure(ctx, "mitm.capture.commit_failed", rec, err)
 	}
 }
 
@@ -1058,6 +997,84 @@ func (s *Store) Close(ctx context.Context, reason string) error {
 	return nil
 }
 
+func (s *Store) insertRequestRow(
+	ctx context.Context,
+	tx *sql.Tx,
+	queued queuedRecord,
+) (int64, bool) {
+	rec := queued.record
+	requestSQL, requestArgs, err := sq.Insert("requests").
+		Columns(
+			"ts",
+			"client",
+			"provider",
+			"concern",
+			"host",
+			"method",
+			"path",
+			"status",
+			"request_id",
+			"upstream_request_id",
+			"session_id",
+			"conversation_id",
+			"conversation_source",
+			"trace_id",
+			"req_headers",
+			"resp_headers",
+			"req_content_type",
+			"resp_content_type",
+			"req_bytes",
+			"resp_bytes",
+			"duration_ms",
+		).
+		Values(
+			rec.Timestamp.UnixNano(),
+			rec.Client,
+			rec.Provider,
+			rec.Concern,
+			rec.Host,
+			rec.Method,
+			rec.Path,
+			rec.Status,
+			rec.RequestID,
+			rec.UpstreamRequestID,
+			rec.SessionID,
+			rec.ConversationID,
+			rec.ConversationSource,
+			rec.TraceID,
+			encodeHeaders(rec.RequestHeaders),
+			encodeHeaders(rec.ResponseHeaders),
+			rec.RequestType,
+			rec.ResponseType,
+			queued.requestBytes,
+			queued.responseBytes,
+			rec.Duration.Milliseconds(),
+		).
+		ToSql()
+	if err != nil {
+		s.logExchangeFailure(ctx, "mitm.capture.build_request_insert_failed", rec, err)
+		return 0, false
+	}
+
+	res, err := tx.ExecContext(ctx, requestSQL, requestArgs...)
+	if err != nil {
+		s.logExchangeFailure(ctx, "mitm.capture.insert_request_failed", rec, err)
+		return 0, false
+	}
+
+	rowID, err := res.LastInsertId()
+	if err != nil {
+		s.logExchangeFailure(ctx, "mitm.capture.last_insert_id_failed", rec, err)
+		return 0, false
+	}
+
+	return rowID, true
+}
+
+func (s *Store) logExchangeFailure(ctx context.Context, event string, rec Record, err error) {
+	s.log.WarnContext(ctx, event, "host", rec.Host, "path", rec.Path, "err", err)
+}
+
 func (s *Store) closeReadHandles(ctx context.Context, reason string) {
 	for _, handle := range []*sql.DB{s.rdb, s.stateRDB, s.legacyRDB} {
 		if handle == nil {
@@ -1078,30 +1095,20 @@ func (s *Store) closeReadHandles(ctx context.Context, reason string) {
 }
 
 func (s *Store) openCaptureWriter(ctx context.Context, timings *openTimings) error {
-	db, err := sql.Open("sqlite3", writerDSN(s.cfg.DBPath))
+	hour := s.currentHour()
+	db, path, err := s.openSegment(ctx, hour, timings)
 	if err != nil {
-		s.log.WarnContext(ctx, "mitm.capture.open_writer_failed", "err", err)
-		return fmt.Errorf("capture: open sqlite %s: %w", s.cfg.DBPath, err)
-	}
-
-	db.SetMaxOpenConns(1)
-	if err := applyCaptureSchema(ctx, db, s.log, timings); err != nil {
-		_ = db.Close()
 		return err
 	}
 
-	if err := os.Chmod(s.cfg.DBPath, dbFileMode); err != nil {
-		s.log.WarnContext(ctx, "mitm.capture.chmod_failed", "path", s.cfg.DBPath, "err", err)
-	}
-
-	s.db = db
+	s.useSegment(ctx, db, hour, path)
 	if err := timings.measure(
 		"read_initial_cutoff",
 		func() error {
 			return db.QueryRowContext(ctx, retentionInitialCutoffSQL).Scan(&s.initialRequestID)
 		},
 	); err != nil {
-		s.db = nil
+		s.clearSegment()
 		_ = db.Close()
 
 		s.log.WarnContext(ctx, "mitm.capture.read_initial_cutoff_failed", "err", err)
@@ -1116,7 +1123,7 @@ func (s *Store) openCaptureWriter(ctx context.Context, timings *openTimings) err
 				return s.prepareRetention(ctx)
 			},
 		); err != nil {
-			s.db = nil
+			s.clearSegment()
 			_ = db.Close()
 
 			return err
