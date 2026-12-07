@@ -1434,9 +1434,49 @@ func TestExportDestinationPathUsesExplicitMCPOutput(t *testing.T) {
 	}
 }
 
-func TestWriteCLIExportFileConfirmationIncludesSize(t *testing.T) {
+func stubExportTranscriptLocal(t *testing.T, exported daemon.ExportResult) {
+	t.Helper()
+	original := exportTranscriptLocal
+	exportTranscriptLocal = func(
+		_ context.Context,
+		_ string,
+		_ conv.ExportOptions,
+	) (daemon.ExportResult, error) {
+		return exported, nil
+	}
+	t.Cleanup(func() { exportTranscriptLocal = original })
+}
+
+func stubExportTokenSpec(t *testing.T, spec *tokencount.Spec) {
+	t.Helper()
+	original := lookupExportTokenSpec
+	lookupExportTokenSpec = func(_ context.Context, _, _ string) (*tokencount.Spec, error) {
+		return spec, nil
+	}
+	t.Cleanup(func() { lookupExportTokenSpec = original })
+}
+
+func renderExportCLIResult(t *testing.T, p exportPayload) string {
+	t.Helper()
+	ctx := withSurface(context.Background(), SurfaceCLI)
+	result, err := runExportTranscriptResult(ctx, p)
+	if err != nil {
+		t.Fatalf("runExportTranscriptResult: %v", err)
+	}
+
+	var out, errOut bytes.Buffer
+	err = renderCLIResult(ctx, &out, &errOut, output.FormatText, resultKindArtifact, result)
+	if err != nil {
+		t.Fatalf("renderCLIResult: %v", err)
+	}
+
+	return out.String()
+}
+
+func TestExportCLIResultConfirmationIncludesSize(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "out.md")
 	body := []byte("alpha\nbeta\n")
+	stubExportTranscriptLocal(t, daemon.ExportResult{Body: body, Tokens: nil, Truncated: false})
 	// The real token lookup builds a conversation index and rescans on a miss. Empty temporary HOME, Clyde XDG, and provider directories confine its reads and writes.
 	roots, err := sandbox.NewRoots()
 	if err != nil {
@@ -1467,10 +1507,8 @@ func TestWriteCLIExportFileConfirmationIncludesSize(t *testing.T) {
 		t.Setenv(name, directory)
 	}
 
-	var out bytes.Buffer
-	sink := NewCLISink(&out)
-	err = writeCLIExportFile(
-		context.Background(),
+	out := renderExportCLIResult(
+		t,
 		exportPayload{
 			ConversationID: "claude:probe",
 			Options: conv.ExportOptions{
@@ -1478,12 +1516,7 @@ func TestWriteCLIExportFileConfirmationIncludesSize(t *testing.T) {
 			},
 			OutputPath: path,
 		},
-		daemon.ExportResult{Body: body, Tokens: nil, Truncated: false},
-		sink,
 	)
-	if err != nil {
-		t.Fatalf("writeCLIExportFile: %v", err)
-	}
 
 	gotBody, err := os.ReadFile(path)
 	if err != nil {
@@ -1503,28 +1536,23 @@ func TestWriteCLIExportFileConfirmationIncludesSize(t *testing.T) {
     chars: 11
     size:  11 B
 `
-	if got := out.String(); got != want {
-		t.Fatalf("write confirmation = %q, want %q", got, want)
+	if out != want {
+		t.Fatalf("write confirmation = %q, want %q", out, want)
 	}
 }
 
-func TestWriteCLIExportFileConfirmationIncludesTokens(t *testing.T) {
+func TestExportCLIResultConfirmationIncludesTokens(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "out.md")
 	body := []byte("alpha\nbeta\n")
 	spec := &tokencount.Spec{
 		Family:   tokencount.FamilyClaude,
 		Settings: tokencount.Settings{SafetyFactor: 1.3},
 	}
-	originalLookup := lookupExportTokenSpec
-	lookupExportTokenSpec = func(_ context.Context, _, _ string) (*tokencount.Spec, error) {
-		return spec, nil
-	}
-	t.Cleanup(func() { lookupExportTokenSpec = originalLookup })
+	stubExportTokenSpec(t, spec)
+	stubExportTranscriptLocal(t, daemon.ExportResult{Body: body, Tokens: nil, Truncated: false})
 
-	var out bytes.Buffer
-	sink := NewCLISink(&out)
-	err := writeCLIExportFile(
-		context.Background(),
+	out := renderExportCLIResult(
+		t,
 		exportPayload{
 			ConversationID: "claude:probe",
 			Options: conv.ExportOptions{
@@ -1532,35 +1560,35 @@ func TestWriteCLIExportFileConfirmationIncludesTokens(t *testing.T) {
 			},
 			OutputPath: path,
 		},
-		daemon.ExportResult{Body: body, Tokens: nil, Truncated: false},
-		sink,
 	)
-	if err != nil {
-		t.Fatalf("writeCLIExportFile: %v", err)
-	}
 
 	requested := []statPair{{label: "format", value: "markdown"}}
 	stats := bodyStats{estimate: spec.Count(string(body)), requested: requested}
 	want := wroteConfirmation(path, body, stats)
-	if got := out.String(); got != want {
-		t.Fatalf("write confirmation = %q, want %q", got, want)
+	if out != want {
+		t.Fatalf("write confirmation = %q, want %q", out, want)
 	}
 }
 
-func TestWriteCLIExportFileConfirmationPrefersExactTokens(t *testing.T) {
+func TestExportCLIResultConfirmationPrefersExactTokens(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "out.md")
 	body := []byte("alpha\nbeta\n")
 	spec := &tokencount.Spec{Family: tokencount.FamilyClaude, Model: "claude-opus-5-5"}
-	originalLookup := lookupExportTokenSpec
-	lookupExportTokenSpec = func(_ context.Context, _, _ string) (*tokencount.Spec, error) {
-		return spec, nil
-	}
-	t.Cleanup(func() { lookupExportTokenSpec = originalLookup })
+	stubExportTokenSpec(t, spec)
 
-	var out bytes.Buffer
 	exact := tokencount.Estimate{Tokenizer: "anthropic count_tokens", Tokens: 5}
-	err := writeCLIExportFile(
-		context.Background(),
+	stubExportTranscriptLocal(
+		t,
+		daemon.ExportResult{
+			Body:      body,
+			Tokens:    &exact,
+			Truncated: true,
+			Original:  &daemon.ExportSize{Lines: 6, Chars: 40, Bytes: 40, Tokens: 12},
+		},
+	)
+
+	out := renderExportCLIResult(
+		t,
 		exportPayload{
 			ConversationID: "claude:probe",
 			Options: conv.ExportOptions{
@@ -1569,17 +1597,7 @@ func TestWriteCLIExportFileConfirmationPrefersExactTokens(t *testing.T) {
 			},
 			OutputPath: path,
 		},
-		daemon.ExportResult{
-			Body:      body,
-			Tokens:    &exact,
-			Truncated: true,
-			Original:  &daemon.ExportSize{Lines: 6, Chars: 40, Bytes: 40, Tokens: 12},
-		},
-		NewCLISink(&out),
 	)
-	if err != nil {
-		t.Fatalf("writeCLIExportFile: %v", err)
-	}
 
 	estimate := spec.Count(string(body))
 	want := "wrote: " + path + `
@@ -1607,8 +1625,49 @@ func TestWriteCLIExportFileConfirmationPrefersExactTokens(t *testing.T) {
     size:     11 B
     tokens:   5 (anthropic count_tokens)
 ` + fmt.Sprintf("    estimate: %d (%s)\n", estimate.Tokens, estimate.Tokenizer)
-	if got := out.String(); got != want {
-		t.Fatalf("write confirmation = %q, want %q", got, want)
+	if out != want {
+		t.Fatalf("write confirmation = %q, want %q", out, want)
+	}
+}
+
+func TestExportTailCLIResultPrintsBodyAndStdoutStats(t *testing.T) {
+	body := []byte("alpha\nbeta\n")
+	exact := tokencount.Estimate{Tokenizer: "anthropic count_tokens", Tokens: 5}
+	stubExportTranscriptLocal(t, daemon.ExportResult{Body: body, Tokens: &exact, Truncated: false})
+	spec := &tokencount.Spec{Family: tokencount.FamilyClaude}
+	stubExportTokenSpec(t, spec)
+
+	var out, errOut bytes.Buffer
+	factory := &cli.Factory{
+		IOStreams: &cli.IOStreams{In: &bytes.Buffer{}, Out: &out, Err: &errOut},
+	}
+	root := rootWithChild(exportTailOp().cobraCommand(factory))
+	root.SetArgs([]string{"tail", "claude:probe", "--last-n", "5"})
+	if err := root.Execute(); err != nil {
+		t.Fatalf("execute: %v", err)
+	}
+
+	if !bytes.Equal(out.Bytes(), body) {
+		t.Fatalf("stdout = %q, want body %q", out.String(), body)
+	}
+
+	estimate := spec.Count(string(body))
+	want := `wrote: stdout
+  requested
+    format:              markdown
+    whitespace:          dense
+    include_compactions: 0
+    last_n:              5
+    only:                chat, tools
+
+  final
+    lines:    2
+    chars:    11
+    size:     11 B
+    tokens:   5 (anthropic count_tokens)
+` + fmt.Sprintf("    estimate: %d (%s)\n", estimate.Tokens, estimate.Tokenizer)
+	if got := errOut.String(); got != want {
+		t.Fatalf("stderr = %q, want %q", got, want)
 	}
 }
 

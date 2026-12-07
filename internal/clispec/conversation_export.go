@@ -380,7 +380,7 @@ func exportTranscriptOp() Operation[exportInput, exportPayload] {
 				Stdout:         stdout,
 			}, nil
 		},
-		Run:       runExportTranscript,
+		Run:       nil,
 		runResult: runExportTranscriptResult,
 	}
 }
@@ -494,7 +494,7 @@ func runExportTranscriptResult(ctx context.Context, p exportPayload) (Result, er
 	var exported daemon.ExportResult
 	var err error
 	if surfaceFromContext(ctx) == SurfaceCLI {
-		exported, err = daemon.ExportTranscriptLocal(ctx, p.ConversationID, p.Options)
+		exported, err = exportTranscriptLocal(ctx, p.ConversationID, p.Options)
 	} else {
 		exported, err = daemon.ExportTranscript(ctx, p.ConversationID, p.Options)
 	}
@@ -612,7 +612,7 @@ func exportTailOp() Operation[exportTailInput, exportTailPayload] {
 		Name:       Name{Canonical: "export_tail", CLIOverride: "tail"},
 		Group:      nil,
 		Surfaces:   SurfaceSet{CLI: true, MCP: false},
-		outputKind: 0,
+		outputKind: resultKindArtifact,
 		Short:      "Export the latest conversation messages.",
 		Long:       "Export the latest visible messages from compaction segment 0 as dense Markdown with chat text and tool summaries.",
 		Examples: []string{
@@ -666,12 +666,8 @@ func exportTailOp() Operation[exportTailInput, exportTailPayload] {
 				},
 			}, nil
 		},
-		Run: func(
-			ctx context.Context,
-			p exportTailPayload,
-			surface Surface,
-			sink ResultSink,
-		) error {
+		Run: nil,
+		runResult: func(ctx context.Context, p exportTailPayload) (Result, error) {
 			payload := exportPayload{
 				ConversationID: p.ConversationID,
 				Options:        p.Options,
@@ -679,131 +675,9 @@ func exportTailOp() Operation[exportTailInput, exportTailPayload] {
 				Stdout:         true,
 			}
 
-			return runExportTranscript(ctx, payload, surface, sink)
+			return runExportTranscriptResult(ctx, payload)
 		},
-		runResult: nil,
 	}
-}
-
-func runExportTranscript(
-	ctx context.Context,
-	p exportPayload,
-	surface Surface,
-	sink ResultSink,
-) error {
-	var exported daemon.ExportResult
-	var err error
-	if surface == SurfaceCLI {
-		exported, err = daemon.ExportTranscriptLocal(ctx, p.ConversationID, p.Options)
-	} else {
-		exported, err = daemon.ExportTranscript(ctx, p.ConversationID, p.Options)
-	}
-
-	if err != nil {
-		return conversationLookupError(
-			p.ConversationID,
-			logFail(ctx, surface, "export_failed", "export transcript", err),
-		)
-	}
-
-	if surface == SurfaceCLI {
-		return writeCLIExportBody(ctx, p, exported, sink)
-	}
-
-	if err := sink.Bytes(exported.Body); err != nil {
-		slog.WarnContext(
-			ctx,
-			"mcp.conversation.export_write_failed",
-			"concern",
-			"mcp.server.context",
-			"component",
-			"mcpserver",
-			"err",
-			err,
-		)
-
-		return fmt.Errorf("export transcript: write MCP body: %w", err)
-	}
-
-	return nil
-}
-
-func writeCLIExportBody(
-	ctx context.Context,
-	p exportPayload,
-	exported daemon.ExportResult,
-	sink ResultSink,
-) error {
-	if p.Stdout {
-		if err := sink.RawBytes(exported.Body); err != nil {
-			slog.WarnContext(
-				ctx,
-				"cli.conversation.export_stdout_write_failed",
-				"concern",
-				"cli.conversation",
-				"component",
-				"cli",
-				"err",
-				err,
-			)
-
-			return fmt.Errorf("export transcript: write stdout: %w", err)
-		}
-
-		return nil
-	}
-
-	return writeCLIExportFile(ctx, p, exported, sink)
-}
-
-func writeCLIExportFile(
-	ctx context.Context,
-	p exportPayload,
-	exported daemon.ExportResult,
-	sink ResultSink,
-) error {
-	body := exported.Body
-	path, err := exportDestinationPath(ctx, p)
-	if err != nil {
-		slog.WarnContext(
-			ctx,
-			"clispec.export_destination_invalid",
-			"concern",
-			"cli.conversation",
-			"component",
-			"clispec",
-			"err",
-			err,
-		)
-
-		return fmt.Errorf("select export destination: %w", err)
-	}
-
-	if err := sink.WriteFile(path, body); err != nil {
-		slog.WarnContext(
-			ctx,
-			"cli.conversation.export_write_failed",
-			"concern",
-			"cli.conversation",
-			"component",
-			"cli",
-			"path",
-			path,
-			"err",
-			err,
-		)
-
-		return fmt.Errorf("export transcript: write output %s: %w", path, err)
-	}
-
-	spec := exportTokenSpec(ctx, p.ConversationID, p.Options.TokenModel)
-	if err := sink.Text(
-		wroteConfirmation(path, body, exportStats(exported, spec, p.Options)),
-	); err != nil {
-		return fmt.Errorf("export transcript: write confirmation: %w", err)
-	}
-
-	return nil
 }
 
 func defaultExportOutputPath(conversationID string, format conv.ExportFormat) string {
@@ -864,6 +738,8 @@ func exportExtension(format conv.ExportFormat) string {
 }
 
 var lookupExportTokenSpec = daemon.ExportTokenSpec
+
+var exportTranscriptLocal = daemon.ExportTranscriptLocal
 
 func exportTokenSpec(ctx context.Context, conversationID, tokenModel string) *tokencount.Spec {
 	spec, err := lookupExportTokenSpec(ctx, conversationID, tokenModel)
