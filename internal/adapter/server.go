@@ -101,7 +101,7 @@ func (s *Server) ApplyConfig(newCfg config.AdapterConfig) error {
 		return fmt.Errorf("adapter apply config: %w", err)
 	}
 
-	s.registry.Store(registry)
+	s.setConfigRegistry(registry)
 	s.log.Info(
 		"adapter.config.applied",
 		"concern",
@@ -137,8 +137,9 @@ type Server struct {
 	// registry is the config-derived model registry, held behind an atomic
 	// pointer so an in-process config apply can swap it for the next request
 	// while in-flight requests keep the registry they loaded. Read via
-	// modelRegistry; swapped by ApplyConfig.
+	// modelRegistry; swapped by ApplyConfig and SetDiscoveredModels.
 	registry atomic.Pointer[Registry]
+	catalog  *modelCatalog
 	// egressRegistry tracks every in-flight outbound provider call
 	// (Anthropic Messages HTTP, Codex Responses websocket, retry
 	// attempts) so Shutdown can drain or force-close them under the
@@ -193,15 +194,8 @@ func New(
 		baseLog.With("subcomponent", "adapter"),
 		slogger.ConcernAdapterChatDispatch,
 	)
-	runtimeLogging := deps.RuntimeLogging
-	if runtimeLogging == nil {
-		runtimeLogging = NewRuntimeLogging(logging)
-	}
-
-	maxConcurrent := cfg.MaxConcurrent
-	if maxConcurrent <= 0 {
-		maxConcurrent = DefaultMaxConcurrent
-	}
+	runtimeLogging := adapterRuntimeLogging(deps, logging)
+	maxConcurrent := adapterMaxConcurrent(cfg)
 
 	token, err := resolveServerToken(cfg)
 	if err != nil {
@@ -239,6 +233,7 @@ func New(
 		logging:        logging,
 		runtimeLogging: runtimeLogging,
 		registry:       atomic.Pointer[Registry]{},
+		catalog:        newModelCatalog(),
 		egressRegistry: egressReg,
 		sem:            make(chan struct{}, maxConcurrent),
 		token:          token,
@@ -260,7 +255,7 @@ func New(
 		ingress:              newServerIngress(),
 		compactionV2:         adaptercodex.NewRawResponsesCompactionV2Registry(nil),
 	}
-	s.registry.Store(registry)
+	s.setConfigRegistry(registry)
 	s.providerRegistry = adapterprovider.NewRegistry()
 	probeCfg := config.NewConfigWithDefaults()
 	probeCfg.Logging = logging
@@ -281,6 +276,22 @@ func New(
 	s.mux = s.routes()
 
 	return s, nil
+}
+
+func adapterRuntimeLogging(deps Deps, logging config.LoggingConfig) *RuntimeLogging {
+	if deps.RuntimeLogging != nil {
+		return deps.RuntimeLogging
+	}
+
+	return NewRuntimeLogging(logging)
+}
+
+func adapterMaxConcurrent(cfg config.AdapterConfig) int {
+	if cfg.MaxConcurrent > 0 {
+		return cfg.MaxConcurrent
+	}
+
+	return DefaultMaxConcurrent
 }
 
 func resolveServerToken(cfg config.AdapterConfig) (string, error) {
@@ -437,6 +448,29 @@ func (s *Server) registerAnthropicProvider(
 		slog.String("concern", "adapter.providers.anthropic.oauth"),
 		slog.Int("max_concurrent", maxConcurrent),
 	)
+
+	modelLister, err := anthropic.NewModelLister(
+		s.anthr,
+		s.httpClient,
+		cfg.Anthropic.OAuth.AnthropicBeta,
+	)
+	if err != nil {
+		s.log.WarnContext(
+			ctx,
+			"adapter.models.discovery_unavailable",
+			"concern",
+			slogger.ConcernAdapterModelsCatalog,
+			"provider",
+			adapterresolver.ProviderAnthropic.String(),
+			"err",
+			err,
+		)
+
+		return
+	}
+
+	s.catalog.lister = modelLister
+	s.catalog.provider = adapterresolver.ProviderAnthropic.String()
 }
 
 // codexProviderOptionsWithRegistry builds the codex provider's startup
