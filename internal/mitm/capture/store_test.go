@@ -550,6 +550,52 @@ func TestRecordBeforeStartWriterPersistsAfterStart(t *testing.T) {
 	}
 }
 
+func TestWriteLoopKeepsRecordingAfterStartContextEnds(t *testing.T) {
+	const recordCount = 5
+
+	path := filepath.Join(t.TempDir(), "capture.db")
+	store, err := Open(context.Background(), Config{DBPath: path}, nil)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+
+	t.Cleanup(func() { _ = store.Close(context.Background(), "test cleanup") })
+
+	workerContext, cancel := context.WithCancel(context.Background())
+	if err := store.StartWriter(workerContext); err != nil {
+		t.Fatalf("StartWriter: %v", err)
+	}
+
+	cancel()
+
+	for i := range recordCount {
+		store.Record(Record{
+			Timestamp: time.Now(),
+			Client:    "cursor",
+			Host:      "api.anthropic.com",
+			Method:    "POST",
+			Path:      "/v1/messages",
+			Status:    200,
+			RequestID: "req-after-cancel-" + strconv.Itoa(i),
+		})
+	}
+
+	if err := store.Close(context.Background(), "test"); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+
+	verifier := openVerifier(t, path)
+
+	var count int
+	if err := verifier.QueryRow(`SELECT count(*) FROM requests`).Scan(&count); err != nil {
+		t.Fatalf("count requests: %v", err)
+	}
+
+	if count != recordCount {
+		t.Fatalf("requests rows = %d, want %d", count, recordCount)
+	}
+}
+
 func TestStartWriterOnCurrentSchemaDoesNotWaitForWriter(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "capture.db")
 	first := openTestStore(t, Config{DBPath: path, InitializeRetention: false})

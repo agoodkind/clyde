@@ -102,3 +102,36 @@ func TestAwaitPredecessorExitReturnsTrueWhenChildrenUnsupported(t *testing.T) {
 		t.Fatal("awaitPredecessorExit = false, want true when children is unsupported")
 	}
 }
+
+func TestAwaitPredecessorExitWaitsWhenSupervisorPIDInvalid(t *testing.T) {
+	ticks := make(chan time.Time, 1)
+	ticks <- time.Time{}
+	supervisorPIDs := make(chan int, 2)
+	supervisorPIDs <- 0
+	supervisorPIDs <- predecessorTestSupervisorPID
+	probe := predecessorProbe{
+		supervisorPID: func(context.Context) (int, bool, error) {
+			return <-supervisorPIDs, true, nil
+		},
+		children: func(pid int) ([]int, error) {
+			if pid <= 0 {
+				return nil, nil
+			}
+
+			return []int{predecessorTestSelfPID}, nil
+		},
+		selfPID:  predecessorTestSelfPID,
+		ticks:    ticks,
+		deadline: nil,
+	}
+
+	result := startPredecessorWait(probe)
+
+	if exited := <-result; !exited {
+		t.Fatal("awaitPredecessorExit = false, want true after a valid supervisor pid")
+	}
+
+	if remaining := len(supervisorPIDs); remaining != 0 {
+		t.Fatalf("unread supervisor pids = %d, want 0", remaining)
+	}
+}

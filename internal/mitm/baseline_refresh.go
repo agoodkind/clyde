@@ -153,12 +153,6 @@ func initializeBaseline(
 	outcome.Created = true
 	outcome.Updated = true
 	outcome.Summary = "initialized baseline for upstream=" + outcome.Upstream
-	store.RecordCheck(capture.DriftCheck{
-		Timestamp: outcome.StartedAt,
-		Upstream:  outcome.Upstream,
-		Diverged:  false,
-		Summary:   outcome.Summary,
-	})
 	report := DiffReport{
 		Upstream:       outcome.Upstream,
 		MissingFlavors: nil,
@@ -166,8 +160,18 @@ func initializeBaseline(
 		FlavorReports:  nil,
 	}
 	err := putBaseline(ctx, store, outcome.Upstream, candidate, report, outcome.StartedAt)
+	if err != nil {
+		return skipUnstartedWriter(outcome, err)
+	}
 
-	return skipUnstartedWriter(outcome, err)
+	store.RecordCheck(capture.DriftCheck{
+		Timestamp: outcome.StartedAt,
+		Upstream:  outcome.Upstream,
+		Diverged:  false,
+		Summary:   outcome.Summary,
+	})
+
+	return outcome, nil
 }
 
 func skipUnstartedWriter(

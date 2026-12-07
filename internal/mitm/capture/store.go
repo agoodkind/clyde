@@ -310,19 +310,20 @@ func (s *Store) StartWriter(ctx context.Context) error {
 
 	timings.log(ctx, s.log, s.cfg.DBPath)
 
+	loopContext := context.WithoutCancel(ctx)
 	s.wg.Add(1)
 	go func() {
 		defer func() {
 			if r := recover(); r != nil {
 				s.log.ErrorContext(
-					ctx,
+					loopContext,
 					"mitm.capture.write_loop_panic",
 					"err",
 					fmt.Errorf("panic: %v", r),
 				)
 			}
 		}()
-		s.writeLoop(ctx)
+		s.writeLoop(loopContext)
 	}()
 
 	s.writerReady.Store(true)

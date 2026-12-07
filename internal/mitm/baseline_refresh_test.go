@@ -2,10 +2,13 @@ package mitm
 
 import (
 	"context"
+	"database/sql"
 	"net/http"
+	"path/filepath"
 	"testing"
 
 	"goodkind.io/clyde/internal/config"
+	"goodkind.io/clyde/internal/mitm/capture"
 )
 
 // seedClaudeShape records one claude drift shape into store via the proxy's
@@ -241,5 +244,66 @@ func TestRefreshBaselineRequiresUpstreamAndStore(t *testing.T) {
 		BaselineRefreshOptions{Upstream: "claude-code"},
 	); err == nil {
 		t.Fatal("want error when store is nil")
+	}
+}
+
+func TestRefreshBaselineBeforeWriterStartsSkipsBaselineAndCheck(t *testing.T) {
+	ctx := context.Background()
+	dbPath := filepath.Join(t.TempDir(), "capture.db")
+	seeded, err := capture.Open(ctx, capture.Config{DBPath: dbPath}, nil)
+	if err != nil {
+		t.Fatalf("open seeded store: %v", err)
+	}
+
+	if err := seeded.StartWriter(ctx); err != nil {
+		t.Fatalf("start seeded writer: %v", err)
+	}
+
+	if err := insertSeedShapes(ctx, seeded, testBuiltinSeed(), "claude-code"); err != nil {
+		t.Fatalf("insert seed shapes: %v", err)
+	}
+
+	if err := seeded.Close(ctx, "test"); err != nil {
+		t.Fatalf("close seeded store: %v", err)
+	}
+
+	store, err := capture.Open(ctx, capture.Config{DBPath: dbPath}, nil)
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+
+	t.Cleanup(func() { _ = store.Close(ctx, "test cleanup") })
+
+	outcome, err := RefreshBaseline(ctx, store, BaselineRefreshOptions{Upstream: "claude-code"})
+	if err != nil {
+		t.Fatalf("RefreshBaseline before StartWriter: %v", err)
+	}
+
+	if outcome.Created || outcome.Updated {
+		t.Fatalf("Created=%v Updated=%v want both false", outcome.Created, outcome.Updated)
+	}
+
+	if err := store.StartWriter(ctx); err != nil {
+		t.Fatalf("StartWriter: %v", err)
+	}
+
+	if err := store.Close(ctx, "test"); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+
+	verifier, err := sql.Open("sqlite3", "file:"+dbPath+"?_busy_timeout=5000")
+	if err != nil {
+		t.Fatalf("open verifier: %v", err)
+	}
+
+	t.Cleanup(func() { _ = verifier.Close() })
+
+	var checkCount int
+	if err := verifier.QueryRow(`SELECT count(*) FROM drift_checks`).Scan(&checkCount); err != nil {
+		t.Fatalf("count drift checks: %v", err)
+	}
+
+	if checkCount != 0 {
+		t.Fatalf("drift checks = %d, want 0 when the baseline was not written", checkCount)
 	}
 }

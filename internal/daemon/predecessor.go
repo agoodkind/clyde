@@ -63,11 +63,30 @@ func predecessorExited(ctx context.Context, log *slog.Logger, probe predecessorP
 		return true
 	}
 
+	if supervisorPID <= 0 {
+		log.WarnContext(
+			ctx,
+			"daemon.predecessor_supervisor_pid_invalid",
+			"concern",
+			"process.daemon.lifecycle",
+			"component",
+			"daemon",
+			"supervisor_pid",
+			supervisorPID,
+		)
+
+		return false
+	}
+
 	children, err := probe.children(supervisorPID)
 	if err != nil {
 		log.WarnContext(
 			ctx,
 			"daemon.predecessor_query_failed",
+			"concern",
+			"process.daemon.lifecycle",
+			"component",
+			"daemon",
 			"supervisor_pid",
 			supervisorPID,
 			"err",
@@ -104,7 +123,9 @@ func awaitSupervisedPredecessorExit(
 	defer ticker.Stop()
 
 	probe := predecessorProbe{
-		supervisorPID: supervisorProcessID,
+		supervisorPID: func(queryContext context.Context) (int, bool, error) {
+			return supervisorProcessID(queryContext, log)
+		},
 		children: func(pid int) ([]int, error) {
 			return childProcessIDs(ctx, pid)
 		},
@@ -116,7 +137,7 @@ func awaitSupervisedPredecessorExit(
 	return awaitPredecessorExit(ctx, log, probe)
 }
 
-func supervisorProcessID(ctx context.Context) (int, bool, error) {
+func supervisorProcessID(ctx context.Context, log *slog.Logger) (int, bool, error) {
 	socket := os.Getenv(daemonsupervisor.EnvSupervisorSocket)
 	if socket == "" {
 		return 0, false, nil
@@ -125,9 +146,13 @@ func supervisorProcessID(ctx context.Context) (int, bool, error) {
 	status, err := daemonsupervisor.RequestStatus(ctx, socket)
 	if err != nil {
 		if ctx.Err() == nil {
-			slog.WarnContext(
+			log.WarnContext(
 				ctx,
 				"daemon.predecessor_supervisor_query_failed",
+				"concern",
+				"process.daemon.lifecycle",
+				"component",
+				"daemon",
 				"socket",
 				socket,
 				"err",
