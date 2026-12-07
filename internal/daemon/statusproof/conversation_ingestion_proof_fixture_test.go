@@ -9,7 +9,6 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -47,8 +46,7 @@ const (
 
 	ingestionProofReplacedTextStaysStored = true
 
-	ingestionProofGrowthWindow       = time.Minute
-	ingestionProofUnreadableDeferral = 15 * time.Second
+	ingestionProofGrowthWindow = time.Minute
 
 	ingestionProofSearchLimit    = 20
 	ingestionProofListLimit      = 50
@@ -82,7 +80,6 @@ type ingestionProofDaemon struct {
 	projectDir string
 	stagingDir string
 	stop       func()
-	clockShift *atomic.Int64
 	refresh    chan daemon.ConversationPassRequest
 	sync       chan daemon.ConversationPassRequest
 }
@@ -182,7 +179,6 @@ func startIngestionProofFixture(
 	proof := ingestionProofDaemon{
 		projectDir: filepath.Join(home, ".claude", "projects", "-repo"),
 		stagingDir: filepath.Join(roots.Base, "staging"),
-		clockShift: new(atomic.Int64),
 	}
 	directories := []string{proof.projectDir, proof.stagingDir}
 	t.Setenv("HOME", home)
@@ -236,14 +232,8 @@ func startIngestionProofFixture(
 
 func (proof ingestionProofDaemon) start(t *testing.T) func() {
 	t.Helper()
-	ctx := daemon.WithIngestionClock(
+	ctx := daemon.WithConversationPassRequests(
 		t.Context(),
-		func() time.Time {
-			return time.Now().Add(time.Duration(proof.clockShift.Load()))
-		},
-	)
-	ctx = daemon.WithConversationPassRequests(
-		ctx,
 		proof.refresh,
 		func(backend config.ConversationSemanticBackend) <-chan daemon.ConversationPassRequest {
 			if backend == config.ConversationSemanticBackendLocal {
@@ -264,14 +254,13 @@ func (proof ingestionProofDaemon) refreshIndex(t *testing.T) {
 
 func (proof ingestionProofDaemon) syncIndex(t *testing.T) {
 	t.Helper()
-	proof.clockShift.Add(int64(time.Second))
 	localtest.RunConversationPass(t, proof.sync)
 }
 
 func runIngestionProofDaemon(t *testing.T) func() {
 	t.Helper()
 
-	return runIngestionProofDaemonWithContext(t, context.Background())
+	return runIngestionProofDaemonWithContext(t, t.Context())
 }
 
 func runIngestionProofDaemonWithContext(t *testing.T, parent context.Context) func() {

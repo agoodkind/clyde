@@ -83,10 +83,12 @@ func TestOutboundHeadersMatchClaudeCLIInteractiveFlavor(t *testing.T) {
 		t.Fatalf("load baseline flavors: %v", err)
 	}
 
-	flavor, err := selectInteractiveFlavor(loaded, req.FeatureVector)
+	selection, err := selectInteractiveFlavor(loaded, req.FeatureVector, nil)
 	if err != nil {
 		t.Fatalf("selectInteractiveFlavor: %v", err)
 	}
+
+	flavor := selection.flavor
 
 	if v := got.Get("User-Agent"); v != flavor.UserAgent {
 		t.Errorf("User-Agent = %q, want %q", v, flavor.UserAgent)
@@ -134,10 +136,16 @@ func TestFeatureAwareFlavorSelectionMatchesModelBeforeFlags(t *testing.T) {
 		t.Fatalf("Load: %v", err)
 	}
 
-	flavor, err := selectInteractiveFlavor(loaded, testWireFlavorFeatureVector(testSonnetModel))
+	selection, err := selectInteractiveFlavor(
+		loaded,
+		testWireFlavorFeatureVector(testSonnetModel),
+		nil,
+	)
 	if err != nil {
 		t.Fatalf("selectInteractiveFlavor: %v", err)
 	}
+
+	flavor := selection.flavor
 
 	if flavor.Slug != testSonnetFlavorSlug {
 		t.Fatalf("selected slug = %q, want %q", flavor.Slug, testSonnetFlavorSlug)

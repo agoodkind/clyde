@@ -73,10 +73,7 @@ func (f *conversationSemanticFreshness) snapshot() conversation.SearchFreshness 
 // still missing from the store, and freshness exists so a thin search result
 // reads as a cold index rather than a true miss. Without this a suppressed
 // conversation would read as fully indexed.
-func (f *conversationSemanticFreshness) publish(
-	stats conversationSemanticSyncStats,
-	completedAt time.Time,
-) {
+func (f *conversationSemanticFreshness) publish(stats conversationSemanticSyncStats) {
 	if f == nil {
 		return
 	}
@@ -91,7 +88,7 @@ func (f *conversationSemanticFreshness) publish(
 		Needed:       stats.needed,
 		Embedded:     embedded,
 		Pending:      pending,
-		LastSyncUnix: completedAt.Unix(),
+		LastSyncUnix: clock.Now().Unix(),
 	}
 }
 
@@ -400,7 +397,6 @@ func startConversationSemanticSync(
 	)
 	worker.freshness = freshness
 	worker.interval = interval
-	worker.now = ingestionClock(ctx)
 	freshness.workerStarted()
 	go func() {
 		defer close(done)
@@ -1093,7 +1089,7 @@ func (w *conversationSemanticSyncWorker) logPass(
 	ctx context.Context,
 	stats conversationSemanticSyncStats,
 ) {
-	w.freshness.publish(stats, w.now())
+	w.freshness.publish(stats)
 	if stats.sentConversations > 0 || stats.failed > 0 || stats.policySkipped > 0 ||
 		stats.failedSuppressed > 0 ||
 		stats.unchangedPinned > 0 {

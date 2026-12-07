@@ -174,7 +174,7 @@ const (
 )
 
 func populateWarningFlags(out *Classification, h http.Header) {
-	status := strings.ToLower(strings.TrimSpace(h.Get("Anthropic-Ratelimit-Unified-Status")))
+	status := unifiedStatus(h)
 	overage := strings.ToLower(
 		strings.TrimSpace(h.Get("Anthropic-Ratelimit-Unified-Overage-Status")),
 	)

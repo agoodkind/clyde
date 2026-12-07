@@ -8,6 +8,16 @@ import (
 	"goodkind.io/clyde/internal/reorienttag"
 )
 
+func framedTranscriptV2(segments []reorienttag.Segment) string {
+	frames := make([]string, len(segments))
+	for index, segment := range segments {
+		frames[index] = reorienttag.EncodeSegmentV2(segment)
+	}
+
+	return v2TranscriptOpen + strings.Join(frames, legacySegmentSeparator) + "\n" +
+		reorienttag.PreCompactionTranscriptClose
+}
+
 // Two source records distinguish a genuine transcript suffix from quoted frame tags.
 func TestResolveV2UsesOriginalRecordsAcrossCompaction(t *testing.T) {
 	t.Parallel()
@@ -27,7 +37,7 @@ func TestResolveV2UsesOriginalRecordsAcrossCompaction(t *testing.T) {
 		"<tools-used-before-summary>",
 		"&lt;tools-used-before-summary>",
 	).Replace(
-		reorienttag.FramedTranscriptV2([]reorienttag.Segment{thought, answer}),
+		framedTranscriptV2([]reorienttag.Segment{thought, answer}),
 	)
 	cut := strings.Index(first, thought.Text)
 	prior := reorienttag.Segment{
@@ -35,7 +45,7 @@ func TestResolveV2UsesOriginalRecordsAcrossCompaction(t *testing.T) {
 		Kind: reorienttag.SegmentKindChat,
 		Text: first[cut:],
 	}
-	second := reorienttag.FramedTranscriptV2([]reorienttag.Segment{prior, thought})
+	second := framedTranscriptV2([]reorienttag.Segment{prior, thought})
 	second = strings.ReplaceAll(second, "\n\n\n", "\n\n")
 	thinkingRow := `{"uuid":"thought","type":"assistant","message":{"role":"assistant","content":[{"type":"thinking","thinking":` + strconv.Quote(
 		thought.Text,

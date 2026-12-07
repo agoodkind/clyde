@@ -1171,17 +1171,14 @@ func TestConversationSemanticFreshnessEmbeddedIsCumulativeCoverage(t *testing.T)
 	// The engine knows 1539 conversations and still needs 66; this pass sent 10
 	// of them as 3200 documents. Embedded must report cumulative conversation
 	// coverage (manifest - needed = 1473), not the per-pass document count.
-	freshness.publish(
-		conversationSemanticSyncStats{
-			manifest:          1539,
-			needed:            66,
-			sentConversations: 10,
-			documents:         3200,
-			deferred:          0,
-			failed:            0,
-		},
-		time.Now(),
-	)
+	freshness.publish(conversationSemanticSyncStats{
+		manifest:          1539,
+		needed:            66,
+		sentConversations: 10,
+		documents:         3200,
+		deferred:          0,
+		failed:            0,
+	})
 
 	got := freshness.snapshot()
 	if got.Embedded != 1539-66 {

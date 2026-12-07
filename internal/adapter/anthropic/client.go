@@ -17,6 +17,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"goodkind.io/clyde/internal/adapter/wireflags"
@@ -57,7 +58,13 @@ func New(httpClient *http.Client, source OAuthSource, cfg Config) *Client {
 		httpClient = &http.Client{Timeout: 10 * time.Minute}
 	}
 
-	return &Client{http: httpClient, oauth: source, cfg: cfg, flavorLoader: newWireFlavorsLoader()}
+	return &Client{
+		http:         httpClient,
+		oauth:        source,
+		cfg:          cfg,
+		flavorLoader: newWireFlavorsLoader(),
+		modelLines:   atomic.Pointer[map[string]string]{},
+	}
 }
 
 // SystemPromptPrefix returns the configured prefix so callers
@@ -225,34 +232,10 @@ func (c *Client) do(ctx context.Context, req Request) (*http.Response, error) {
 	}
 
 	if err != nil {
-		logResponse(
-			ctx,
-			slog.LevelError,
-			"anthropic.messages.post_failed",
-			responseEvent{
-				Subcomponent:  "anthropic",
-				Model:         req.Model,
-				Status:        0,
-				RequestID:     "",
-				RequestBytes:  len(body),
-				ResponseBytes: 0,
-				DurationMs:    clock.Since(postStarted).Milliseconds(),
-				RateLimits:    nil,
-				RetryAfter:    "",
-				Err:           err.Error(),
-			},
-		)
-
-		return nil, &UpstreamError{
-			Classification: Classify(nil, err),
-			Status:         0,
-			Message:        fmt.Sprintf("post /v1/messages: %v", err),
-			Cause:          err,
-			ErrorType:      ErrorKindNone,
-		}
+		return nil, postFailedError(ctx, req.Model, len(body), postStarted, err)
 	}
 
-	resp, postStarted = c.maybeRetryOn401(ctx, req, body, token, flavor, resp, postStarted)
+	resp, postStarted = c.retryWithOtherLogin(ctx, req, body, flavor, resp, postStarted)
 
 	base := responseEvent{
 		Subcomponent:  "anthropic",
@@ -272,23 +255,7 @@ func (c *Client) do(ctx context.Context, req Request) (*http.Response, error) {
 	}
 
 	if resp.StatusCode != http.StatusOK {
-		errBody := readDecodedBody(resp)
-		ev := base
-		// The error body is persisted to the capture store when one is
-		// configured, never to the log; the JSONL leg keeps only the byte count.
-		// The truncated body still reaches the client through the UpstreamError
-		// message below. ResponseBytes records the upstream error-body size.
-		ev.ResponseBytes = len(errBody)
-		logResponse(ctx, slog.LevelError, "anthropic.messages.upstream_error", ev)
-		c.recordEgress(ctx, ex, resp.StatusCode, resp.Header, errBody)
-
-		return nil, &UpstreamError{
-			Classification: Classify(resp, nil),
-			Status:         resp.StatusCode,
-			Message:        truncate(string(errBody), 600),
-			Cause:          nil,
-			ErrorType:      ErrorKindNone,
-		}
+		return nil, c.upstreamStatusError(ctx, resp, base, ex)
 	}
 
 	logResponse(ctx, slog.LevelInfo, "anthropic.messages.connected", base)
@@ -299,6 +266,64 @@ func (c *Client) do(ctx context.Context, req Request) (*http.Response, error) {
 	c.attachEgressObservers(ctx, resp, base, ex)
 
 	return resp, nil
+}
+
+func postFailedError(
+	ctx context.Context,
+	model string,
+	requestBytes int,
+	postStarted time.Time,
+	err error,
+) error {
+	logResponse(
+		ctx,
+		slog.LevelError,
+		"anthropic.messages.post_failed",
+		responseEvent{
+			Subcomponent:  "anthropic",
+			Model:         model,
+			Status:        0,
+			RequestID:     "",
+			RequestBytes:  requestBytes,
+			ResponseBytes: 0,
+			DurationMs:    clock.Since(postStarted).Milliseconds(),
+			RateLimits:    nil,
+			RetryAfter:    "",
+			Err:           err.Error(),
+		},
+	)
+
+	return &UpstreamError{
+		Classification: Classify(nil, err),
+		Status:         0,
+		Message:        fmt.Sprintf("post /v1/messages: %v", err),
+		Cause:          err,
+		ErrorType:      ErrorKindNone,
+	}
+}
+
+func (c *Client) upstreamStatusError(
+	ctx context.Context,
+	resp *http.Response,
+	base responseEvent,
+	ex egressExchange,
+) error {
+	errBody := readDecodedBody(resp)
+	ev := base
+	// The capture store saves the error body when one is configured. The log
+	// records only the byte count, and the UpstreamError message returns the
+	// truncated body to the client.
+	ev.ResponseBytes = len(errBody)
+	logResponse(ctx, slog.LevelError, "anthropic.messages.upstream_error", ev)
+	c.recordEgress(ctx, ex, resp.StatusCode, resp.Header, errBody)
+
+	return &UpstreamError{
+		Classification: Classify(resp, nil),
+		Status:         resp.StatusCode,
+		Message:        truncate(string(errBody), 600),
+		Cause:          nil,
+		ErrorType:      ErrorKindNone,
+	}
 }
 
 // handle429Response builds the typed UpstreamError for a 429 reply, logs the
@@ -574,171 +599,6 @@ func (c *Client) applyMessagesHeaders(
 	return dropped
 }
 
-// maybeRetryOn401 is the do() boundary helper that invokes one on-401 retry
-// when the initial response is a 401, and swaps the response and post-start
-// timestamp so downstream logging measures the retry duration. When the
-// initial response is not 401 or the retry is skipped or fails, the original
-// response and timestamp pass through unchanged.
-func (c *Client) maybeRetryOn401(
-	ctx context.Context,
-	req Request,
-	body []byte,
-	token string,
-	flavor WireFlavor,
-	resp *http.Response,
-	postStarted time.Time,
-) (*http.Response, time.Time) {
-	if resp.StatusCode != http.StatusUnauthorized {
-		return resp, postStarted
-	}
-
-	retried, retryDuration, retryErr := c.retryAfter401(ctx, req, body, token, flavor, resp)
-	if retryErr != nil || retried == nil {
-		return resp, postStarted
-	}
-
-	return retried, clock.Now().Add(-retryDuration)
-}
-
-// retryAfter401 runs one recovery attempt for an upstream 401. It drains and
-// closes the original response body, asks the OAuth source for a recovered
-// token, and posts the same request body once more with a freshly built
-// [http.Request]. A nil return value means the retry was skipped (oauth
-// reported the token is unchanged) or failed; the caller falls through to the
-// existing classifier with the original 401 in that case.
-func (c *Client) retryAfter401(
-	ctx context.Context,
-	req Request,
-	body []byte,
-	failedToken string,
-	flavor WireFlavor,
-	originalResp *http.Response,
-) (*http.Response, time.Duration, error) {
-	log := anthropicRequestLog.Logger()
-	log.InfoContext(
-		ctx,
-		"anthropic.messages.auth_retry_attempted",
-		"concern",
-		"adapter.providers.anthropic.request",
-		"subcomponent",
-		"anthropic",
-		"model",
-		req.Model,
-		"attempt",
-		1,
-	)
-	// Read and close the original 401 body, then replace it with a reader
-	// over the saved bytes. The retry path consumes the underlying
-	// connection either way; the in-memory copy lets the fall-through
-	// classifier still emit the upstream error text in error.message when
-	// the retry is skipped (oauth reported the token is unchanged) or fails.
-	savedBody, _ := io.ReadAll(originalResp.Body)
-	_ = originalResp.Body.Close()
-	originalResp.Body = io.NopCloser(bytes.NewReader(savedBody))
-
-	refresher, ok := c.oauth.(OAuthRefresher)
-	if !ok {
-		log.WarnContext(
-			ctx,
-			"anthropic.messages.auth_retry_skipped",
-			"concern",
-			"adapter.providers.anthropic.request",
-			"subcomponent",
-			"anthropic",
-			"model",
-			req.Model,
-			"reason",
-			"auth_refresh_unavailable",
-		)
-
-		return nil, 0, errors.New("auth refresh unavailable")
-	}
-
-	freshToken, recoverErr := refresher.ForceRefresh(ctx)
-	if recoverErr != nil {
-		log.WarnContext(
-			ctx,
-			"anthropic.messages.auth_retry_skipped",
-			"concern",
-			"adapter.providers.anthropic.request",
-			"subcomponent",
-			"anthropic",
-			"model",
-			req.Model,
-			"err",
-			recoverErr.Error(),
-		)
-
-		return nil, 0, fmt.Errorf("anthropic auth-retry recover: %w", recoverErr)
-	}
-
-	if freshToken == "" || freshToken == failedToken {
-		log.WarnContext(
-			ctx,
-			"anthropic.messages.auth_retry_skipped",
-			"concern",
-			"adapter.providers.anthropic.request",
-			"subcomponent",
-			"anthropic",
-			"model",
-			req.Model,
-			"reason",
-			"token_unchanged",
-		)
-
-		return nil, 0, errors.New("token unchanged after recovery")
-	}
-
-	retryReq, buildErr := c.buildMessagesRequest(ctx, req, body, freshToken, flavor)
-	if buildErr != nil {
-		return nil, 0, buildErr
-	}
-
-	retryStarted := clock.Now()
-	retryResp, retryErr := c.http.Do(retryReq)
-	if retryResp != nil {
-		decodeResponseBody(retryResp)
-	}
-
-	if retryErr != nil {
-		log.WarnContext(
-			ctx,
-			"anthropic.messages.auth_retry_post_failed",
-			"concern",
-			"adapter.providers.anthropic.request",
-			"subcomponent",
-			"anthropic",
-			"model",
-			req.Model,
-			"err",
-			retryErr.Error(),
-		)
-
-		return nil, 0, fmt.Errorf("anthropic auth-retry post: %w", retryErr)
-	}
-
-	if retryResp.StatusCode != http.StatusUnauthorized {
-		log.InfoContext(
-			ctx,
-			"anthropic.messages.auth_retry_recovered",
-			"concern",
-			"adapter.providers.anthropic.request",
-			"subcomponent",
-			"anthropic",
-			"model",
-			req.Model,
-			"attempt",
-			1,
-			"status",
-			retryResp.StatusCode,
-			"duration_ms",
-			clock.Since(retryStarted).Milliseconds(),
-		)
-	}
-
-	return retryResp, clock.Since(retryStarted), nil
-}
-
 // captureTee is the [io.ReadCloser] shim the egress capture wraps around
 // resp.Body. Reads pass through unchanged; bytes also accumulate in a shared
 // [capture.CappedBuffer] up to cap. On Close, onClose fires once with the
@@ -876,7 +736,7 @@ func (c *Client) activeFlavor(
 		return zero, err
 	}
 
-	flavor, err := selectInteractiveFlavor(flavors, featureVector)
+	selection, err := selectInteractiveFlavor(flavors, featureVector, c.currentModelLines())
 	if err != nil {
 		if errors.Is(err, ErrBaselineInvalid) {
 			slog.WarnContext(
@@ -907,7 +767,9 @@ func (c *Client) activeFlavor(
 		return zero, err
 	}
 
-	return flavor, nil
+	selection.logBorrowed(ctx, featureVector.ModelID)
+
+	return selection.flavor, nil
 }
 
 // freeIdentityHeaders returns the per-request identity headers that

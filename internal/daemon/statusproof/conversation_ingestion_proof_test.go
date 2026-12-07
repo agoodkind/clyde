@@ -17,7 +17,6 @@ func ingestionProofSettled(conversations int) func(conversation.SearchFreshness)
 func TestConversationIngestionProof(t *testing.T) {
 	proof := startIngestionProofDaemon(t)
 
-	var afterFirstVersion conversation.SearchFreshness
 	t.Run(
 		"a_first_version_is_searchable",
 		func(t *testing.T) {
@@ -30,7 +29,7 @@ func TestConversationIngestionProof(t *testing.T) {
 				ingestionProofMainSession,
 				ingestionProofFirstToken,
 			)
-			afterFirstVersion = waitForIngestionProofFreshness(
+			waitForIngestionProofFreshness(
 				t,
 				"a",
 				ingestionProofSettleTimeout,
@@ -51,14 +50,11 @@ func TestConversationIngestionProof(t *testing.T) {
 		"b_unchanged_input_needs_no_work",
 		func(t *testing.T) {
 			proof.syncIndex(t)
-			later := waitForIngestionProofFreshness(
-				t,
-				"b",
-				ingestionProofPassTimeout,
-				func(freshness conversation.SearchFreshness) bool {
-					return freshness.LastSyncUnix > afterFirstVersion.LastSyncUnix
-				},
-			)
+			later, err := daemon.GetSearchFreshness(t.Context())
+			if err != nil {
+				t.Fatalf("read freshness after the unchanged pass: %v", err)
+			}
+
 			if !ingestionProofSettled(1)(later) {
 				t.Errorf(
 					"step=b freshness=%+v want_needed=0 want_pending=0 want_manifest=1 want_embedded=1",

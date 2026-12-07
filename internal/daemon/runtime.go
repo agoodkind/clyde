@@ -775,6 +775,7 @@ func startAdapter(
 			errCh <- serveErr
 		}
 	}()
+	startAdapterModelDiscovery(ctx, log, group, server)
 	log.InfoContext(
 		ctx,
 		"daemon.adapter.started",

@@ -86,18 +86,7 @@ func (proof ingestionProofDaemon) installUnloadable(t *testing.T, step string) {
 		t.Fatalf("step=%s operation=link_transcript path=%s err=%v", step, link, err)
 	}
 
-	modified := unix.NsecToTimespec(
-		time.Now().Add(ingestionProofUnreadableDeferral - ingestionProofGrowthWindow).UnixNano(),
-	)
-	if err := unix.UtimesNanoAt(
-		unix.AT_FDCWD,
-		link,
-		[]unix.Timespec{modified, modified},
-		unix.AT_SYMLINK_NOFOLLOW,
-	); err != nil {
-		t.Fatalf("step=%s operation=backdate_link path=%s err=%v", step, link, err)
-	}
-
+	backdateIngestionProofLink(t, step, link, ingestionProofGrowthWindow)
 	proof.refreshIndex(t)
 	waitForIngestionProofListing(t, step, ingestionProofUnreadableSession)
 	if err := os.Remove(target); err != nil {
@@ -112,8 +101,19 @@ func (proof ingestionProofDaemon) installUnloadable(t *testing.T, step string) {
 			err,
 		)
 	}
+}
 
-	proof.clockShift.Store(int64(ingestionProofUnreadableDeferral))
+func backdateIngestionProofLink(t *testing.T, step string, link string, age time.Duration) {
+	t.Helper()
+	modified := unix.NsecToTimespec(time.Now().Add(-age).UnixNano())
+	if err := unix.UtimesNanoAt(
+		unix.AT_FDCWD,
+		link,
+		[]unix.Timespec{modified, modified},
+		unix.AT_SYMLINK_NOFOLLOW,
+	); err != nil {
+		t.Fatalf("step=%s operation=backdate_link path=%s err=%v", step, link, err)
+	}
 }
 
 func runIngestionProofUnloadableTranscriptStep(t *testing.T, proof ingestionProofDaemon) {

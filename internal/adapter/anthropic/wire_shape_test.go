@@ -260,10 +260,12 @@ func TestFeatureAwareFlavorSelectionIsByModel(t *testing.T) {
 			func(t *testing.T) {
 				t.Parallel()
 
-				flavor, err := selectInteractiveFlavor(loaded, tc.vector)
+				selection, err := selectInteractiveFlavor(loaded, tc.vector, nil)
 				if err != nil {
 					t.Fatalf("selectInteractiveFlavor: %v", err)
 				}
+
+				flavor := selection.flavor
 
 				gotModelGated := betaFlagsContain(flavor, testModelGatedBeta)
 				if gotModelGated != tc.wantModelGated {

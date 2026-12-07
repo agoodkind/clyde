@@ -7,10 +7,12 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"testing"
 
 	adaptercodex "goodkind.io/clyde/internal/adapter/codex"
 	adaptermodel "goodkind.io/clyde/internal/adapter/model"
+	"goodkind.io/clyde/internal/adapter/modeldiscovery"
 	"goodkind.io/clyde/internal/config"
 )
 
@@ -111,6 +113,75 @@ func TestHandleModelsUsesAnthropicTransportLimit(t *testing.T) {
 	}
 
 	t.Fatal("native-canonical not advertised")
+}
+
+func listedModelIDs(t *testing.T, srv *Server) []string {
+	t.Helper()
+
+	req := httptest.NewRequest(http.MethodGet, "/v1/models", nil)
+	resp := httptest.NewRecorder()
+	srv.mux.ServeHTTP(resp, req)
+	if resp.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", resp.Code, resp.Body.String())
+	}
+
+	var payload ModelsResponse
+	if err := json.Unmarshal(resp.Body.Bytes(), &payload); err != nil {
+		t.Fatalf("decode models response: %v", err)
+	}
+
+	ids := make([]string, 0, len(payload.Data))
+	for _, entry := range payload.Data {
+		ids = append(ids, entry.ID)
+	}
+
+	return ids
+}
+
+func TestDiscoveredModelsStayListedAfterApplyConfig(t *testing.T) {
+	srv, err := New(
+		context.Background(),
+		baseConfig(),
+		config.LoggingConfig{},
+		Deps{},
+		slog.New(slog.NewTextHandler(io.Discard, nil)),
+	)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+
+	if !srv.ModelDiscoveryEnabled() {
+		t.Fatal("model discovery disabled with the Anthropic provider enabled")
+	}
+
+	srv.SetDiscoveredModels([]modeldiscovery.Model{
+		{
+			ID:               "claude-discovered-9",
+			DisplayName:      "Claude Discovered 9",
+			Line:             "sonnet",
+			MaxInputTokens:   1_000_000,
+			MaxOutputTokens:  64_000,
+			Efforts:          []string{"high"},
+			SupportsVision:   true,
+			AdaptiveThinking: true,
+		},
+	})
+
+	if err := srv.ApplyConfig(baseConfig()); err != nil {
+		t.Fatalf("ApplyConfig: %v", err)
+	}
+
+	listed := listedModelIDs(t, srv)
+
+	for _, want := range []string{
+		"claude-discovered-9",
+		"claude-discovered-9[1m]",
+		"claude-discovered-9-high",
+	} {
+		if !slices.Contains(listed, want) {
+			t.Fatalf("listed = %v, want %q", listed, want)
+		}
+	}
 }
 
 func TestModelEntryFromResolvedIsBackendNeutral(t *testing.T) {

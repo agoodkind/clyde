@@ -12,11 +12,11 @@ import (
 	"strings"
 )
 
-// securityBinaryPath is the absolute path to the macOS keychain tool. Reads
-// shell out through it so the calling process is /usr/bin/security, which
-// every keychain entry's ACL grants by default. An in-process Security
-// framework call presents the clyde binary as the requesting identity and
-// produces an operator authorization prompt on macOS in practice.
+// securityBinaryPath is the absolute path to the macOS keychain tool. Clyde
+// reads keychain items through this binary because every keychain entry's ACL
+// grants /usr/bin/security by default. An in-process Security framework call
+// presents the clyde binary as the requesting identity and produces an
+// operator authorization prompt on macOS in practice.
 const securityBinaryPath = "/usr/bin/security"
 
 // itemNotFoundExitCode is the exit status `security find-generic-password`
@@ -24,74 +24,66 @@ const securityBinaryPath = "/usr/bin/security"
 // result so callers distinguish absence from a read failure.
 const itemNotFoundExitCode = 44
 
-// Read fetches the generic-password entry whose kSecAttrService matches
-// s.keychainService and returns the parsed Document. A missing entry yields
-// a result with Present=false and no error so callers can distinguish "not
-// configured" from a genuine read failure.
-func (s keychainStore) Read(ctx context.Context) ReadResult {
-	keychainService, err := cleanKeychainService(s.keychainService)
-	if err != nil {
-		return ReadResult{
-			Source:   SourceKeychain,
-			Tokens:   nil,
-			Present:  false,
-			Err:      err,
-			Metadata: emptyMetadata(),
-		}
-	}
-
+func runSecurityCommand(ctx context.Context, args []string) KeychainCommandResult {
 	cmd := exec.CommandContext(ctx, securityBinaryPath)
-	cmd.Args = []string{securityBinaryPath, "find-generic-password", "-s", keychainService, "-w"}
+	cmd.Args = append([]string{securityBinaryPath}, args...)
 	stdout := &bytes.Buffer{}
 	stderr := &bytes.Buffer{}
 	cmd.Stdout = stdout
 	cmd.Stderr = stderr
-	if err := cmd.Run(); err != nil {
-		if keychainItemNotFound(err) {
-			slog.DebugContext(
-				ctx,
-				"oauthcredentials.keychain.read_missing",
-				"concern",
-				"providers.claude.oauth",
-				"component",
-				"oauthcredentials",
-				"service",
-				s.keychainService,
-			)
+	err := cmd.Run()
 
-			return emptyKeychainResult()
-		}
+	exitCode := 0
+	if exitErr, ok := errors.AsType[*exec.ExitError](err); ok {
+		exitCode = exitErr.ExitCode()
+	}
 
-		slog.WarnContext(
-			ctx,
-			"oauthcredentials.keychain.read_failed",
-			"concern",
-			"providers.claude.oauth",
-			"component",
-			"oauthcredentials",
-			"service",
-			s.keychainService,
-			"err",
-			err.Error(),
-			"stderr",
-			bytes.TrimSpace(stderr.Bytes()),
-		)
+	slog.DebugContext(
+		ctx,
+		"oauthcredentials.keychain.command_finished",
+		"concern",
+		"providers.claude.oauth",
+		"component",
+		"oauthcredentials",
+		"exit_code",
+		exitCode,
+	)
 
+	return KeychainCommandResult{
+		Stdout:   stdout.Bytes(),
+		Stderr:   stderr.Bytes(),
+		ExitCode: exitCode,
+		Err:      err,
+	}
+}
+
+// Read fetches the generic-password entry that matches s.keychainService. A
+// missing entry yields a result with Present=false and no error. Callers use
+// that result to tell "not configured" apart from a genuine read failure.
+func (s keychainStore) Read(ctx context.Context) ReadResult {
+	keychainService, err := cleanKeychainService(s.keychainService)
+	if err != nil {
 		return ReadResult{
-			Source:  SourceKeychain,
-			Tokens:  nil,
-			Present: false,
-			Err: fmt.Errorf(
-				"keychain query %q: %w (stderr=%s)",
-				s.keychainService,
-				err,
-				bytes.TrimSpace(stderr.Bytes()),
-			),
-			Metadata: emptyMetadata(),
+			Source:          SourceKeychain,
+			KeychainAccount: s.accountLabel(),
+			Tokens:          nil,
+			Present:         false,
+			Err:             err,
+			Metadata:        emptyMetadata(),
 		}
 	}
 
-	data := bytes.TrimSpace(stdout.Bytes())
+	run := s.run
+	if run == nil {
+		run = runSecurityCommand
+	}
+
+	result := run(ctx, s.queryArgs(keychainService))
+	if result.Err != nil {
+		return s.failedResult(ctx, result)
+	}
+
+	data := bytes.TrimSpace(result.Stdout)
 	if len(data) == 0 {
 		slog.DebugContext(
 			ctx,
@@ -102,9 +94,11 @@ func (s keychainStore) Read(ctx context.Context) ReadResult {
 			"oauthcredentials",
 			"service",
 			s.keychainService,
+			"keychain_account",
+			s.accountLabel(),
 		)
 
-		return emptyKeychainResult()
+		return s.emptyResult()
 	}
 
 	tokens, metadata, parseErr := parseBlob(data, s.now, 0)
@@ -117,16 +111,75 @@ func (s keychainStore) Read(ctx context.Context) ReadResult {
 		"oauthcredentials",
 		"service",
 		s.keychainService,
+		"keychain_account",
+		s.accountLabel(),
 		"present",
 		tokens != nil,
+		"access_token_present",
+		metadata.AccessTokenPresent,
 	)
 
 	return ReadResult{
-		Source:   SourceKeychain,
-		Tokens:   tokens,
-		Present:  tokens != nil,
-		Err:      parseErr,
-		Metadata: metadata,
+		Source:          SourceKeychain,
+		KeychainAccount: s.accountLabel(),
+		Tokens:          tokens,
+		Present:         tokens != nil,
+		Err:             parseErr,
+		Metadata:        metadata,
+	}
+}
+
+func (s keychainStore) failedResult(ctx context.Context, result KeychainCommandResult) ReadResult {
+	if result.ExitCode == itemNotFoundExitCode {
+		slog.DebugContext(
+			ctx,
+			"oauthcredentials.keychain.read_missing",
+			"concern",
+			"providers.claude.oauth",
+			"component",
+			"oauthcredentials",
+			"service",
+			s.keychainService,
+			"keychain_account",
+			s.accountLabel(),
+		)
+
+		return s.emptyResult()
+	}
+
+	stderr := bytes.TrimSpace(result.Stderr)
+	slog.WarnContext(
+		ctx,
+		"oauthcredentials.keychain.read_failed",
+		"concern",
+		"providers.claude.oauth",
+		"component",
+		"oauthcredentials",
+		"service",
+		s.keychainService,
+		"keychain_account",
+		s.accountLabel(),
+		"exit_code",
+		result.ExitCode,
+		"err",
+		result.Err.Error(),
+		"stderr",
+		stderr,
+	)
+
+	return ReadResult{
+		Source:          SourceKeychain,
+		KeychainAccount: s.accountLabel(),
+		Tokens:          nil,
+		Present:         false,
+		Err: fmt.Errorf(
+			"keychain query %q account %q: %w (stderr=%s)",
+			s.keychainService,
+			s.accountLabel(),
+			result.Err,
+			stderr,
+		),
+		Metadata: emptyMetadata(),
 	}
 }
 
@@ -143,23 +196,14 @@ func cleanKeychainService(service string) (string, error) {
 	return service, nil
 }
 
-// keychainItemNotFound reports whether err comes from `security
-// find-generic-password` exiting with the not-found status (44).
-func keychainItemNotFound(err error) bool {
-	var exitErr *exec.ExitError
-	return errors.As(err, &exitErr) && exitErr.ExitCode() == itemNotFoundExitCode
-}
-
-// emptyKeychainResult is the canonical "no credential" result. Centralizing
-// it keeps every exhaustruct-required field set explicitly without repeating
-// the zero literal at four call sites.
-func emptyKeychainResult() ReadResult {
+func (s keychainStore) emptyResult() ReadResult {
 	return ReadResult{
-		Source:   SourceKeychain,
-		Tokens:   nil,
-		Present:  false,
-		Err:      nil,
-		Metadata: emptyMetadata(),
+		Source:          SourceKeychain,
+		KeychainAccount: s.accountLabel(),
+		Tokens:          nil,
+		Present:         false,
+		Err:             nil,
+		Metadata:        emptyMetadata(),
 	}
 }
 
