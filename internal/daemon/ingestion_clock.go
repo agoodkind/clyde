@@ -9,10 +9,8 @@ import (
 
 type ingestionClockKey struct{}
 
-// WithIngestionClock sets the clock used to check transcript age.
-//
-// The daemon uses the injected clock for the growth window without changing
-// the refresh cadence or other worker clocks.
+// WithIngestionClock sets the clock for transcript age and reported sync
+// completion times. The clock does not control when workers run.
 //
 // A caller can advance the clock after replacing a fixture:
 //

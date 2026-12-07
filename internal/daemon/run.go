@@ -193,33 +193,8 @@ func RunContext(parent context.Context, log *slog.Logger, extraLoops ...ExtraLoo
 	// while the distiller still reads the daemon log.
 	metricsWorker := startMetricsRollupWorker(ctx, log, runtime.group)
 
-	grpcServer := grpc.NewServer(
-		grpc.MaxRecvMsgSize(controlMaxMessageBytes),
-		grpc.MaxSendMsgSize(controlMaxMessageBytes),
-	)
-	clydev1.RegisterClydeServiceServer(
-		grpcServer,
-		newControlServer(
-			cfg,
-			log,
-			stats,
-			conversationIndex,
-			runtime.searchFreshness,
-			grpcServer,
-			runtime,
-			exportTokens,
-		),
-	)
-	registerConversationContextService(grpcServer, conversationIndex)
-	grpcDone := make(chan error, 1)
-	go func() {
-		defer func() {
-			if recovered := recover(); recovered != nil {
-				grpcDone <- fmt.Errorf("daemon grpc serve panic: %v", recovered)
-			}
-		}()
-		grpcDone <- grpcServer.Serve(runtime.listener)
-	}()
+	grpcServer, grpcDone := startControlServer(runtime, cfg, log, conversationIndex, exportTokens)
+	defer grpcServer.Stop()
 
 	loopStops := startExtraLoops(log, extraLoops)
 	defer stopExtraLoops(loopStops)
@@ -284,6 +259,45 @@ func RunContext(parent context.Context, log *slog.Logger, extraLoops ...ExtraLoo
 
 		return nil
 	}
+}
+
+func startControlServer(
+	runtime *runtimeServices,
+	cfg *config.Config,
+	log *slog.Logger,
+	index *conversation.Index,
+	exportTokens exportTokenConfig,
+) (*grpc.Server, <-chan error) {
+	server := grpc.NewServer(
+		grpc.MaxRecvMsgSize(controlMaxMessageBytes),
+		grpc.MaxSendMsgSize(controlMaxMessageBytes),
+		grpc.WaitForHandlers(true),
+	)
+	clydev1.RegisterClydeServiceServer(
+		server,
+		newControlServer(
+			cfg,
+			log,
+			runtime.stats,
+			index,
+			runtime.searchFreshness,
+			server,
+			runtime,
+			exportTokens,
+		),
+	)
+	registerConversationContextService(server, index)
+	done := make(chan error, 1)
+	go func() {
+		defer func() {
+			if recovered := recover(); recovered != nil {
+				done <- fmt.Errorf("daemon grpc serve panic: %v", recovered)
+			}
+		}()
+		done <- server.Serve(runtime.listener)
+	}()
+
+	return server, done
 }
 
 func registerConversationContextService(grpcServer *grpc.Server, index *conversation.Index) {

@@ -564,7 +564,7 @@ func TestObserveRawResponsesCompactionV2ResponseRejectsTailBeyondCaptureLimit(t 
 		"event: response.output_item.done\ndata: {\"type\":\"response.output_item.done\",\"item\":{\"type\":\"compaction\",\"encrypted_content\":\"cipher\"}}\n\n" +
 			"event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp-1\"}}\n\n",
 	)
-	comment := []byte(": padding\n\n")
+	comment := []byte(": " + strings.Repeat("x", 64*1024) + "\n\n")
 	tail := bytes.Repeat(comment, maxRawResponsesCompactionV2ObserveBytes/len(comment)+1)
 	tail = append(tail, "data: {"...)
 	body := append(append([]byte(nil), prefix...), tail...)

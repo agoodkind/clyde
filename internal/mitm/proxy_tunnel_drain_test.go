@@ -4,8 +4,6 @@ import (
 	"bufio"
 	"bytes"
 	"context"
-	"crypto/sha256"
-	"errors"
 	"io"
 	"log/slog"
 	"net"
@@ -105,34 +103,19 @@ func TestProxyShutdownDrainsCloudflareKeepaliveTunnel(t *testing.T) {
 	<-serveDone
 }
 
-// TestProxyShutdownPreservesInFlightTunnelUntilUpstreamCloses is the
-// CLYDE-324 regression: an HTTPS tunnel actively forwarding response
-// bytes when reload fires must not be force-closed mid-stream. The
-// proxy's Shutdown is invoked with a long-lived context that mirrors
-// the daemon's mitmReloadDrainCap; the test then proves the client
-// receives every byte the upstream writes before EOF.
-//
-// The fake upstream drips a short payload over multiple chunks with a
-// 60ms cadence so the response straddles the wall-clock window
-// reload would have force-closed under the prior 4s deadline. Reading
-// the full payload back and comparing sha256 confirms there is no
-// truncation, no corruption, and no extra bytes.
 func TestProxyShutdownPreservesInFlightTunnelUntilUpstreamCloses(t *testing.T) {
-	// Payload sized so the slow drip straddles the prior 4s force-close
-	// deadline (CLYDE-324 root cause) without making the test too slow.
-	// 100 chunks of 16 bytes at 60ms cadence = ~6s wall clock, ~1600
-	// bytes total. Anything that crosses the 4s threshold proves the
-	// fix; a longer drip would only slow the test.
-	payload := bytes.Repeat([]byte("clyde-324-"), 160)
-	wantHash := sha256.Sum256(payload)
-
-	upstreamAddr, stopUpstream := startSlowDripUpstream(t, payload, 60*time.Millisecond)
+	firstChunk := []byte("first response chunk")
+	finalChunk := []byte("final response chunk")
+	releaseUpstream := make(chan struct{})
+	upstreamAddr, stopUpstream := startGatedUpstream(t, firstChunk, finalChunk, releaseUpstream)
 	defer stopUpstream()
 
 	listener, err := net.Listen("tcp", "[::1]:0")
 	if err != nil {
 		t.Fatalf("listen: %v", err)
 	}
+
+	defer func() { _ = listener.Close() }()
 
 	caDir := t.TempDir()
 	mitmCfg := config.MITMConfig{
@@ -174,57 +157,47 @@ func TestProxyShutdownPreservesInFlightTunnelUntilUpstreamCloses(t *testing.T) {
 	defer func() { _ = clientConn.Close() }()
 	waitForCount(t, proxy, 1, 2*time.Second)
 
-	readDone := make(chan readResult, 1)
-	go func() {
-		buf := bytes.NewBuffer(nil)
-		_, copyErr := io.Copy(buf, clientConn)
-		readDone <- readResult{bytes: buf.Bytes(), err: copyErr}
-	}()
+	if err := clientConn.SetReadDeadline(time.Now().Add(5 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
 
-	// Trigger Shutdown while the upstream is still mid-stream. The
-	// long ctx mirrors the daemon's drain cap so the proxy waits for
-	// the in-flight tunnel to drain naturally rather than force-
-	// closing under a short deadline.
-	shutdownCtx, cancelShutdown := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancelShutdown()
+	gotFirst := make([]byte, len(firstChunk))
+	if _, err := io.ReadFull(clientConn, gotFirst); err != nil {
+		t.Fatalf("read first response chunk: %v", err)
+	}
+
+	if !bytes.Equal(gotFirst, firstChunk) {
+		t.Fatalf("first response chunk = %q, want %q", gotFirst, firstChunk)
+	}
+
 	shutdownDone := make(chan struct{})
 	go func() {
 		group.Quiesce(
-			shutdownCtx,
+			t.Context(),
 			"test.reload",
-			livetrack.Budget{Cap: 30 * time.Second, IdleGrace: 0},
+			livetrack.Budget{Cap: drainBudgetCap, IdleGrace: 0},
 		)
 		close(shutdownDone)
 	}()
+	waitForTunnelState(t, proxy, livetrack.StateDraining, 2*time.Second)
+	close(releaseUpstream)
 
-	select {
-	case res := <-readDone:
-		if res.err != nil && !errors.Is(res.err, io.EOF) {
-			t.Fatalf("client read failed: %v", res.err)
-		}
-
-		if len(res.bytes) != len(payload) {
-			t.Fatalf(
-				"client received %d bytes, want %d (truncation under reload force-close?)",
-				len(res.bytes),
-				len(payload),
-			)
-		}
-
-		gotHash := sha256.Sum256(res.bytes)
-		if gotHash != wantHash {
-			t.Fatalf("client received corrupted payload: got sha256=%x, want %x", gotHash, wantHash)
-		}
-	case <-time.After(20 * time.Second):
-		t.Fatalf("client did not receive full payload before timeout")
+	if err := clientConn.SetReadDeadline(time.Now().Add(5 * time.Second)); err != nil {
+		t.Fatal(err)
 	}
 
-	// Real HTTPS clients (Claude CLI, Cursor, Codex) close the TCP
-	// session after the response completes (or after a TLS shutdown
-	// alert). The test mirrors that here so the proxy's splice
-	// goroutines unwind via EOF on the up-direction read and the
-	// tunnel registers Release naturally rather than via force-close.
-	_ = clientConn.Close()
+	gotFinal, err := io.ReadAll(clientConn)
+	if err != nil {
+		t.Fatalf("read final response chunk: %v", err)
+	}
+
+	if !bytes.Equal(gotFinal, finalChunk) {
+		t.Fatalf("final response chunk = %q, want %q", gotFinal, finalChunk)
+	}
+
+	if err := clientConn.Close(); err != nil {
+		t.Fatalf("close client connection: %v", err)
+	}
 
 	select {
 	case <-shutdownDone:
@@ -353,92 +326,47 @@ func TestRegisterPlainHTTPDecouplesUpstreamFromInboundContext(t *testing.T) {
 	}
 }
 
-type readResult struct {
-	bytes []byte
-	err   error
-}
-
-// startSlowDripUpstream returns an addr to a TCP server that, on the
-// first accepted connection, writes payload in 16-byte chunks at the
-// supplied cadence and then half-closes the write side so the client
-// observes a clean EOF. Subsequent connects are accepted and closed
-// immediately so the listener stays drainable.
-func startSlowDripUpstream(
+// startGatedUpstream writes the final chunk after the test releases it.
+func startGatedUpstream(
 	t *testing.T,
-	payload []byte,
-	chunkInterval time.Duration,
+	firstChunk []byte,
+	finalChunk []byte,
+	release <-chan struct{},
 ) (string, func()) {
 	t.Helper()
-	lis, err := net.Listen("tcp", "[::1]:0")
+	listener, err := net.ListenTCP("tcp", &net.TCPAddr{IP: net.IPv6loopback})
 	if err != nil {
 		t.Fatalf("listen upstream: %v", err)
 	}
 
-	stopFlag := atomic.Bool{}
-	var wg sync.WaitGroup
-	wg.Add(1)
+	stop := make(chan struct{})
+	done := make(chan struct{})
 	go func() {
-		defer wg.Done()
-		first := true
+		defer close(done)
+		conn, err := listener.AcceptTCP()
+		if err != nil {
+			return
+		}
 
-		for {
-			conn, acceptErr := lis.Accept()
-			if acceptErr != nil {
-				return
+		defer func() { _ = conn.Close() }()
+		if _, err := conn.Write(firstChunk); err != nil {
+			return
+		}
+
+		select {
+		case <-release:
+			if _, err := conn.Write(finalChunk); err == nil {
+				_ = conn.CloseWrite()
 			}
-
-			if !first {
-				_ = conn.Close()
-				continue
-			}
-
-			first = false
-			wg.Add(1)
-			go func(c net.Conn) {
-				defer wg.Done()
-				defer func() { _ = c.Close() }()
-
-				const chunkSize = 16
-				for offset := 0; offset < len(payload); offset += chunkSize {
-					if stopFlag.Load() {
-						return
-					}
-
-					end := offset + chunkSize
-					if end > len(payload) {
-						end = len(payload)
-					}
-
-					if _, err := c.Write(payload[offset:end]); err != nil {
-						return
-					}
-
-					time.Sleep(chunkInterval)
-				}
-
-				if cw, ok := c.(interface{ CloseWrite() error }); ok {
-					_ = cw.CloseWrite()
-				}
-			}(
-				conn,
-			)
+		case <-stop:
 		}
 	}()
-	stop := func() {
-		stopFlag.Store(true)
-		_ = lis.Close()
-		drainDone := make(chan struct{})
-		go func() {
-			wg.Wait()
-			close(drainDone)
-		}()
-		select {
-		case <-drainDone:
-		case <-time.After(2 * time.Second):
-		}
-	}
 
-	return lis.Addr().String(), stop
+	return listener.Addr().String(), func() {
+		close(stop)
+		_ = listener.Close()
+		<-done
+	}
 }
 
 // openConnectTunnel issues a CONNECT through the proxy to the

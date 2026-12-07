@@ -5,7 +5,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
+
+	"goodkind.io/clyde/internal/conversation"
 )
 
 func TestSubagentIngestionSettingRetainsSemanticContent(t *testing.T) {
@@ -96,28 +97,17 @@ func writeSubagentIngestionTranscript(t *testing.T, path string, text string, su
 	installLocalProofTranscript(t, path, body)
 }
 
-func waitForSubagentSemanticRows(t *testing.T, daemon *localProofDaemon, count int) {
+func waitForSubagentSemanticRows(t *testing.T, sandboxDaemon *localProofDaemon, count int) {
 	t.Helper()
-	deadline := time.Now().Add(localProofReadyTimeout)
-	for {
-		result, err := daemon.searchCLI(localProofSearchRequest{
+	waitForLocalProofSearch(
+		t,
+		sandboxDaemon,
+		conversation.SearchConversationsOptions{
 			Query: "listener rebind",
 			Limit: localProofMaxLimit,
-		})
-		if err == nil && result.Source == localProofSourceLocal && len(result.Matches) == count {
-			return
-		}
-
-		if time.Now().After(deadline) {
-			t.Fatalf(
-				"semantic search did not return %d rows: %+v, %v\n%s",
-				count,
-				result,
-				err,
-				daemon.stderr.String(),
-			)
-		}
-
-		time.Sleep(localProofPollDelay)
-	}
+		},
+		func(result conversation.SearchConversationsResult) bool {
+			return result.Source == conversation.SearchSourceLocal && len(result.Matches) == count
+		},
+	)
 }

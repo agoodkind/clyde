@@ -42,7 +42,7 @@ func TestCursorSideChatRawReadsIgnoreSubagentIngestionSetting(t *testing.T) {
 					fmt.Sprintf("[conversation]\ninclude_subagent_conversations = %t\n", include),
 				)
 				d := startLocalProofDaemon(t, binaryPath, home, "--semantic-settings", settings)
-				waitForInjectedProbeMCP(t, binaryPath, d.environment, "cursor", sideChatParentID)
+				waitForInjectedProbeMCP(t, d.environment, "cursor", sideChatParentID)
 
 				t.Setenv(
 					"CLYDE_CURSOR_DATA_DIRS",

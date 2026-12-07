@@ -45,5 +45,6 @@ func TestMilvusBackendKeepsDeletedSourceSearchable(t *testing.T) {
 		t,
 		[]string{"--ingestion-enabled", "--search-enabled", "--semantic-settings", settingsPath},
 		localProofSourceSemantic,
+		"",
 	)
 }

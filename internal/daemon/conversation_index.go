@@ -53,6 +53,12 @@ func startConversationIndex(
 		log,
 		group,
 		func(workerCtx context.Context) {
+			if requests := requestedConversationPasses(workerCtx).refresh; requests != nil {
+				runRequestedConversationPasses(workerCtx, requests, index.Refresh)
+
+				return
+			}
+
 			index.Start(workerCtx, interval)
 		},
 	)

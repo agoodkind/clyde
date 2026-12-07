@@ -13,7 +13,9 @@ import (
 	"testing"
 	"time"
 
+	"goodkind.io/clyde/internal/config"
 	"goodkind.io/clyde/internal/daemon"
+	"goodkind.io/clyde/internal/daemon/localtest"
 	"goodkind.io/clyde/internal/sandbox"
 )
 
@@ -81,6 +83,8 @@ type ingestionProofDaemon struct {
 	stagingDir string
 	stop       func()
 	clockShift *atomic.Int64
+	refresh    chan daemon.ConversationPassRequest
+	sync       chan daemon.ConversationPassRequest
 }
 
 func ingestionProofTranscript(session string, number int, messages []ingestionProofMessage) string {
@@ -149,10 +153,19 @@ func (proof ingestionProofDaemon) install(
 
 func startIngestionProofDaemon(t *testing.T) ingestionProofDaemon {
 	t.Helper()
-	return startIngestionProofDaemonWithConfig(t, ingestionProofDaemonConfig)
+	return startIngestionProofFixture(t, ingestionProofDaemonConfig, true)
 }
 
 func startIngestionProofDaemonWithConfig(t *testing.T, daemonConfig string) ingestionProofDaemon {
+	t.Helper()
+	return startIngestionProofFixture(t, daemonConfig, false)
+}
+
+func startIngestionProofFixture(
+	t *testing.T,
+	daemonConfig string,
+	manual bool,
+) ingestionProofDaemon {
 	t.Helper()
 	roots, err := sandbox.NewRoots()
 	if err != nil {
@@ -211,15 +224,48 @@ func startIngestionProofDaemonWithConfig(t *testing.T, daemonConfig string) inge
 		ingestionProofFirstAge,
 	)
 
+	if manual {
+		proof.refresh = make(chan daemon.ConversationPassRequest)
+		proof.sync = make(chan daemon.ConversationPassRequest)
+	}
+
+	proof.stop = proof.start(t)
+
+	return proof
+}
+
+func (proof ingestionProofDaemon) start(t *testing.T) func() {
+	t.Helper()
 	ctx := daemon.WithIngestionClock(
 		t.Context(),
 		func() time.Time {
 			return time.Now().Add(time.Duration(proof.clockShift.Load()))
 		},
 	)
-	proof.stop = runIngestionProofDaemonWithContext(t, ctx)
+	ctx = daemon.WithConversationPassRequests(
+		ctx,
+		proof.refresh,
+		func(backend config.ConversationSemanticBackend) <-chan daemon.ConversationPassRequest {
+			if backend == config.ConversationSemanticBackendLocal {
+				return proof.sync
+			}
 
-	return proof
+			return nil
+		},
+	)
+
+	return runIngestionProofDaemonWithContext(t, ctx)
+}
+
+func (proof ingestionProofDaemon) refreshIndex(t *testing.T) {
+	t.Helper()
+	localtest.RunConversationPass(t, proof.refresh)
+}
+
+func (proof ingestionProofDaemon) syncIndex(t *testing.T) {
+	t.Helper()
+	proof.clockShift.Add(int64(time.Second))
+	localtest.RunConversationPass(t, proof.sync)
 }
 
 func runIngestionProofDaemon(t *testing.T) func() {

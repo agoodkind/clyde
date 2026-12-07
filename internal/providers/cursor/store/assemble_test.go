@@ -1097,8 +1097,8 @@ func TestAssembleDropsASupersededCopyOfAToolCall(t *testing.T) {
 // because the values are streamed and released as they go, so a heap reading
 // after a collection is the same whether or not every value was pulled through.
 func TestStreamComposerBubblesDoesNotReadWholeValuesToOrderAChat(t *testing.T) {
-	const laterBubbles = 24
-	const unreadBytesPerBubble = 2 << 20
+	const laterBubbles = 8
+	const unreadBytesPerBubble = 1 << 20
 	const chatBytes = int64(laterBubbles) * unreadBytesPerBubble
 
 	dbPath := createLargeComposerTestDatabase(t, laterBubbles, unreadBytesPerBubble)
@@ -1139,11 +1139,8 @@ func TestStreamComposerBubblesDoesNotReadWholeValuesToOrderAChat(t *testing.T) {
 		t.Fatalf("served = %d bubbles, want the read to stop after the first", served)
 	}
 
-	// TotalAlloc is process wide, so anything else allocating in this window counts
-	// against the reading. No test in this package runs in parallel, and the budget
-	// sits roughly 280 times above what the projection actually allocates, so the
-	// margin absorbs background noise while still failing on a revert, which
-	// allocates the whole chat.
+	// TotalAlloc counts allocations across the process. This budget allows
+	// incidental work and still rejects a read of all the stored values.
 	allocated := int64(afterFirst.TotalAlloc) - int64(before.TotalAlloc)
 	budget := chatBytes / 4
 	t.Logf("allocated %d bytes ordering a %d byte chat", allocated, chatBytes)

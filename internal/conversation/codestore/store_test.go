@@ -35,6 +35,10 @@ func testRow(
 ) collection.Row {
 	t.Helper()
 
+	return testRowWithVector(id, item, content, model.Vector(content))
+}
+
+func testRowWithVector(id, item, content string, vector []float32) collection.Row {
 	return collection.Row{
 		ID:                id,
 		Content:           content,
@@ -45,7 +49,7 @@ func testRow(
 		Metadata:          `{"conversation_id":"` + item + `"}`,
 		SplitPart:         0,
 		SplitPartRecorded: false,
-		Vector:            model.Vector(content),
+		Vector:            vector,
 		Scalars: map[string]collection.ScalarValue{
 			itemColumn: collection.StringScalar(item),
 		},

@@ -89,7 +89,6 @@ func TestExportAppliesContentKindsToInjectedCodexTranscript(t *testing.T) {
 	sandboxDaemon := startLocalProofDaemon(t, binaryPath, home, "--semantic-settings", settingsPath)
 	waitForInjectedProbeMCP(
 		t,
-		binaryPath,
 		sandboxDaemon.environment,
 		codexProbeProvider,
 		codexProbeFramedRollout,
@@ -128,8 +127,8 @@ func TestExportAppliesContentKindsToInjectedCodexTranscript(t *testing.T) {
 	}
 	for _, export := range exports {
 		bodies := map[string]string{
-			"cli": injectedProbeCLI(t, binaryPath, environment, export),
-			"mcp": injectedProbeMCPBody(t, binaryPath, sandboxDaemon.environment, export),
+			"cli": injectedProbeCLI(t, environment, export),
+			"mcp": injectedProbeMCPBody(t, sandboxDaemon.environment, export),
 		}
 		for surface, body := range bodies {
 			label := surface + " " + export.name
@@ -202,7 +201,6 @@ func TestExportRejectsFilteredLegacyInjectedCodexTranscript(t *testing.T) {
 	sandboxDaemon := startLocalProofDaemon(t, binaryPath, home, "--semantic-settings", settingsPath)
 	waitForInjectedProbeMCP(
 		t,
-		binaryPath,
 		sandboxDaemon.environment,
 		codexProbeProvider,
 		codexProbeLegacyRollout,
@@ -227,8 +225,8 @@ func TestExportRejectsFilteredLegacyInjectedCodexTranscript(t *testing.T) {
 	}
 
 	bodies := map[string]string{
-		"cli": injectedProbeCLI(t, binaryPath, environment, complete),
-		"mcp": injectedProbeMCPBody(t, binaryPath, sandboxDaemon.environment, complete),
+		"cli": injectedProbeCLI(t, environment, complete),
+		"mcp": injectedProbeMCPBody(t, sandboxDaemon.environment, complete),
 	}
 	for surface, body := range bodies {
 		assertCodexProbeContains(
@@ -285,7 +283,6 @@ func TestExportPreservesOrdinaryCodexQuotations(t *testing.T) {
 	sandboxDaemon := startLocalProofDaemon(t, binaryPath, home, "--semantic-settings", settingsPath)
 	waitForInjectedProbeMCP(
 		t,
-		binaryPath,
 		sandboxDaemon.environment,
 		codexProbeProvider,
 		codexProbeQuotationRollout,
@@ -303,8 +300,8 @@ func TestExportPreservesOrdinaryCodexQuotations(t *testing.T) {
 		}
 
 		bodies := map[string]string{
-			"cli": injectedProbeCLI(t, binaryPath, environment, export),
-			"mcp": injectedProbeMCPBody(t, binaryPath, sandboxDaemon.environment, export),
+			"cli": injectedProbeCLI(t, environment, export),
+			"mcp": injectedProbeMCPBody(t, sandboxDaemon.environment, export),
 		}
 		for surface, body := range bodies {
 			label := surface + " " + only
@@ -359,7 +356,7 @@ func assertCodexProbeFilteredExportFails(
 		output:    cliOutput,
 		lastN:     codexProbeFullLastN,
 	}
-	stdout, stderr, err := runInjectedProbeCLI(t, binaryPath, cliEnvironment, filtered)
+	stdout, stderr, err := runInjectedProbeCLI(t, cliEnvironment, filtered)
 	if err == nil {
 		t.Errorf("The CLI chat export accepted an unframed Codex injection:\n%s", stdout)
 	}
@@ -369,7 +366,7 @@ func assertCodexProbeFilteredExportFails(
 
 	mcpOutput := filepath.Join(t.TempDir(), codexProbeLegacyFile)
 	filtered.output = mcpOutput
-	response, err := callInjectedProbeMCP(binaryPath, mcpEnvironment, filtered)
+	response, err := callInjectedProbeMCP(t, mcpEnvironment, filtered)
 	if err != nil {
 		t.Fatalf("The test could not export the transcript with clyde_export_transcript: %v", err)
 	}
@@ -407,13 +404,7 @@ func TestExportFiltersMarkedCodexLiveMessage(t *testing.T) {
 
 	settingsPath := writeSandboxSemanticSettings(t, "")
 	sandboxDaemon := startLocalProofDaemon(t, binaryPath, home, "--semantic-settings", settingsPath)
-	waitForInjectedProbeMCP(
-		t,
-		binaryPath,
-		sandboxDaemon.environment,
-		codexProbeProvider,
-		codexProbeLiveRollout,
-	)
+	waitForInjectedProbeMCP(t, sandboxDaemon.environment, codexProbeProvider, codexProbeLiveRollout)
 
 	quotation := transcript.NormalizeConversationOnlyText(injection)
 
@@ -433,8 +424,8 @@ func TestExportFiltersMarkedCodexLiveMessage(t *testing.T) {
 		}
 
 		bodies := map[string]string{
-			"cli": injectedProbeCLI(t, binaryPath, environment, export),
-			"mcp": injectedProbeMCPBody(t, binaryPath, sandboxDaemon.environment, export),
+			"cli": injectedProbeCLI(t, environment, export),
+			"mcp": injectedProbeMCPBody(t, sandboxDaemon.environment, export),
 		}
 		for surface, body := range bodies {
 			label := "live " + surface + " " + only
@@ -504,7 +495,6 @@ func TestExportRejectsUnframedMarkedCodexLiveMessage(t *testing.T) {
 	sandboxDaemon := startLocalProofDaemon(t, binaryPath, home, "--semantic-settings", settingsPath)
 	waitForInjectedProbeMCP(
 		t,
-		binaryPath,
 		sandboxDaemon.environment,
 		codexProbeProvider,
 		codexProbeLegacyLiveRollout,
@@ -529,8 +519,8 @@ func TestExportRejectsUnframedMarkedCodexLiveMessage(t *testing.T) {
 	}
 
 	bodies := map[string]string{
-		"cli": injectedProbeCLI(t, binaryPath, environment, complete),
-		"mcp": injectedProbeMCPBody(t, binaryPath, sandboxDaemon.environment, complete),
+		"cli": injectedProbeCLI(t, environment, complete),
+		"mcp": injectedProbeMCPBody(t, sandboxDaemon.environment, complete),
 	}
 	for surface, body := range bodies {
 		assertCodexProbeContains(t, surface+" live legacy all", body, codexProbeLegacySystem)

@@ -20,8 +20,6 @@ const (
 	backfillWorkflowBackfill  = "backfill-workflow-second"
 	backfillWorkflowDaemon    = "backfill-workflow-third"
 	backfillWorkflowAge       = 2 * time.Minute
-	backfillWorkflowWaitLimit = 5 * time.Minute
-	backfillWorkflowPoll      = 100 * time.Millisecond
 	backfillWorkflowChars     = 32
 )
 
@@ -84,35 +82,11 @@ func backfillWorkflowCheckpointed(t *testing.T, daemon *localProofDaemon, sessio
 	return len(matches) > 0
 }
 
-func waitForBackfillWorkflow(
-	t *testing.T,
-	daemon *localProofDaemon,
-	description string,
-	check func() bool,
-) {
-	t.Helper()
-	deadline := time.Now().Add(backfillWorkflowWaitLimit)
-
-	for !check() {
-		if time.Now().After(deadline) {
-			t.Fatalf(
-				"The test did not observe %s before the wait limit. The daemon reported: %s.",
-				description,
-				daemon.stderr.String(),
-			)
-		}
-
-		time.Sleep(backfillWorkflowPoll)
-	}
-}
-
 // TestLocalBackfillAndDaemonKeepEachOthersRows runs backfill with an active daemon.
 // Both processes use one local store. The daemon indexes the first chat.
 // Backfill indexes a recent chat that the daemon defers. The daemon indexes a third
 // chat. CLI and MCP searches find each chat's conversation ID and message token.
 func TestLocalBackfillAndDaemonKeepEachOthersRows(t *testing.T) {
-	t.Parallel()
-
 	home := t.TempDir()
 	installBackfillWorkflowChat(
 		t,
@@ -120,30 +94,20 @@ func TestLocalBackfillAndDaemonKeepEachOthersRows(t *testing.T) {
 		backfillWorkflowFirst,
 		time.Now().Add(-backfillWorkflowAge),
 	)
-	settingsPath := filepath.Join(t.TempDir(), "semantic-settings.toml")
-	writeLocalProofFile(t, settingsPath, sandboxFastIntervals)
 	localRoot := filepath.Join(t.TempDir(), "local-index")
-	daemon := startLocalProofDaemon(
-		t,
-		buildClydeCLI(t),
-		home,
-		"--local",
-		"--local-root",
-		localRoot,
-		"--ingestion-enabled",
-		"--search-enabled",
-		"--semantic-settings",
-		settingsPath,
-	)
-	waitForBackfillWorkflow(
-		t,
-		daemon,
-		"a checkpoint for the first conversation",
-		func() bool { return backfillWorkflowCheckpointed(t, daemon, backfillWorkflowFirst) },
-	)
+	daemon, pass := startScheduledLocalProofDaemon(t, buildClydeCLI(t), home, localRoot)
+	pass()
+	if !backfillWorkflowCheckpointed(t, daemon, backfillWorkflowFirst) {
+		t.Fatalf("daemon did not save the first checkpoint\n%s", daemon.stderr.String())
+	}
 
 	// The daemon defers this chat because its transcript modification time is recent.
 	installBackfillWorkflowChat(t, home, backfillWorkflowBackfill, time.Now())
+	pass()
+	if backfillWorkflowCheckpointed(t, daemon, backfillWorkflowBackfill) {
+		t.Fatal("daemon checkpointed the recent chat before backfill")
+	}
+
 	ctx, cancel := context.WithTimeout(t.Context(), localProofCommandTimeout)
 	defer cancel()
 	command := exec.CommandContext(
@@ -171,12 +135,10 @@ func TestLocalBackfillAndDaemonKeepEachOthersRows(t *testing.T) {
 		backfillWorkflowDaemon,
 		time.Now().Add(-backfillWorkflowAge),
 	)
-	waitForBackfillWorkflow(
-		t,
-		daemon,
-		"a checkpoint for the third conversation",
-		func() bool { return backfillWorkflowCheckpointed(t, daemon, backfillWorkflowDaemon) },
-	)
+	pass()
+	if !backfillWorkflowCheckpointed(t, daemon, backfillWorkflowDaemon) {
+		t.Fatalf("daemon did not save the third checkpoint\n%s", daemon.stderr.String())
+	}
 
 	for _, session := range []string{
 		backfillWorkflowFirst,

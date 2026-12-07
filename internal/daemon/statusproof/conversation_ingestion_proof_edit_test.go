@@ -32,6 +32,8 @@ func runIngestionProofEditedMessageStep(t *testing.T, proof ingestionProofDaemon
 		},
 		ingestionProofThirdAge,
 	)
+	proof.refreshIndex(t)
+	proof.syncIndex(t)
 	waitForIngestionProofMatch(
 		t,
 		"d",
@@ -96,6 +98,7 @@ func (proof ingestionProofDaemon) installUnloadable(t *testing.T, step string) {
 		t.Fatalf("step=%s operation=backdate_link path=%s err=%v", step, link, err)
 	}
 
+	proof.refreshIndex(t)
 	waitForIngestionProofListing(t, step, ingestionProofUnreadableSession)
 	if err := os.Remove(target); err != nil {
 		t.Fatalf("step=%s operation=remove_transcript path=%s err=%v", step, target, err)
@@ -116,7 +119,8 @@ func (proof ingestionProofDaemon) installUnloadable(t *testing.T, step string) {
 func runIngestionProofUnloadableTranscriptStep(t *testing.T, proof ingestionProofDaemon) {
 	t.Helper()
 	proof.installUnloadable(t, "e")
-	runStatusProofFailedLoadStep(t)
+	proof.syncIndex(t)
+	runStatusProofFailedLoadStep(t, proof)
 	waitForIngestionProofFreshness(
 		t,
 		"e",

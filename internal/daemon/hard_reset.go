@@ -124,6 +124,31 @@ func HardResetWithOptions(
 	ctx context.Context,
 	output io.Writer,
 	options HardResetOptions,
+) error {
+	return hardResetWithOperations(ctx, output, options, nativeResetOperations())
+}
+
+func nativeResetOperations() resetOperations {
+	return resetOperations{
+		executable: os.Executable,
+		processes:  hardResetProcesses,
+		remove:     deploy.RemoveFromEnv,
+		install:    installResetService,
+	}
+}
+
+type resetOperations struct {
+	executable func() (string, error)
+	processes  func(context.Context, string) ([]resetProcess, error)
+	remove     func(context.Context, func(string) (string, bool), io.Writer) error
+	install    func(context.Context, func(string) (string, bool), io.Writer) error
+}
+
+func hardResetWithOperations(
+	ctx context.Context,
+	output io.Writer,
+	options HardResetOptions,
+	operations resetOperations,
 ) (err error) {
 	slog.InfoContext(ctx, "daemon.hard_reset.started", "concern", "process.daemon.lifecycle")
 	defer func() {
@@ -148,7 +173,7 @@ func HardResetWithOptions(
 		return err
 	}
 
-	executable, err := os.Executable()
+	executable, err := operations.executable()
 	if err != nil {
 		return fmt.Errorf("resolve current executable: %w", err)
 	}
@@ -165,12 +190,12 @@ func HardResetWithOptions(
 
 		return os.LookupEnv(key)
 	}
-	processes, err := hardResetProcesses(ctx, executable)
+	processes, err := operations.processes(ctx, executable)
 	if err != nil {
 		return err
 	}
 
-	if err := deploy.RemoveFromEnv(ctx, lookup, output); err != nil {
+	if err := operations.remove(ctx, lookup, output); err != nil {
 		return fmt.Errorf("unregister Clyde before reset: %w", err)
 	}
 
@@ -180,7 +205,7 @@ func HardResetWithOptions(
 
 	// The supervisor is now gone and cannot spawn replacements. Catch workers
 	// it created during teardown, which have reparented to init by this point.
-	remaining, err := hardResetProcesses(ctx, executable)
+	remaining, err := operations.processes(ctx, executable)
 	if err != nil {
 		return err
 	}
@@ -189,30 +214,27 @@ func HardResetWithOptions(
 		return err
 	}
 
-	for _, target := range targets {
-		// Recheck after shutdown because the old generation may have replaced a
-		// checkpoint while draining. Never follow a newly introduced symlink.
-		if err := validateResetTarget(ctx, target, cfg); err != nil {
-			return err
-		}
-
-		if target.RemoveTree {
-			err = os.RemoveAll(target.Path)
-		} else {
-			err = os.Remove(target.Path)
-		}
-
-		if err != nil {
-			if errors.Is(err, os.ErrNotExist) {
-				continue
-			}
-
-			return fmt.Errorf("remove reset target %s: %w", target.Path, err)
-		}
-
-		_, _ = fmt.Fprintln(output, "Removed Clyde data:", target.Path)
+	if err := removeResetTargets(ctx, output, targets, cfg); err != nil {
+		return err
 	}
 
+	if err := rebuildResetConversationIndex(ctx, output); err != nil {
+		return err
+	}
+
+	if err := operations.install(ctx, lookup, output); err != nil {
+		return fmt.Errorf("clyde data reset; native installation failed: %w", err)
+	}
+
+	_, _ = fmt.Fprintln(
+		output,
+		"Clyde data reset; native service installation and status check succeeded.",
+	)
+
+	return nil
+}
+
+func rebuildResetConversationIndex(ctx context.Context, output io.Writer) error {
 	if err := RunInitialConversationIndex(
 		ctx,
 		output,
@@ -234,6 +256,55 @@ func HardResetWithOptions(
 		return fmt.Errorf("clyde data reset; initial conversation index failed: %w", err)
 	}
 
+	return nil
+}
+
+func removeResetTargets(
+	ctx context.Context,
+	output io.Writer,
+	targets []resetTarget,
+	cfg *config.Config,
+) error {
+	for _, target := range targets {
+		// Recheck each target after shutdown because the daemon can replace
+		// a checkpoint while it drains active work.
+		if err := validateResetTarget(ctx, target, cfg); err != nil {
+			return err
+		}
+
+		remove := os.Remove
+		if target.RemoveTree {
+			remove = os.RemoveAll
+		}
+
+		if err := remove(target.Path); err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				continue
+			}
+
+			slog.WarnContext(
+				ctx,
+				"daemon.hard_reset.remove_failed",
+				"path",
+				target.Path,
+				"err",
+				err,
+			)
+
+			return fmt.Errorf("remove reset target %s: %w", target.Path, err)
+		}
+
+		_, _ = fmt.Fprintln(output, "Removed Clyde data:", target.Path)
+	}
+
+	return nil
+}
+
+func installResetService(
+	ctx context.Context,
+	lookup func(string) (string, bool),
+	output io.Writer,
+) error {
 	if err := deploy.RunFromEnv(
 		ctx,
 		lookup,
@@ -245,13 +316,10 @@ func HardResetWithOptions(
 			Running:  RunningSupervisorFingerprint,
 		},
 	); err != nil {
-		return fmt.Errorf("clyde data reset; native installation failed: %w", err)
-	}
+		slog.WarnContext(ctx, "daemon.hard_reset.install_failed", "err", err)
 
-	_, _ = fmt.Fprintln(
-		output,
-		"Clyde data reset; native service installation and status check succeeded.",
-	)
+		return fmt.Errorf("run native service deployment: %w", err)
+	}
 
 	return nil
 }

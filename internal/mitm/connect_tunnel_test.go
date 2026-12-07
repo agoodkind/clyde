@@ -965,10 +965,11 @@ func (s *echoServer) Close() {
 }
 
 type testProxy struct {
-	server *http.Server
-	proxy  *Proxy
-	group  *livetrack.Group
-	addr   string
+	server          *http.Server
+	proxy           *Proxy
+	group           *livetrack.Group
+	addr            string
+	waitForHandlers func()
 }
 
 func (t *testProxy) shutdown() {
@@ -976,13 +977,12 @@ func (t *testProxy) shutdown() {
 	defer cancel()
 	_ = t.server.Shutdown(ctx)
 	if t.group != nil {
-		// Drain the tunnel registry so intercepted-stream goroutines finish
-		// their wire-leg logging before the test's t.TempDir cleanup runs.
-		// Otherwise a late log write into <captureDir>/providers/mitm races
-		// t.TempDir's RemoveAll and fails with "directory not empty". Quiesce
-		// on an already-drained group is a no-op, so tests that drain the group
-		// themselves before calling shutdown stay correct.
 		t.group.Quiesce(ctx, "test.shutdown", livetrack.Budget{Cap: 5 * time.Second, IdleGrace: 0})
+	}
+
+	// CONNECT handlers can write logs after releasing their tunnel sessions.
+	if t.waitForHandlers != nil {
+		t.waitForHandlers()
 	}
 
 	if t.proxy != nil {
@@ -1291,11 +1291,24 @@ func startCursorMITMTestProxy(
 		base:   "http://" + listener.Addr().String(),
 		server: nil,
 	}
-	server := &http.Server{Handler: http.HandlerFunc(p.handle)}
+	var handlers sync.WaitGroup
+	server := &http.Server{
+		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			handlers.Add(1)
+			defer handlers.Done()
+			p.handle(w, r)
+		}),
+	}
 	p.server = server
 	go func() { _ = server.Serve(newSniffListener(context.Background(), listener, p)) }()
 
-	return &testProxy{server: server, proxy: p, group: group, addr: listener.Addr().String()}
+	return &testProxy{
+		server:          server,
+		proxy:           p,
+		group:           group,
+		addr:            listener.Addr().String(),
+		waitForHandlers: handlers.Wait,
+	}
 }
 
 type testCursorProvider struct {

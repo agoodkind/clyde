@@ -16,6 +16,7 @@ import (
 	"goodkind.io/clyde/internal/clispec"
 	"goodkind.io/clyde/internal/conversation"
 	"goodkind.io/clyde/internal/daemon"
+	"goodkind.io/clyde/internal/daemon/localtest"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
@@ -120,8 +121,25 @@ func assertParallelProofLocalCommands(t *testing.T) {
 	}
 }
 
+func prepareParallelProof(t *testing.T, proof ingestionProofDaemon) {
+	t.Helper()
+	proof.refreshIndex(t)
+	waitForStatusProof(
+		t,
+		"local ready",
+		ingestionProofSettleTimeout,
+		func(semantic daemon.SemanticStatus) bool {
+			return statusProofText(semantic.Detail, "semantic_backends.local.connection") == "ready"
+		},
+	)
+	proof.syncIndex(t)
+}
+
 func TestParallelIngestionContinuesLocalWhileMilvusIsUnavailable(t *testing.T) {
-	proof := startIngestionProofDaemonWithConfig(t, parallelProofUnavailableConfig)
+	address := localtest.RejectMilvusConnections(t)
+	config := strings.Replace(parallelProofUnavailableConfig, "localhost:1", address, 1)
+	proof := startIngestionProofFixture(t, config, true)
+	prepareParallelProof(t, proof)
 	result := waitForParallelProofMatch(
 		t,
 		conversation.SearchBackendLocal,
@@ -189,6 +207,8 @@ func TestParallelIngestionContinuesLocalWhileMilvusIsUnavailable(t *testing.T) {
 		},
 		0,
 	)
+	proof.refreshIndex(t)
+	proof.syncIndex(t)
 	waitForStatusProof(
 		t,
 		"partial-local",
@@ -222,6 +242,8 @@ func TestParallelIngestionContinuesLocalWhileMilvusIsUnavailable(t *testing.T) {
 		},
 		ingestionProofFirstAge,
 	)
+	proof.refreshIndex(t)
+	proof.syncIndex(t)
 	waitForParallelProofMatch(
 		t,
 		conversation.SearchBackendLocal,
@@ -229,7 +251,8 @@ func TestParallelIngestionContinuesLocalWhileMilvusIsUnavailable(t *testing.T) {
 		ingestionProofSentinelToken,
 	)
 	proof.stop()
-	proof.stop = runIngestionProofDaemon(t)
+	proof.stop = proof.start(t)
+	prepareParallelProof(t, proof)
 	waitForParallelProofMatch(
 		t,
 		conversation.SearchBackendLocal,

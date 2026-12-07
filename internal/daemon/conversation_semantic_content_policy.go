@@ -50,6 +50,11 @@ func startConfiguredConversationSemanticSync(
 		return err
 	}
 
+	var requests <-chan ConversationPassRequest
+	if schedule := requestedConversationPasses(ctx).sync; schedule != nil {
+		requests = schedule(cfg.Conversation.Semantic.DefaultBackend())
+	}
+
 	startConversationSemanticSync(
 		ctx,
 		log,
@@ -60,6 +65,7 @@ func startConfiguredConversationSemanticSync(
 		group,
 		kinds,
 		cfg.Conversation.Semantic.SyncPassInterval(),
+		requests,
 	)
 
 	return nil

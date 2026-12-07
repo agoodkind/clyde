@@ -1,15 +1,14 @@
 # Daemon reload, quiet-wait, and in-process config apply
 
-The daemon owns one declarative lifecycle plan, `internal/livetrack.Group`, that
-governs every long-lived registry and every non-registry teardown step. A config
-edit no longer always re-execs the process: the watcher classifies the change and
-either applies it in process, waits for quiet then reloads, rebinds, or asks for
-a restart.
+The daemon uses `internal/livetrack.Group` to drain connections, stop workers,
+and close stores. The config watcher classifies each edit and applies it in
+process, waits for quiet before a reload, rebinds the listeners, or asks for a
+restart.
 
 ## The lifecycle group
 
-Every subsystem that owns long-lived state registers it with the daemon's group
-through `livetrack.Attach`, which is the only way to construct a registry.
+Every subsystem that owns long-lived state registers it with a daemon lifecycle
+group through `livetrack.Attach`, which is the only way to construct a registry.
 `livetrack.New`, `Registry.Drain`, and `Registry.DrainWith` are unexported, so a
 registry that is not a group member cannot be built and a registry cannot be
 drained outside the group. `internal/livetrack/group_choke_test.go` enforces both
@@ -19,7 +18,7 @@ Members declare a `MemberSpec` at attach time:
 
 - `Phase` places the member in the drain order: `PhaseIngress` (adapter
   requests, MITM tunnels), `PhaseEgress` (adapter egress, codex websocket
-  sessions), `PhaseWorkers` (search jobs, semantic connection, config watcher),
+  sessions), `PhaseWorkers` (search jobs and the config watcher),
   `PhaseStorage` (capture and search stores).
 - `QuietRelevant` marks the client-exchange surfaces whose active sessions hold
   the quiet-wait.
@@ -33,6 +32,11 @@ hand-sequenced drain used (adapter keepalives-off before ingress drain, HTTP
 server shutdown after ingress but before egress, store closes after every surface
 drains). Reload uses `budgetReload` (60s cap, 5s idle-grace); shutdown uses
 `budgetShutdown` (5s cap). Both live in `internal/daemon/lifecycle_group.go`.
+
+The daemon drains public traffic and stops the ingestion and retry workers
+before closing semantic clients. A rebind keeps the control server available
+while the public listeners change. The daemon drains a separate group for the
+semantic clients after the control server finishes its RPCs.
 
 `Group.AwaitQuiet(ctx, grace)` is the one wait loop. It blocks until no
 quiet-relevant member has a session active within `grace`, evaluated across all

@@ -119,13 +119,7 @@ func TestExportAppliesContentKindsToInjectedClaudeTranscript(t *testing.T) {
 
 	settingsPath := writeSandboxSemanticSettings(t, "")
 	sandboxDaemon := startLocalProofDaemon(t, binaryPath, home, "--semantic-settings", settingsPath)
-	waitForInjectedProbeMCP(
-		t,
-		binaryPath,
-		sandboxDaemon.environment,
-		injectedProbeClaude,
-		injectedProbeSession,
-	)
+	waitForInjectedProbeMCP(t, sandboxDaemon.environment, injectedProbeClaude, injectedProbeSession)
 
 	exports := []injectedProbeExport{
 		{
@@ -176,8 +170,8 @@ func TestExportAppliesContentKindsToInjectedClaudeTranscript(t *testing.T) {
 	}
 	for _, export := range exports {
 		bodies := map[string]string{
-			"cli": injectedProbeCLI(t, binaryPath, environment, export),
-			"mcp": injectedProbeMCPBody(t, binaryPath, sandboxDaemon.environment, export),
+			"cli": injectedProbeCLI(t, environment, export),
+			"mcp": injectedProbeMCPBody(t, sandboxDaemon.environment, export),
 		}
 		for surface, body := range bodies {
 			label := surface + " " + export.name
@@ -322,13 +316,7 @@ func TestExportRejectsFilteredLegacyInjectedClaudeTranscript(t *testing.T) {
 
 	settingsPath := writeSandboxSemanticSettings(t, "")
 	sandboxDaemon := startLocalProofDaemon(t, binaryPath, home, "--semantic-settings", settingsPath)
-	waitForInjectedProbeMCP(
-		t,
-		binaryPath,
-		sandboxDaemon.environment,
-		injectedProbeClaude,
-		legacyProbeSession,
-	)
+	waitForInjectedProbeMCP(t, sandboxDaemon.environment, injectedProbeClaude, legacyProbeSession)
 
 	conversationID := injectedProbeClaude + ":" + legacyProbeSession
 	summaryUUID := injectedProbeUUID(3)
@@ -342,7 +330,7 @@ func TestExportRejectsFilteredLegacyInjectedClaudeTranscript(t *testing.T) {
 		output:    cliOutput,
 		lastN:     injectedProbeLastN,
 	}
-	stdout, stderr, err := runInjectedProbeCLI(t, binaryPath, environment, filtered)
+	stdout, stderr, err := runInjectedProbeCLI(t, environment, filtered)
 	if err == nil {
 		t.Errorf("cli chat export of a legacy transcript succeeded:\n%s", stdout)
 	}
@@ -352,7 +340,7 @@ func TestExportRejectsFilteredLegacyInjectedClaudeTranscript(t *testing.T) {
 
 	mcpOutput := filepath.Join(t.TempDir(), legacyProbeExportFile)
 	filtered.output = mcpOutput
-	response, err := callInjectedProbeMCP(binaryPath, sandboxDaemon.environment, filtered)
+	response, err := callInjectedProbeMCP(t, sandboxDaemon.environment, filtered)
 	if err != nil {
 		t.Fatalf("clyde_export_transcript call failed: %v", err)
 	}
@@ -379,8 +367,8 @@ func TestExportRejectsFilteredLegacyInjectedClaudeTranscript(t *testing.T) {
 		lastN:     injectedProbeLastN,
 	}
 	bodies := map[string]string{
-		"cli": injectedProbeCLI(t, binaryPath, environment, complete),
-		"mcp": injectedProbeMCPBody(t, binaryPath, sandboxDaemon.environment, complete),
+		"cli": injectedProbeCLI(t, environment, complete),
+		"mcp": injectedProbeMCPBody(t, sandboxDaemon.environment, complete),
 	}
 	encodedSpan := strings.Trim(injectedProbeJSON(t, legacyProbeSpan), `"`)
 
@@ -618,12 +606,11 @@ func injectedProbeDigest(t *testing.T, path string) string {
 
 func injectedProbeCLI(
 	t *testing.T,
-	binaryPath string,
 	environment []string,
 	export injectedProbeExport,
 ) string {
 	t.Helper()
-	output, stderr, err := runInjectedProbeCLI(t, binaryPath, environment, export)
+	output, stderr, err := runInjectedProbeCLI(t, environment, export)
 	if err != nil {
 		t.Fatalf("clyde conversation export failed %s: %v\n%s", export.name, err, stderr)
 	}
@@ -636,7 +623,6 @@ func injectedProbeCLI(
 // writes to the export output path when set and to standard output otherwise.
 func runInjectedProbeCLI(
 	t *testing.T,
-	binaryPath string,
 	environment []string,
 	export injectedProbeExport,
 ) (string, string, error) {
@@ -664,23 +650,19 @@ func runInjectedProbeCLI(
 		arguments = append(arguments, "--max-tokens", export.maxTokens)
 	}
 
-	command := exec.CommandContext(ctx, binaryPath, arguments...)
-	command.Env = environment
-	var stderr bytes.Buffer
-	command.Stderr = &stderr
-	output, err := command.Output()
+	restore := useProofProviderEnvironment(t, environment)
+	defer restore()
 
-	return string(output), stderr.String(), err
+	return runProofConversationCommand(ctx, arguments...)
 }
 
 func injectedProbeMCPBody(
 	t *testing.T,
-	binaryPath string,
 	environment []string,
 	export injectedProbeExport,
 ) string {
 	t.Helper()
-	response, err := callInjectedProbeMCP(binaryPath, environment, export)
+	response, err := callInjectedProbeMCP(t, environment, export)
 	if err != nil {
 		t.Fatalf("clyde_export_transcript call failed %s: %v", export.name, err)
 	}
@@ -699,51 +681,31 @@ func injectedProbeMCPBody(
 
 func waitForInjectedProbeMCP(
 	t *testing.T,
-	binaryPath string,
 	environment []string,
 	provider string,
 	session string,
 ) {
 	t.Helper()
-	deadline := time.Now().Add(localProofReadyTimeout)
-	export := injectedProbeExport{
-		name:      "ready",
-		provider:  provider,
-		session:   session,
-		only:      injectedProbeAll,
-		maxTokens: "",
-		output:    "",
-		lastN:     injectedProbeLastN,
-	}
-
-	for {
-		response, err := callInjectedProbeMCP(binaryPath, environment, export)
-		if err == nil && response.Error == nil && response.Result != nil &&
-			!response.Result.IsError {
-			return
-		}
-
-		if time.Now().After(deadline) {
-			t.Fatalf(
-				"sandbox daemon did not export the probe conversation before the timeout: %v %+v",
-				err,
-				response,
-			)
-		}
-
-		time.Sleep(localProofPollDelay)
-	}
+	waitForProofConversation(t, environment, provider+":"+session)
 }
 
-// callInjectedProbeMCP starts clyde mcp serve, initializes the server, and
-// calls clyde_export_transcript once with inline output for the probe
-// conversation.
 func callInjectedProbeMCP(
-	binaryPath string,
+	t *testing.T,
 	environment []string,
 	export injectedProbeExport,
 ) (exportProbeRPCResponse, error) {
-	var empty exportProbeRPCResponse
+	var response exportProbeRPCResponse
+	call, err := injectedProbeMCPRequest(export)
+	if err != nil {
+		return response, fmt.Errorf("encode clyde_export_transcript call: %w", err)
+	}
+
+	err = callLocalProofMCP(t, environment, call, &response)
+
+	return response, err
+}
+
+func injectedProbeMCPRequest(export injectedProbeExport) ([]byte, error) {
 	arguments := injectedProbeArguments{
 		ConversationID: export.provider + ":" + export.session,
 		Only:           strings.Split(export.only, ","),
@@ -753,12 +715,22 @@ func callInjectedProbeMCP(
 		Output:         export.output,
 		Stdout:         export.output == "",
 	}
-	call, err := json.Marshal(injectedProbeRPCRequest{
+
+	return json.Marshal(injectedProbeRPCRequest{
 		JSONRPC: "2.0",
 		ID:      exportProbeRequestID,
 		Method:  "tools/call",
 		Params:  injectedProbeCall{Name: exportProbeToolName, Arguments: arguments},
 	})
+}
+
+func callInjectedProbeMCPStdio(
+	binaryPath string,
+	environment []string,
+	export injectedProbeExport,
+) (exportProbeRPCResponse, error) {
+	var empty exportProbeRPCResponse
+	call, err := injectedProbeMCPRequest(export)
 	if err != nil {
 		return empty, fmt.Errorf("encode clyde_export_transcript call: %w", err)
 	}
@@ -791,7 +763,7 @@ func callInjectedProbeMCP(
 	response, readErr := readExportProbeResponse(stdout)
 	closeErr := stdin.Close()
 	waitErr := command.Wait()
-	if writeErr != nil || readErr != nil || closeErr != nil {
+	if writeErr != nil || readErr != nil || closeErr != nil || waitErr != nil {
 		return empty, fmt.Errorf(
 			"clyde mcp serve: write %v, read %v, close %v, wait %v\n%s",
 			writeErr,

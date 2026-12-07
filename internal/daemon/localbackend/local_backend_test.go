@@ -38,7 +38,7 @@ enabled_default = false
 )
 
 func TestLocalBackendIngestsAndSearchesWithoutMilvus(t *testing.T) {
-	localtest.StartRawTextDaemonWithFixtures(t, localBackendDaemonConfig, stabilizeDefaultRollouts)
+	localtest.StartRawTextDaemonWithIngestion(t, localBackendDaemonConfig, stabilizeDefaultRollouts)
 	options := conversation.SearchConversationsOptions{
 		Query: "why does the daemon bind its listener again after a configuration edit",
 		Limit: 5,

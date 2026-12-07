@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -17,10 +16,15 @@ import (
 	"testing"
 	"time"
 
+	"github.com/mark3labs/mcp-go/server"
+	"github.com/spf13/cobra"
+	"goodkind.io/clyde/internal/cli"
+	"goodkind.io/clyde/internal/cli/output"
+	"goodkind.io/clyde/internal/clispec"
+	"goodkind.io/clyde/internal/conversation"
+	"goodkind.io/clyde/internal/daemon"
 	"goodkind.io/clyde/internal/sandbox"
 )
-
-const localProofRefusedAddress = "[::1]:1"
 
 type localProofSearchRequest struct {
 	Query           string  `json:"query"`
@@ -143,11 +147,6 @@ func (b *localProofBuffer) String() string {
 	return b.buffer.String()
 }
 
-func localProofClosedAddress(t *testing.T) string {
-	t.Helper()
-	return localProofRefusedAddress
-}
-
 func localProofProviderEnvironment(t *testing.T, home string) []string {
 	t.Helper()
 	environment := []string{
@@ -160,6 +159,7 @@ func localProofProviderEnvironment(t *testing.T, home string) []string {
 		"CLYDE_CURSOR_PROJECTS_DIRS",
 		"CLYDE_CURSOR_DATA_DIRS",
 		"CLYDE_ZED_DATA_DIRS",
+		"CLYDE_GEMINI_HOME",
 		"COPILOT_HOME",
 	} {
 		directory := filepath.Join(home, "providers", name)
@@ -240,13 +240,16 @@ func startLocalProofDaemon(
 			environment = append(environment, variable.Name+"="+variable.Value)
 		}
 
-		return &localProofDaemon{
+		fixture := &localProofDaemon{
 			binaryPath:  binaryPath,
 			roots:       roots,
 			environment: environmentWith(environment...),
 			stderr:      stderr,
 			stop:        stop,
 		}
+		fixture.waitForControl(t)
+
+		return fixture
 	case exitErr := <-exited:
 		exited <- exitErr
 		t.Fatalf("sandbox daemon exited before printing its root: %v\n%s", exitErr, stderr.String())
@@ -261,6 +264,196 @@ func (d *localProofDaemon) surfaces() []localProofSurface {
 	return []localProofSurface{
 		{name: "clyde conversation search", search: d.searchCLI},
 		{name: "clyde_search", search: d.searchMCP},
+	}
+}
+
+func (d *localProofDaemon) controlContext(ctx context.Context) context.Context {
+	return localProofControlContext(ctx, d.roots.Runtime)
+}
+
+func localProofControlContext(ctx context.Context, runtimeRoot string) context.Context {
+	return daemon.WithControlSocket(ctx, filepath.Join(runtimeRoot, "clyde", "daemon.sock"))
+}
+
+func localProofControlFromEnvironment(
+	ctx context.Context,
+	environment []string,
+) (context.Context, error) {
+	for _, entry := range environment {
+		if root, ok := strings.CutPrefix(entry, "XDG_RUNTIME_DIR="); ok && filepath.IsAbs(root) {
+			return localProofControlContext(ctx, root), nil
+		}
+	}
+
+	return nil, errors.New("sandbox requires an absolute XDG_RUNTIME_DIR")
+}
+
+var localProofMCPServer = func() *server.MCPServer {
+	mcpServer := server.NewMCPServer("clyde", "test")
+	clispec.RenderMCP(clispec.NewConversationRegistry(), mcpServer)
+
+	return mcpServer
+}()
+
+func callLocalProofMCP(
+	t *testing.T,
+	environment []string,
+	call []byte,
+	response *exportProbeRPCResponse,
+) error {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), localProofCommandTimeout)
+	defer cancel()
+	ctx, err := localProofControlFromEnvironment(ctx, environment)
+	if err != nil {
+		return err
+	}
+
+	restore := useProofProviderEnvironment(t, environment)
+	defer restore()
+	raw, err := json.Marshal(localProofMCPServer.HandleMessage(ctx, call))
+	if err != nil {
+		return fmt.Errorf("encode MCP response: %w", err)
+	}
+
+	if err := json.Unmarshal(raw, response); err != nil {
+		return fmt.Errorf("decode MCP response: %w", err)
+	}
+
+	if response.ID != exportProbeRequestID {
+		return fmt.Errorf("MCP returned response id %d, want %d", response.ID, exportProbeRequestID)
+	}
+
+	return nil
+}
+
+func (d *localProofDaemon) waitForControl(t *testing.T) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(d.controlContext(t.Context()), sandboxStartTimeout)
+	defer cancel()
+	ticker := time.NewTicker(localProofPollDelay)
+	defer ticker.Stop()
+
+	for {
+		if _, err := daemon.GetSearchFreshness(ctx); err == nil {
+			return
+		}
+
+		select {
+		case <-ctx.Done():
+			t.Fatalf(
+				"sandbox daemon did not answer readiness RPC: %v\n%s",
+				ctx.Err(),
+				d.stderr.String(),
+			)
+		case <-ticker.C:
+		}
+	}
+}
+
+func waitForProofConversation(t *testing.T, environment []string, id string) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), localProofReadyTimeout)
+	defer cancel()
+	ctx, err := localProofControlFromEnvironment(ctx, environment)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ticker := time.NewTicker(localProofPollDelay)
+	defer ticker.Stop()
+
+	for {
+		if _, err := daemon.GetConversation(ctx, id, 1); err == nil {
+			return
+		}
+
+		select {
+		case <-ctx.Done():
+			t.Fatalf("sandbox daemon did not load conversation %s: %v", id, ctx.Err())
+		case <-ticker.C:
+		}
+	}
+}
+
+func (d *localProofDaemon) searchRPC(
+	ctx context.Context,
+	options conversation.SearchConversationsOptions,
+) (conversation.SearchConversationsResult, error) {
+	return daemon.SearchConversations(d.controlContext(ctx), options)
+}
+
+func (d *localProofDaemon) runConversationCommand(
+	ctx context.Context,
+	arguments ...string,
+) (string, string, error) {
+	return runProofConversationCommand(d.controlContext(ctx), arguments...)
+}
+
+func runProofConversationCommand(
+	ctx context.Context,
+	arguments ...string,
+) (string, string, error) {
+	var stdout, stderr bytes.Buffer
+	factory := &cli.Factory{
+		IOStreams: &cli.IOStreams{Out: &stdout, Err: &stderr},
+	}
+	root := &cobra.Command{Use: "clyde", SilenceErrors: true, SilenceUsage: true}
+	root.SetOut(&stdout)
+	root.SetErr(&stderr)
+	output.PersistentFlag(root)
+	root.AddCommand(clispec.RenderCobra(clispec.NewConversationRegistry(), factory)...)
+	root.SetArgs(arguments)
+	err := root.ExecuteContext(ctx)
+	if err != nil {
+		fmt.Fprintln(&stderr, "Error:", err)
+	}
+
+	return stdout.String(), stderr.String(), err
+}
+
+// useProofProviderEnvironment scopes local artifact reads to the fixture for a
+// serial test. Keep the previous environment available for the next command.
+func useProofProviderEnvironment(t *testing.T, environment []string) func() {
+	t.Helper()
+	previous := make(map[string]*string)
+
+	for _, entry := range environment {
+		key, value, ok := strings.Cut(entry, "=")
+		if !ok {
+			continue
+		}
+
+		switch key {
+		case "HOME", "CODEX_HOME", "CODEX_SQLITE_HOME", "COPILOT_HOME",
+			"XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME", "XDG_RUNTIME_DIR",
+			"CLYDE_CURSOR_PROJECTS_DIRS", "CLYDE_CURSOR_DATA_DIRS", "CLYDE_ZED_DATA_DIRS", "CLYDE_GEMINI_HOME":
+			old, exists := os.LookupEnv(key)
+			if exists {
+				previous[key] = &old
+			} else {
+				previous[key] = nil
+			}
+
+			t.Setenv(key, value)
+		}
+	}
+
+	return func() {
+		t.Helper()
+
+		for key, value := range previous {
+			var err error
+			if value == nil {
+				err = os.Unsetenv(key)
+			} else {
+				err = os.Setenv(key, *value)
+			}
+
+			if err != nil {
+				t.Errorf("restore fixture environment variable %s: %v", key, err)
+			}
+		}
 	}
 }
 
@@ -345,22 +538,13 @@ func (d *localProofDaemon) searchCLI(
 
 	ctx, cancel := context.WithTimeout(context.Background(), localProofCommandTimeout)
 	defer cancel()
-	command := exec.CommandContext(ctx, d.binaryPath, arguments...)
-	command.Env = d.environment
-	var stderr bytes.Buffer
-	command.Stderr = &stderr
-	stdout, err := command.Output()
+	stdout, stderr, err := d.runConversationCommand(ctx, arguments...)
 	if err != nil {
-		return empty, fmt.Errorf(
-			"clyde conversation search: %w\n%s%s",
-			err,
-			stdout,
-			stderr.String(),
-		)
+		return empty, fmt.Errorf("clyde conversation search: %w\n%s%s", err, stdout, stderr)
 	}
 
 	var result localProofSearchOutput
-	if err := json.Unmarshal(stdout, &result); err != nil {
+	if err := json.Unmarshal([]byte(stdout), &result); err != nil {
 		return empty, fmt.Errorf("decode clyde conversation search output: %w\n%s", err, stdout)
 	}
 
@@ -391,9 +575,8 @@ func (d *localProofDaemon) searchMCP(
 	return *response.Result.StructuredContent, nil
 }
 
-// callSearchMCP starts the clyde binary with "mcp serve", sends the initialize
-// request, and makes one clyde_search tool call. It returns the JSON-RPC
-// response for that call, including the text content and structured content.
+// callSearchMCP sends a tool call to the production registry and returns the
+// JSON-RPC response with text and structured content.
 func (d *localProofDaemon) callSearchMCP(
 	request localProofSearchRequest,
 ) (localProofRPCResponse, error) {
@@ -410,39 +593,18 @@ func (d *localProofDaemon) callSearchMCP(
 
 	ctx, cancel := context.WithTimeout(context.Background(), localProofCommandTimeout)
 	defer cancel()
-	command := exec.CommandContext(ctx, d.binaryPath, "mcp", "serve")
-	command.Env = d.environment
-	var stderr bytes.Buffer
-	command.Stderr = &stderr
-	stdin, err := command.StdinPipe()
+	body, err := json.Marshal(localProofMCPServer.HandleMessage(d.controlContext(ctx), call))
 	if err != nil {
-		return empty, fmt.Errorf("open clyde mcp serve stdin: %w", err)
+		return empty, fmt.Errorf("encode clyde_search response: %w", err)
 	}
 
-	stdout, err := command.StdoutPipe()
-	if err != nil {
-		return empty, fmt.Errorf("open clyde mcp serve stdout: %w", err)
+	var response localProofRPCResponse
+	if err := json.Unmarshal(body, &response); err != nil {
+		return empty, fmt.Errorf("decode clyde_search response: %w", err)
 	}
 
-	if err := command.Start(); err != nil {
-		return empty, fmt.Errorf("start clyde mcp serve: %w", err)
-	}
-
-	messages := strings.Join(
-		[]string{localProofInitializeRequest, localProofInitializedMessage, string(call)},
-		"\n",
-	) + "\n"
-	_, writeErr := stdin.Write([]byte(messages))
-	response, readErr := readLocalProofSearchResponse(stdout)
-	closeErr := stdin.Close()
-	waitErr := command.Wait()
-	if failure := errors.Join(writeErr, readErr, closeErr); failure != nil {
-		return empty, fmt.Errorf(
-			"clyde mcp serve: %w (exit %v)\n%s",
-			failure,
-			waitErr,
-			stderr.String(),
-		)
+	if response.ID != localProofSearchRequestID {
+		return empty, fmt.Errorf("clyde_search returned response id %d", response.ID)
 	}
 
 	if response.Error != nil {
@@ -458,29 +620,6 @@ func (d *localProofDaemon) callSearchMCP(
 	}
 
 	return response, nil
-}
-
-func readLocalProofSearchResponse(stdout io.Reader) (localProofRPCResponse, error) {
-	var empty localProofRPCResponse
-	scanner := bufio.NewScanner(stdout)
-	scanner.Buffer(make([]byte, 0, bufio.MaxScanTokenSize), localProofScannerBytes)
-
-	for scanner.Scan() {
-		var response localProofRPCResponse
-		if err := json.Unmarshal(scanner.Bytes(), &response); err != nil {
-			return empty, fmt.Errorf("decode clyde mcp serve line %q: %w", scanner.Text(), err)
-		}
-
-		if response.ID == localProofSearchRequestID {
-			return response, nil
-		}
-	}
-
-	if err := scanner.Err(); err != nil {
-		return empty, fmt.Errorf("read clyde mcp serve stdout: %w", err)
-	}
-
-	return empty, errors.New("clyde mcp serve closed stdout before answering clyde_search")
 }
 
 func localProofSearchAll(

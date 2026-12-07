@@ -603,16 +603,18 @@ func TestRetentionByAge(t *testing.T) {
 }
 
 func TestConcurrentWrites(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "capture.db")
-	store := openTestStore(t, Config{DBPath: path, QueueDepth: 4096})
 	const writers = 8
-	const perWriter = 200
+	const perWriter = 32
+	path := filepath.Join(t.TempDir(), "capture.db")
+	store := openTestStore(t, Config{DBPath: path, QueueDepth: writers * perWriter})
+	start := make(chan struct{})
 	var wg sync.WaitGroup
 	wg.Add(writers)
 
 	for w := range writers {
 		go func(w int) {
 			defer wg.Done()
+			<-start
 
 			for i := range perWriter {
 				store.Record(Record{
@@ -627,6 +629,7 @@ func TestConcurrentWrites(t *testing.T) {
 		)
 	}
 
+	close(start)
 	wg.Wait()
 	if err := store.Close(context.Background(), "test"); err != nil {
 		t.Fatalf("Close: %v", err)

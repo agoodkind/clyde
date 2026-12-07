@@ -6,10 +6,13 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"goodkind.io/clyde/internal/conversation"
 	cursorstore "goodkind.io/clyde/internal/providers/cursor/store"
 )
+
+const discoveryContentionTimeout = 10 * time.Millisecond
 
 func TestParserDiscoveryRecoversAfterOrdinaryContention(t *testing.T) {
 	for _, warm := range []bool{false, true} {
@@ -47,7 +50,8 @@ func TestParserDiscoveryRecoversAfterOrdinaryContention(t *testing.T) {
 					t.Fatal(err)
 				}
 
-				failed, records := discoverRecords(t, parser, records)
+				ctx := cursorstore.WithSQLiteBusyTimeout(t.Context(), discoveryContentionTimeout)
+				failed, records := discoverRecordsWithContext(t, ctx, parser, records)
 				if count := strings.Count(logs.String(), "sqlite_ping_failed"); count != 1 {
 					t.Fatalf("contention warning count = %d, want one: %s", count, logs.String())
 				}
@@ -134,8 +138,10 @@ func TestWorkspaceAvailabilityRetriesOncePerDiscoveryPass(t *testing.T) {
 	slog.SetDefault(slog.New(slog.NewJSONHandler(&logs, nil)))
 	t.Cleanup(func() { slog.SetDefault(previousLogger) })
 
+	ctx := cursorstore.WithSQLiteBusyTimeout(t.Context(), discoveryContentionTimeout)
+
 	for pass := range 2 {
-		failed, previous := discoverRecords(t, parser, records)
+		failed, previous := discoverRecordsWithContext(t, ctx, parser, records)
 		records = previous
 		if records[failed["workspace~tab"].Path].Title != "Legacy title" {
 			t.Fatal("unavailable workspace replaced prior legacy chat")

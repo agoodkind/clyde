@@ -1,6 +1,7 @@
 package localbackendcli_test
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -14,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"goodkind.io/clyde/internal/conversation"
 	"goodkind.io/clyde/internal/sandbox"
 )
 
@@ -305,50 +307,39 @@ func assertLocalProofPages(t *testing.T, surface localProofSurface, source strin
 
 func assertLocalProofRawText(t *testing.T, sandboxDaemon *localProofDaemon) {
 	t.Helper()
+	options := conversation.SearchConversationsOptions{
+		Query: "watcher classifies",
+		Limit: localProofMaxLimit,
+	}
+	waitForLocalProofSearch(
+		t,
+		sandboxDaemon,
+		options,
+		func(result conversation.SearchConversationsResult) bool {
+			if result.Source == conversation.SearchSourceLocal ||
+				result.Source == conversation.SearchSourceSemantic {
+				t.Fatalf("daemon search source = %s, want raw_text", result.Source)
+			}
+
+			return result.Source == conversation.SearchSourceRawText &&
+				len(result.Matches) == localProofVisibleSessions
+		},
+	)
 	request := localProofSearchRequest{
-		Query:           "watcher classifies",
-		Provider:        "",
-		Workspace:       "",
-		Roles:           "",
-		Limit:           localProofMaxLimit,
-		Offset:          0,
-		IncludeArchived: false,
+		Query: options.Query,
+		Limit: options.Limit,
 	}
 
 	for _, surface := range sandboxDaemon.surfaces() {
-		deadline := time.Now().Add(localProofReadyTimeout)
-
-		for {
-			result, err := surface.search(request)
-			if err == nil &&
-				(result.Source == localProofSourceLocal || result.Source == localProofSourceSemantic) {
-				t.Fatalf(
-					"%s source = %q, want %q or an error",
-					surface.name,
-					result.Source,
-					localProofSourceRawText,
-				)
-			}
-
-			if err == nil && result.Source == localProofSourceRawText &&
-				len(result.Matches) == localProofVisibleSessions {
-				break
-			}
-
-			if time.Now().After(deadline) {
-				t.Fatalf(
-					"%s did not return %d %s matches within %s; last result %+v, last error %v; stderr:\n%s",
-					surface.name,
-					localProofVisibleSessions,
-					localProofSourceRawText,
-					localProofReadyTimeout,
-					result,
-					err,
-					sandboxDaemon.stderr.String(),
-				)
-			}
-
-			time.Sleep(localProofPollDelay)
+		result := mustLocalProofSearch(t, surface, request)
+		if result.Source != localProofSourceRawText ||
+			len(result.Matches) != localProofVisibleSessions {
+			t.Fatalf(
+				"%s returned %+v, want %d raw text matches",
+				surface.name,
+				result,
+				localProofVisibleSessions,
+			)
 		}
 	}
 }
@@ -358,39 +349,52 @@ func waitForLocalProofRows(t *testing.T, sandboxDaemon *localProofDaemon) {
 	waitForProofRowsFrom(t, sandboxDaemon, localProofSourceLocal)
 }
 
-// waitForProofRowsFrom waits until CLI search returns every fixture row from the given search source.
+// waitForProofRowsFrom waits for the daemon to return every fixture row from the given source.
 func waitForProofRowsFrom(t *testing.T, sandboxDaemon *localProofDaemon, source string) {
 	t.Helper()
-	request := localProofSearchRequest{
-		Query:           localProofQuery,
-		Provider:        "",
-		Workspace:       "",
-		Roles:           "",
-		Limit:           localProofMaxLimit,
-		Offset:          0,
-		IncludeArchived: true,
-	}
-	surface := sandboxDaemon.surfaces()[0]
-	deadline := time.Now().Add(localProofReadyTimeout)
+	waitForLocalProofSearch(
+		t,
+		sandboxDaemon,
+		conversation.SearchConversationsOptions{
+			Query:           localProofQuery,
+			Limit:           localProofMaxLimit,
+			IncludeArchived: true,
+		},
+		func(result conversation.SearchConversationsResult) bool {
+			return result.Source.String() == source && len(result.Matches) == localProofAllRows
+		},
+	)
+}
+
+func waitForLocalProofSearch(
+	t *testing.T,
+	sandboxDaemon *localProofDaemon,
+	options conversation.SearchConversationsOptions,
+	ready func(conversation.SearchConversationsResult) bool,
+) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), localProofReadyTimeout)
+	defer cancel()
+	ticker := time.NewTicker(localProofPollDelay)
+	defer ticker.Stop()
 
 	for {
-		result, err := surface.search(request)
-		if err == nil && result.Source == source && len(result.Matches) == localProofAllRows {
+		result, err := sandboxDaemon.searchRPC(ctx, options)
+		if err == nil && ready(result) {
 			return
 		}
 
-		if time.Now().After(deadline) {
+		select {
+		case <-ctx.Done():
 			t.Fatalf(
-				"the local index did not return %d rows within %s; last result %+v, last error %v; stderr:\n%s",
-				localProofAllRows,
-				localProofReadyTimeout,
+				"daemon search for %q did not become ready; last result %+v, last error %v; stderr:\n%s",
+				options.Query,
 				result,
 				err,
 				sandboxDaemon.stderr.String(),
 			)
+		case <-ticker.C:
 		}
-
-		time.Sleep(localProofPollDelay)
 	}
 }
 

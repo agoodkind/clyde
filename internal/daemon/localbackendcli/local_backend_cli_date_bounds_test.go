@@ -6,7 +6,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
+
+	"goodkind.io/clyde/internal/conversation"
 )
 
 const (
@@ -122,27 +123,30 @@ func TestDateBoundsKeepEpochZeroAndExcludeUnknownTimes(t *testing.T) {
 			IncludeArchived: true,
 		}
 	}
-	surface := sandboxDaemon.surfaces()[0]
-	deadline := time.Now().Add(localProofReadyTimeout)
-
-	for {
-		result, err := surface.search(request("", ""))
-		if err == nil && result.Source == localProofSourceLocal &&
-			slices.Equal(dateBoundConversations(result), []string{epoch, unknown}) {
-			break
-		}
-
-		if time.Now().After(deadline) {
-			t.Fatalf(
-				"Local search did not return both conversations before the deadline. Result, error, and daemon output: %+v, %v, %s",
-				result,
-				err,
-				sandboxDaemon.stderr.String(),
-			)
-		}
-
-		time.Sleep(localProofPollDelay)
-	}
+	waitForLocalProofSearch(
+		t,
+		sandboxDaemon,
+		conversation.SearchConversationsOptions{
+			Query:           dateBoundQuery,
+			Limit:           localProofMaxLimit,
+			IncludeArchived: true,
+		},
+		func(result conversation.SearchConversationsResult) bool {
+			return result.Source == conversation.SearchSourceLocal &&
+				slices.ContainsFunc(
+					result.Matches,
+					func(match conversation.SearchMatch) bool {
+						return match.Record.ID == epoch
+					},
+				) &&
+				slices.ContainsFunc(
+					result.Matches,
+					func(match conversation.SearchMatch) bool {
+						return match.Record.ID == unknown
+					},
+				)
+		},
+	)
 
 	cases := []struct {
 		name    string

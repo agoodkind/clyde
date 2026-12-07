@@ -43,6 +43,60 @@ func (c *fakeSemanticConn) closeCount() int {
 	return c.closes
 }
 
+func TestSemanticClientClosesAfterWorkersOnShutdownAndReload(t *testing.T) {
+	for _, reload := range []bool{false, true} {
+		t.Run(
+			fmt.Sprintf("reload=%t", reload),
+			func(t *testing.T) {
+				log := semanticTestLogger()
+				runtime := newRuntimeServices(nil, log, nil)
+				connection := &fakeSemanticConn{}
+				connector := &flakySemanticConnector{conn: connection}
+				meta := conversationSemanticConnectionMeta{CollectionID: "test-collection"}
+				semantic := attachConversationSemanticRuntime(
+					log,
+					connector.connect,
+					runtime.controlStorage,
+					meta,
+				)
+				if err := semantic.attemptRegister(t.Context()); err != nil {
+					t.Fatal(err)
+				}
+
+				runtime.group.AddHook(
+					livetrack.PhaseWorkers,
+					"test.semantic_worker_stop",
+					func(context.Context) error {
+						if count := connection.closeCount(); count != 0 {
+							t.Errorf("semantic client closed before workers stopped: %d", count)
+						}
+
+						return nil
+					},
+				)
+				if reload {
+					<-runtime.startReloadDrain(t.Context(), log)
+					if count := connection.closeCount(); count != 0 {
+						t.Errorf(
+							"public drain closed semantic client while control still serves: %d",
+							count,
+						)
+					}
+				}
+
+				runtime.shutdown(t.Context())
+				if count := connection.closeCount(); count != 1 || semantic.registry.Count() != 0 {
+					t.Fatalf(
+						"semantic close count = %d, sessions = %d",
+						count,
+						semantic.registry.Count(),
+					)
+				}
+			},
+		)
+	}
+}
+
 // flakySemanticConnector reproduces an engine that is down when the daemon
 // boots and comes back later: the first failuresBeforeSuccess attempts fail,
 // every later attempt returns a ready connection.
@@ -278,7 +332,7 @@ func TestConversationSemanticRuntimeWarnsOnceWhileEngineUnavailable(t *testing.T
 	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
 	defer cancel()
 
-	runtime := startConversationSemanticRuntime(ctx, cfg, log, group)
+	runtime := startConversationSemanticRuntime(ctx, cfg, log, group, group)
 	if runtime == nil {
 		t.Fatal("opted-in semantic runtime was not constructed")
 	}
@@ -629,6 +683,7 @@ func TestConversationSemanticSyncFeederRecoversAfterFailedInitialRegister(t *tes
 		feederGroup,
 		semanticTestContentKinds(),
 		conversationSemanticSyncInterval,
+		nil,
 	) {
 		t.Fatal("the sync worker must start while the engine is unavailable so it can recover")
 	}
@@ -773,6 +828,7 @@ func TestConversationSemanticSyncFeederIsGroupOwnedFromTheMomentItStarts(t *test
 				group,
 				semanticTestContentKinds(),
 				conversationSemanticSyncInterval,
+				nil,
 			)
 			select {
 			case <-index.listing:
@@ -818,6 +874,7 @@ func TestConversationSemanticSyncRefusesToStartWithoutALifecycleOwner(t *testing
 		nil,
 		semanticTestContentKinds(),
 		conversationSemanticSyncInterval,
+		nil,
 	) {
 		t.Fatal("the feeder must not start without a lifecycle group to own its stop")
 	}

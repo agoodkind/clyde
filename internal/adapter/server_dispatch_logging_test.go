@@ -910,6 +910,7 @@ func newLoggingServer(
 ) (*Server, *bytes.Buffer) {
 	t.Helper()
 	cfg := baseConfig()
+	disableCodexTestRetries(&cfg)
 
 	for _, opt := range opts {
 		opt(&cfg)

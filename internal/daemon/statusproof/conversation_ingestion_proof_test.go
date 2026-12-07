@@ -21,6 +21,8 @@ func TestConversationIngestionProof(t *testing.T) {
 	t.Run(
 		"a_first_version_is_searchable",
 		func(t *testing.T) {
+			proof.refreshIndex(t)
+			proof.syncIndex(t)
 			waitForIngestionProofMatch(
 				t,
 				"a",
@@ -48,6 +50,7 @@ func TestConversationIngestionProof(t *testing.T) {
 	t.Run(
 		"b_unchanged_input_needs_no_work",
 		func(t *testing.T) {
+			proof.syncIndex(t)
 			later := waitForIngestionProofFreshness(
 				t,
 				"b",
@@ -68,6 +71,7 @@ func TestConversationIngestionProof(t *testing.T) {
 	t.Run(
 		"b_status_keeps_totals_after_unchanged_pass",
 		func(t *testing.T) {
+			proof.syncIndex(t)
 			runStatusProofUnchangedPassStep(t, afterFirstStatus)
 		},
 	)
@@ -93,6 +97,8 @@ func TestConversationIngestionProof(t *testing.T) {
 				},
 				ingestionProofSecondAge,
 			)
+			proof.refreshIndex(t)
+			proof.syncIndex(t)
 			waitForIngestionProofMatch(
 				t,
 				"c",

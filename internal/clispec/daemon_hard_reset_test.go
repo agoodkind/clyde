@@ -44,6 +44,7 @@ func TestDaemonHardResetIsCLIOnly(t *testing.T) {
 	}
 
 	command := op.cobraCommand(testFactory(&output))
+	command.SetArgs([]string{})
 	if command.Flags().Lookup("apply") == nil {
 		t.Fatal("hard reset must require an apply flag")
 	}

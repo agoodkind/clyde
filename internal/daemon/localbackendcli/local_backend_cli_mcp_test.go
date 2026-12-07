@@ -26,7 +26,7 @@ const (
 	localProofMaxLimit        = 50
 	localProofReadyTimeout    = 3 * time.Minute
 	localProofCommandTimeout  = time.Minute
-	localProofPollDelay       = 250 * time.Millisecond
+	localProofPollDelay       = 25 * time.Millisecond
 	localProofScannerBytes    = 16 << 20
 	localProofSearchRequestID = 2
 
@@ -82,6 +82,8 @@ enabled_default = false
 )
 
 func TestLocalBackendCLIAndMCP(t *testing.T) {
+	t.Parallel()
+
 	binaryPath := buildClydeCLI(t)
 	home := writeLocalProofHome(t)
 	localRoot := filepath.Join(t.TempDir(), "local-index")
@@ -332,10 +334,20 @@ func TestLocalBackendCLIAndMCP(t *testing.T) {
 			}
 		},
 	)
+}
+
+func TestSandboxLocalSearchFallbacks(t *testing.T) {
+	t.Parallel()
+
+	binaryPath := buildClydeCLI(t)
+	home := writeLocalProofHome(t)
+	settingsPath := writeSandboxSemanticSettings(t, "")
 
 	t.Run(
 		"disabled search answers from raw text",
 		func(t *testing.T) {
+			t.Parallel()
+
 			disabledRoot := filepath.Join(t.TempDir(), "local-index")
 			disabled := startLocalProofDaemon(
 				t,
@@ -362,6 +374,8 @@ func TestLocalBackendCLIAndMCP(t *testing.T) {
 	t.Run(
 		"an unreadable local root answers from raw text",
 		func(t *testing.T) {
+			t.Parallel()
+
 			unreadableRoot := filepath.Join(t.TempDir(), "local-index")
 			if err := os.WriteFile(unreadableRoot, []byte("not a directory\n"), 0o600); err != nil {
 				t.Fatalf("write a file at the local root: %v", err)
@@ -393,6 +407,8 @@ func TestLocalBackendCLIAndMCP(t *testing.T) {
 	t.Run(
 		"a sandbox without --local never reports local",
 		func(t *testing.T) {
+			t.Parallel()
+
 			plain := startLocalProofDaemon(t, binaryPath, home, "--semantic-settings", settingsPath)
 			assertLocalProofRawText(t, plain)
 			status := plain.status(t)
@@ -409,91 +425,88 @@ func TestLocalBackendCLIAndMCP(t *testing.T) {
 			}
 		},
 	)
+}
 
-	t.Run(
-		"search enabled with unreachable Milvus never reports local",
-		func(t *testing.T) {
-			closedAddress := localProofClosedAddress(t)
-			localtest.StartRawTextDaemon(
-				t,
-				fmt.Sprintf(localProofUnreachableMilvusConfig, closedAddress, closedAddress),
-			)
-			query := "watcher config"
-			waitForFirstMatches(
-				t,
-				conversation.SearchConversationsOptions{Query: query, Limit: localProofMaxLimit},
-				localProofRawTextSessions,
-			)
-
-			report := daemon.InspectStatus(context.Background())
-			if report.Runtime == nil {
-				t.Fatalf("daemon status has no runtime snapshot: %s", report.DaemonError)
-			}
-
-			var statusText bytes.Buffer
-			clidaemon.WriteRuntimeStatusReport(&statusText, report.Runtime)
-
-			for _, expected := range []string{
-				"search_enabled=true",
-				"backend=milvus",
-				"connection=unavailable",
-			} {
-				if !strings.Contains(statusText.String(), expected) {
-					t.Errorf("daemon status missing %q:\n%s", expected, statusText.String())
-				}
-			}
-
-			if strings.Contains(statusText.String(), "backend=local") {
-				t.Errorf(
-					"daemon status reports the local backend with backend unset:\n%s",
-					statusText.String(),
-				)
-			}
-
-			registry := clispec.NewConversationRegistry()
-			var cliResult localProofSearchOutput
-			cliOutput := localtest.LocalBackendSearchCLIOutput(t, registry, query)
-			if err := json.Unmarshal([]byte(cliOutput), &cliResult); err != nil {
-				t.Fatalf("decode conversation search output: %v\n%s", err, cliOutput)
-			}
-
-			if cliResult.Source != localProofSourceRawText ||
-				len(cliResult.Matches) != localProofRawTextSessions {
-				t.Errorf(
-					"conversation search returned source %q with %d matches, want %q with %d",
-					cliResult.Source,
-					len(cliResult.Matches),
-					localProofSourceRawText,
-					localProofRawTextSessions,
-				)
-			}
-
-			var mcpResponse localProofRPCResponse
-			mcpOutput := localtest.LocalBackendSearchMCPOutput(t, registry, query)
-			if err := json.Unmarshal([]byte(mcpOutput), &mcpResponse); err != nil {
-				t.Fatalf("decode clyde_search response: %v\n%s", err, mcpOutput)
-			}
-
-			if strings.Contains(mcpOutput, localtest.LocalBackendSourceJSON) {
-				t.Errorf("clyde_search reports the local source with backend unset:\n%s", mcpOutput)
-			}
-
-			if mcpResponse.Result == nil || mcpResponse.Result.IsError ||
-				mcpResponse.Result.StructuredContent == nil {
-				t.Fatalf("clyde_search returned no structured result:\n%s", mcpOutput)
-			}
-
-			mcpResult := *mcpResponse.Result.StructuredContent
-			if mcpResult.Source != localProofSourceRawText ||
-				len(mcpResult.Matches) != localProofRawTextSessions {
-				t.Errorf(
-					"clyde_search returned source %q with %d matches, want %q with %d",
-					mcpResult.Source,
-					len(mcpResult.Matches),
-					localProofSourceRawText,
-					localProofRawTextSessions,
-				)
-			}
-		},
+func TestSearchWithUnavailableMilvusUsesRawText(t *testing.T) {
+	milvusAddress := localtest.RejectMilvusConnections(t)
+	localtest.StartRawTextDaemon(
+		t,
+		fmt.Sprintf(localProofUnreachableMilvusConfig, milvusAddress, milvusAddress),
 	)
+	query := "watcher config"
+	waitForFirstMatches(
+		t,
+		conversation.SearchConversationsOptions{Query: query, Limit: localProofMaxLimit},
+		localProofRawTextSessions,
+	)
+
+	report := daemon.InspectStatus(context.Background())
+	if report.Runtime == nil {
+		t.Fatalf("daemon status has no runtime snapshot: %s", report.DaemonError)
+	}
+
+	var statusText bytes.Buffer
+	clidaemon.WriteRuntimeStatusReport(&statusText, report.Runtime)
+
+	for _, expected := range []string{
+		"search_enabled=true",
+		"backend=milvus",
+		"connection=unavailable",
+	} {
+		if !strings.Contains(statusText.String(), expected) {
+			t.Errorf("daemon status missing %q:\n%s", expected, statusText.String())
+		}
+	}
+
+	if strings.Contains(statusText.String(), "backend=local") {
+		t.Errorf(
+			"daemon status reports the local backend with backend unset:\n%s",
+			statusText.String(),
+		)
+	}
+
+	registry := clispec.NewConversationRegistry()
+	var cliResult localProofSearchOutput
+	cliOutput := localtest.LocalBackendSearchCLIOutput(t, registry, query)
+	if err := json.Unmarshal([]byte(cliOutput), &cliResult); err != nil {
+		t.Fatalf("decode conversation search output: %v\n%s", err, cliOutput)
+	}
+
+	if cliResult.Source != localProofSourceRawText ||
+		len(cliResult.Matches) != localProofRawTextSessions {
+		t.Errorf(
+			"conversation search returned source %q with %d matches, want %q with %d",
+			cliResult.Source,
+			len(cliResult.Matches),
+			localProofSourceRawText,
+			localProofRawTextSessions,
+		)
+	}
+
+	var mcpResponse localProofRPCResponse
+	mcpOutput := localtest.LocalBackendSearchMCPOutput(t, registry, query)
+	if err := json.Unmarshal([]byte(mcpOutput), &mcpResponse); err != nil {
+		t.Fatalf("decode clyde_search response: %v\n%s", err, mcpOutput)
+	}
+
+	if strings.Contains(mcpOutput, localtest.LocalBackendSourceJSON) {
+		t.Errorf("clyde_search reports the local source with backend unset:\n%s", mcpOutput)
+	}
+
+	if mcpResponse.Result == nil || mcpResponse.Result.IsError ||
+		mcpResponse.Result.StructuredContent == nil {
+		t.Fatalf("clyde_search returned no structured result:\n%s", mcpOutput)
+	}
+
+	mcpResult := *mcpResponse.Result.StructuredContent
+	if mcpResult.Source != localProofSourceRawText ||
+		len(mcpResult.Matches) != localProofRawTextSessions {
+		t.Errorf(
+			"clyde_search returned source %q with %d matches, want %q with %d",
+			mcpResult.Source,
+			len(mcpResult.Matches),
+			localProofSourceRawText,
+			localProofRawTextSessions,
+		)
+	}
 }

@@ -1,12 +1,9 @@
 package localbackendcli_test
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
-	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -103,7 +100,7 @@ func TestExportLastNCountsOnlyMessagesTheContentKindsRender(t *testing.T) {
 	environment := environmentWith(localProofProviderEnvironment(t, home)...)
 	settingsPath := writeSandboxSemanticSettings(t, "")
 	sandboxDaemon := startLocalProofDaemon(t, binaryPath, home, "--semantic-settings", settingsPath)
-	waitForLastNProbeMCP(t, binaryPath, sandboxDaemon.environment, lastNProbeChatSession)
+	waitForLastNProbeMCP(t, sandboxDaemon.environment, lastNProbeChatSession)
 
 	exports := []lastNProbeExport{
 		{name: "json", format: lastNProbeJSON, maxTokens: ""},
@@ -140,8 +137,8 @@ func TestExportLastNCountsOnlyMessagesTheContentKindsRender(t *testing.T) {
 		}
 
 		bodies := map[string]string{
-			"cli": runLastNProbeCLI(t, binaryPath, environment, cliArguments),
-			"mcp": lastNProbeMCPBody(t, binaryPath, sandboxDaemon.environment, mcpArguments),
+			"cli": runLastNProbeCLI(t, environment, cliArguments),
+			"mcp": lastNProbeMCPBody(t, sandboxDaemon.environment, mcpArguments),
 		}
 		for surface, body := range bodies {
 			label := surface + " " + export.name
@@ -166,11 +163,10 @@ func TestExportTailLastNCountsChatAndToolMessages(t *testing.T) {
 	environment := environmentWith(localProofProviderEnvironment(t, home)...)
 	settingsPath := writeSandboxSemanticSettings(t, "")
 	sandboxDaemon := startLocalProofDaemon(t, binaryPath, home, "--semantic-settings", settingsPath)
-	waitForLastNProbeMCP(t, binaryPath, sandboxDaemon.environment, lastNProbeTailSession)
+	waitForLastNProbeMCP(t, sandboxDaemon.environment, lastNProbeTailSession)
 
 	cliBody := runLastNProbeCLI(
 		t,
-		binaryPath,
 		environment,
 		[]string{
 			"conversation",
@@ -184,7 +180,6 @@ func TestExportTailLastNCountsChatAndToolMessages(t *testing.T) {
 
 	mcpBody := lastNProbeMCPBody(
 		t,
-		binaryPath,
 		sandboxDaemon.environment,
 		lastNProbeArguments{
 			ConversationID:     "claude:" + lastNProbeTailSession,
@@ -238,11 +233,10 @@ func TestExportLastNWithAllSkipsCompactionMessages(t *testing.T) {
 	environment := environmentWith(localProofProviderEnvironment(t, home)...)
 	settingsPath := writeSandboxSemanticSettings(t, "")
 	sandboxDaemon := startLocalProofDaemon(t, binaryPath, home, "--semantic-settings", settingsPath)
-	waitForLastNProbeMCP(t, binaryPath, sandboxDaemon.environment, lastNProbeAllSession)
+	waitForLastNProbeMCP(t, sandboxDaemon.environment, lastNProbeAllSession)
 
 	cliBody := runLastNProbeCLI(
 		t,
-		binaryPath,
 		environment,
 		[]string{
 			"conversation",
@@ -261,7 +255,6 @@ func TestExportLastNWithAllSkipsCompactionMessages(t *testing.T) {
 
 	mcpBody := lastNProbeMCPBody(
 		t,
-		binaryPath,
 		sandboxDaemon.environment,
 		lastNProbeArguments{
 			ConversationID:     "claude:" + lastNProbeAllSession,
@@ -683,33 +676,29 @@ func installLastNProbeTranscript(t *testing.T, home string, session string, reco
 
 func runLastNProbeCLI(
 	t *testing.T,
-	binaryPath string,
 	environment []string,
 	arguments []string,
 ) string {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), localProofCommandTimeout)
 	defer cancel()
-	command := exec.CommandContext(ctx, binaryPath, arguments...)
-	command.Env = environment
-	var stderr bytes.Buffer
-	command.Stderr = &stderr
-	output, err := command.Output()
+	restore := useProofProviderEnvironment(t, environment)
+	defer restore()
+	stdout, stderr, err := runProofConversationCommand(ctx, arguments...)
 	if err != nil {
-		t.Fatalf("clyde %s failed: %v\n%s", strings.Join(arguments, " "), err, stderr.String())
+		t.Fatalf("clyde %s failed: %v\n%s", strings.Join(arguments, " "), err, stderr)
 	}
 
-	return string(output)
+	return stdout
 }
 
 func lastNProbeMCPBody(
 	t *testing.T,
-	binaryPath string,
 	environment []string,
 	arguments lastNProbeArguments,
 ) string {
 	t.Helper()
-	response, err := callLastNProbeMCP(binaryPath, environment, arguments)
+	response, err := callLastNProbeMCP(t, environment, arguments)
 	if err != nil {
 		t.Fatalf("clyde_export_transcript call failed %+v: %v", arguments, err)
 	}
@@ -726,48 +715,17 @@ func lastNProbeMCPBody(
 	return response.Result.text()
 }
 
-func waitForLastNProbeMCP(t *testing.T, binaryPath string, environment []string, session string) {
+func waitForLastNProbeMCP(t *testing.T, environment []string, session string) {
 	t.Helper()
-	arguments := lastNProbeArguments{
-		ConversationID:     "claude:" + session,
-		Only:               []string{lastNProbeAll},
-		LastN:              0,
-		IncludeCompactions: "",
-		FullHistory:        false,
-		MaxTokens:          "",
-		Format:             lastNProbeMarkdown,
-		Whitespace:         "",
-		Stdout:             true,
-	}
-	deadline := time.Now().Add(localProofReadyTimeout)
-
-	for {
-		response, err := callLastNProbeMCP(binaryPath, environment, arguments)
-		if err == nil && response.Error == nil && response.Result != nil &&
-			!response.Result.IsError {
-			return
-		}
-
-		if time.Now().After(deadline) {
-			t.Fatalf(
-				"sandbox daemon did not export the probe conversation before the timeout: %v %+v",
-				err,
-				response,
-			)
-		}
-
-		time.Sleep(localProofPollDelay)
-	}
+	waitForProofConversation(t, environment, "claude:"+session)
 }
 
-// callLastNProbeMCP starts the MCP server, initializes a session, calls
-// clyde_export_transcript with the given arguments, and returns its JSON RPC response.
 func callLastNProbeMCP(
-	binaryPath string,
+	t *testing.T,
 	environment []string,
 	arguments lastNProbeArguments,
 ) (exportProbeRPCResponse, error) {
-	var empty exportProbeRPCResponse
+	var response exportProbeRPCResponse
 	call, err := json.Marshal(lastNProbeRPCRequest{
 		JSONRPC: "2.0",
 		ID:      exportProbeRequestID,
@@ -775,40 +733,10 @@ func callLastNProbeMCP(
 		Params:  lastNProbeCall{Name: exportProbeToolName, Arguments: arguments},
 	})
 	if err != nil {
-		return empty, fmt.Errorf("encode clyde_export_transcript call: %w", err)
+		return response, fmt.Errorf("encode clyde_export_transcript call: %w", err)
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), localProofCommandTimeout)
-	defer cancel()
-	command := exec.CommandContext(ctx, binaryPath, "mcp", "serve")
-	command.Env = environment
-	var stderr bytes.Buffer
-	command.Stderr = &stderr
-	stdin, err := command.StdinPipe()
-	if err != nil {
-		return empty, fmt.Errorf("open clyde mcp serve stdin: %w", err)
-	}
+	err = callLocalProofMCP(t, environment, call, &response)
 
-	stdout, err := command.StdoutPipe()
-	if err != nil {
-		return empty, fmt.Errorf("open clyde mcp serve stdout: %w", err)
-	}
-
-	if err := command.Start(); err != nil {
-		return empty, fmt.Errorf("start clyde mcp serve: %w", err)
-	}
-
-	messages := strings.Join(
-		[]string{localProofInitializeRequest, localProofInitializedMessage, string(call)},
-		"\n",
-	) + "\n"
-	_, writeErr := stdin.Write([]byte(messages))
-	response, readErr := readExportProbeResponse(stdout)
-	closeErr := stdin.Close()
-	waitErr := command.Wait()
-	if failure := errors.Join(writeErr, readErr, closeErr); failure != nil {
-		return empty, fmt.Errorf("clyde mcp serve: %w (%v)\n%s", failure, waitErr, stderr.String())
-	}
-
-	return response, nil
+	return response, err
 }

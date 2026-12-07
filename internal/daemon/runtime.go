@@ -66,10 +66,10 @@ type runtimeServices struct {
 	// configWatcher watches the config file and triggers an automatic reload
 	// when it changes. It is nil when config auto-reload has not started.
 	configWatcher *configWatcher
-	// group is the single lifecycle plan every long-lived registry attaches to.
-	// Quiesce drives reload and shutdown drains; AwaitQuiet backs the watcher's
-	// quiet-wait. Constructed in startRuntime before any subsystem.
-	group *livetrack.Group
+	group         *livetrack.Group
+	// controlStorage closes semantic clients after the control server stops and
+	// the workers in group exit. Rebind drains group while control still serves.
+	controlStorage *livetrack.Group
 	// stats owns the in-process provider activity and pricing state. The hot
 	// apply path replaces its immutable pricing table after every fallible
 	// component apply succeeds.
@@ -209,6 +209,7 @@ func newRuntimeServices(
 		reloadDrain:           nil,
 		configWatcher:         nil,
 		group:                 newLifecycleGroup(log),
+		controlStorage:        newLifecycleGroup(log),
 		stats:                 stats,
 		declarations:          nil,
 		currentConfig:         atomic.Pointer[config.Config]{},
@@ -938,5 +939,9 @@ func (r *runtimeServices) shutdown(parent context.Context) {
 
 	if r.group != nil {
 		r.group.Quiesce(parent, "shutdown", budgetShutdown)
+	}
+
+	if r.controlStorage != nil {
+		r.controlStorage.Quiesce(parent, "shutdown", budgetShutdown)
 	}
 }

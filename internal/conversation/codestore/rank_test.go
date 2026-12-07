@@ -132,16 +132,23 @@ func TestSearchWalksOneExactRankingOverEveryAllowedRow(t *testing.T) {
 	}
 
 	batch := make([]collection.Row, 0, rankingUpsertBatch)
+	var sentences [rankingSentences]string
+	var vectors [rankingSentences][]float32
+
+	for index := range sentences {
+		sentences[index] = rankingSentence(index)
+		vectors[index] = model.Vector(sentences[index])
+	}
 
 	for position := range rankingRows {
+		index := position % len(sentences)
 		batch = append(
 			batch,
-			testRow(
-				t,
-				model,
+			testRowWithVector(
 				fmt.Sprintf("row-%05d", (position*7919)%rankingRows),
 				rankingConversation(position),
-				rankingSentence(position),
+				sentences[index],
+				vectors[index],
 			),
 		)
 		if len(batch) == rankingUpsertBatch {

@@ -3,6 +3,7 @@ package daemon
 import (
 	"bytes"
 	"context"
+	"errors"
 	"io"
 	"log/slog"
 	"os"
@@ -21,6 +22,7 @@ import (
 	"goodkind.io/clyde/internal/conversation"
 	"goodkind.io/clyde/internal/daemonsupervisor"
 	"goodkind.io/clyde/internal/mitm/capture"
+	"goodkind.io/clyde/internal/testcli"
 )
 
 func resetTestRoots(t *testing.T) string {
@@ -381,41 +383,37 @@ func TestHardResetRejectsRootResolvingIntoProviderData(t *testing.T) {
 	}
 }
 
-func TestHardResetCommandUsesNativeInstallerAndPreservesProtectedFiles(t *testing.T) {
+func TestHardResetCommandRequiresApply(t *testing.T) {
+	binary := testcli.Binary(t)
+	resetTestRoots(t)
+	const original = "keep the original cache"
+	writeResetFixture(t, conversation.CachePath(), []byte(original))
+
+	command := exec.CommandContext(t.Context(), binary, "daemon", "hard-reset")
+	output, err := command.CombinedOutput()
+	var exit *exec.ExitError
+	if !errors.As(err, &exit) || exit.ExitCode() != 1 ||
+		!strings.Contains(string(output), "daemon hard-reset requires --apply") {
+		t.Fatalf("hard reset without --apply: %v\n%s", err, output)
+	}
+
+	body, err := os.ReadFile(conversation.CachePath())
+	if err != nil || string(body) != original {
+		t.Fatalf("hard reset without --apply changed the cache: %v", err)
+	}
+}
+
+func TestHardResetUsesNativeInstallerAndPreservesProtectedFiles(t *testing.T) {
 	if runtime.GOOS != "darwin" && runtime.GOOS != "linux" {
 		t.Skip("native service platforms only")
 	}
 
-	// Build before HOME changes so Go's own caches stay independent of fixtures.
-	repository, err := daemonTestRepositoryRoot()
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	buildRoot := t.TempDir()
-	cliBinary := filepath.Join(buildRoot, "clyde")
-
-	managerBinary := filepath.Join(buildRoot, "manager")
-	for _, build := range []struct{ output, source string }{
-		{cliBinary, "./cmd/clyde"},
-		{managerBinary, "./internal/daemon/testdata/reset-service-manager"},
-	} {
-		command := exec.CommandContext(t.Context(), "go", "build", "-o", build.output, build.source)
-		command.Dir = repository
-		started := time.Now()
-		if output, err := command.CombinedOutput(); err != nil {
-			t.Fatalf("build fixture: %v\n%s", err, output)
-		}
-
-		info, err := os.Stat(build.output)
-		if err != nil || info.ModTime().Before(started.Add(-time.Second)) {
-			t.Fatalf("fixture binary not freshly built: %v", err)
-		}
-	}
+	cliBinary := testcli.Binary(t)
+	managerBinary := testcli.ResetServiceManager(t)
 
 	root := resetTestRoots(t)
 	bin := filepath.Join(root, "clyde")
-	body, err := os.ReadFile(cliBinary)
+	body, err := os.ReadFile(managerBinary)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -440,10 +438,8 @@ func TestHardResetCommandUsesNativeInstallerAndPreservesProtectedFiles(t *testin
 	t.Setenv("CLYDE_RESET_TEST_ROOT", root)
 	t.Setenv("INSTALL_BIN", filepath.Join(root, "stale-must-not-run"))
 	t.Setenv("LOG_PATH", filepath.Join(root, "native.log"))
-	rotatedLog := filepath.Join(config.DefaultStateDir(), "clyde-daemon-old.jsonl.gz")
-	writeResetFixture(t, rotatedLog, []byte("old incompatible store bytes"))
 	configBody := []byte(
-		"# Preserve these exact bytes.\n[logging.cleanup]\nenabled = false\n[conversation.semantic]\ningestion_enabled = true\nmilvus_address = \"[::1]:1\"\n[mitm.capture_store]\ndb_path = " + strconv.Quote(
+		"# Preserve these exact bytes.\n[logging.cleanup]\nenabled = false\n[conversation.semantic]\ningestion_enabled = false\nsearch_enabled = false\n[adapter]\nenabled = false\n[mitm]\nenabled_default = false\n[mitm.capture_store]\ndb_path = " + strconv.Quote(
 			filepath.Join(config.DefaultStateDir(), "custom", "capture.db"),
 		) + "\n",
 	)
@@ -452,6 +448,26 @@ func TestHardResetCommandUsesNativeInstallerAndPreservesProtectedFiles(t *testin
 	if err != nil {
 		t.Fatal(err)
 	}
+
+	oldSupervisor := startResetFixtureDaemon(t, bin)
+	oldWorkerIDs, err := childProcessIDs(t.Context(), oldSupervisor)
+	if err != nil || len(oldWorkerIDs) == 0 {
+		t.Fatalf("identify old workers: %v, %v", oldWorkerIDs, err)
+	}
+
+	oldProcesses := make([]resetProcess, 0, len(oldWorkerIDs)+1)
+	for _, pid := range append(oldWorkerIDs, oldSupervisor) {
+		process, err := readResetProcess(t.Context(), pid)
+		if err != nil {
+			t.Fatalf("read old process %d: %v", pid, err)
+		}
+
+		oldProcesses = append(oldProcesses, process)
+	}
+
+	writeResetFixture(t, filepath.Join(root, "new-pid"), []byte(strconv.Itoa(oldSupervisor)))
+	rotatedLog := filepath.Join(config.DefaultStateDir(), "clyde-daemon-old.jsonl.gz")
+	writeResetFixture(t, rotatedLog, []byte("old incompatible store bytes"))
 
 	targets, err := hardResetTargetsForScope(t.Context(), cfg, HardResetScopeAll)
 	if err != nil {
@@ -520,19 +536,44 @@ func TestHardResetCommandUsesNativeInstallerAndPreservesProtectedFiles(t *testin
 		writeResetFixture(t, path, []byte("old incompatible store bytes"))
 	}
 
+	var successor resetProcess
 	t.Cleanup(func() {
-		processes, err := hardResetProcesses(context.Background(), bin)
-		if err != nil {
-			t.Error(err)
-			return
+		var processes []resetProcess
+		if t.Failed() {
+			var err error
+			processes, err = hardResetProcesses(context.Background(), bin)
+			if err != nil {
+				t.Error(err)
+				return
+			}
+		} else {
+			processes = []resetProcess{successor}
 		}
 
 		if err := stopResetProcesses(context.Background(), processes); err != nil {
 			t.Error(err)
 		}
 	})
-	command := exec.CommandContext(t.Context(), bin, "daemon", "hard-reset", "--apply")
-	output, err := command.CombinedOutput()
+	replaceResetFixtureExecutable(t, bin, cliBinary)
+
+	for _, process := range oldProcesses {
+		alive, err := sameResetProcess(t.Context(), process)
+		if err != nil || !alive {
+			t.Fatalf("old process %d did not survive executable replacement: %v", process.PID, err)
+		}
+	}
+
+	t.Setenv("CLYDE_RESET_TEST_LATE_WORKER", "1")
+	var outputBuffer bytes.Buffer
+	operations := nativeResetOperations()
+	operations.executable = func() (string, error) { return bin, nil }
+	err = hardResetWithOperations(
+		t.Context(),
+		&outputBuffer,
+		HardResetOptions{Scope: HardResetScopeAll},
+		operations,
+	)
+	output := outputBuffer.Bytes()
 	if err != nil {
 		log, _ := os.ReadFile(filepath.Join(root, "new-daemon.log"))
 		t.Fatalf("hard reset: %v\n%s\nnew daemon:\n%s", err, output, log)
@@ -610,8 +651,14 @@ func TestHardResetCommandUsesNativeInstallerAndPreservesProtectedFiles(t *testin
 	}
 
 	status := InspectStatus(t.Context())
-	if !status.SupervisorResponding || !status.DaemonResponding {
-		t.Fatalf("new daemon unavailable: %+v", status)
+	if !status.SupervisorResponding || !status.DaemonResponding ||
+		status.SupervisorPID == oldSupervisor {
+		t.Fatalf("replacement executable did not start a new daemon: %+v", status)
+	}
+
+	successor, err = readResetProcess(t.Context(), status.SupervisorPID)
+	if err != nil {
+		t.Fatalf("read replacement supervisor: %v", err)
 	}
 
 	commands, err := os.ReadFile(filepath.Join(root, "commands"))
@@ -624,86 +671,14 @@ func TestHardResetCommandUsesNativeInstallerAndPreservesProtectedFiles(t *testin
 		t.Fatalf("reset exceeded service scope: %s", commands)
 	}
 
-	// The started daemon must use the reset cache root, not the caller's default.
-	deadline := time.Now().Add(5 * time.Second)
-	for time.Now().Before(deadline) {
-		if _, err := os.Stat(conversation.CachePath()); err == nil {
-			break
-		}
-
-		time.Sleep(25 * time.Millisecond)
-	}
-
 	if _, err := os.Stat(conversation.CachePath()); err != nil {
-		t.Fatal("new daemon did not populate the reset conversation cache")
-	}
-
-	oldProcesses, err := hardResetProcesses(t.Context(), bin)
-	if err != nil || len(oldProcesses) < 2 {
-		t.Fatalf("identify installed supervisor and worker: %v, %v", oldProcesses, err)
-	}
-
-	writeResetFixture(t, filepath.Join(root, "inventory"), nil)
-	replaceResetFixtureExecutable(t, bin)
-
-	for _, process := range oldProcesses {
-		alive, err := sameResetProcess(t.Context(), process)
-		if err != nil || !alive {
-			t.Fatalf("old process %d did not survive executable replacement: %v", process.PID, err)
-		}
-	}
-
-	oldSupervisorPID := status.SupervisorPID
-	command = exec.CommandContext(t.Context(), bin, "daemon", "hard-reset", "--apply")
-	if output, err := command.CombinedOutput(); err != nil {
-		t.Fatalf("reset after installed executable replacement: %v\n%s", err, output)
+		t.Fatalf("reset did not populate the conversation cache: %v", err)
 	}
 
 	for _, process := range oldProcesses {
 		alive, err := sameResetProcess(t.Context(), process)
 		if err != nil || alive {
 			t.Fatalf("old inode process %d survived reset: %v", process.PID, err)
-		}
-	}
-
-	status = InspectStatus(t.Context())
-	if !status.SupervisorResponding || !status.DaemonResponding ||
-		status.SupervisorPID == oldSupervisorPID {
-		t.Fatalf("replacement executable did not start a new daemon: %+v", status)
-	}
-
-	t.Logf(
-		"same-path inode update: old supervisor %d exited; replacement supervisor %d is responding",
-		oldSupervisorPID,
-		status.SupervisorPID,
-	)
-	oldProcesses, err = hardResetProcesses(t.Context(), bin)
-	if err != nil || len(oldProcesses) < 2 {
-		t.Fatalf("identify replacement supervisor and worker: %v, %v", oldProcesses, err)
-	}
-
-	// Exercise failure after teardown while real old processes are still alive.
-	writeResetFixture(t, filepath.Join(root, "inventory"), nil)
-	t.Setenv("CLYDE_RESET_TEST_LATE_WORKER", "1")
-	t.Setenv("CLYDE_RESET_TEST_FAIL", "bootstrap")
-	if runtime.GOOS == "linux" {
-		t.Setenv("CLYDE_RESET_TEST_FAIL", "restart")
-	}
-
-	command = exec.CommandContext(t.Context(), bin, "daemon", "hard-reset", "--apply")
-	output, err = command.CombinedOutput()
-	if err == nil || !strings.Contains(string(output), "data reset; native installation failed") {
-		t.Fatalf("installation failure was not reported: %v\n%s", err, output)
-	}
-
-	if strings.Contains(string(output), "installation and status check succeeded") {
-		t.Fatal("failed install claimed success")
-	}
-
-	for _, process := range oldProcesses {
-		alive, err := sameResetProcess(t.Context(), process)
-		if err != nil || alive {
-			t.Fatalf("old process %d survived reset: %v", process.PID, err)
 		}
 	}
 
@@ -720,28 +695,136 @@ func TestHardResetCommandUsesNativeInstallerAndPreservesProtectedFiles(t *testin
 	if process, err := readResetProcess(t.Context(), latePID); err == nil {
 		t.Fatalf("worker spawned during teardown survived: %d", process.PID)
 	}
+}
 
-	if _, err := os.Stat(cfg.MITM.CaptureStore.DBPath); !os.IsNotExist(err) {
-		t.Fatalf("data survived failed installation: %v", err)
-	}
-
-	t.Setenv("CLYDE_RESET_TEST_FAIL", "")
-	t.Setenv("CLYDE_RESET_TEST_LATE_WORKER", "")
-	t.Setenv("CLYDE_RESET_TEST_ABSENT", "1")
-	if err := os.Remove(filepath.Join(root, "installed")); err != nil {
+func startResetFixtureDaemon(t *testing.T, bin string) int {
+	t.Helper()
+	logFile, err := os.Create(filepath.Join(filepath.Dir(bin), "old-daemon.log"))
+	if err != nil {
 		t.Fatal(err)
 	}
 
-	command = exec.CommandContext(t.Context(), bin, "daemon", "hard-reset", "--apply")
-	if output, err := command.CombinedOutput(); err != nil {
-		t.Fatalf("rerun with absent data/registration: %v\n%s", err, output)
+	command := exec.Command(bin, "daemon", "run")
+	command.Stdout, command.Stderr = logFile, logFile
+	if err := command.Start(); err != nil {
+		_ = logFile.Close()
+		t.Fatal(err)
 	}
 
-	for path, want := range before {
-		got, err := os.ReadFile(path)
-		if err != nil || !bytes.Equal(got, want) {
-			t.Fatalf("rerun changed protected bytes: %s: %v", path, err)
+	_ = logFile.Close()
+	done := make(chan error, 1)
+	go func() { done <- command.Wait() }()
+	t.Cleanup(func() {
+		if err := command.Process.Signal(os.Interrupt); err != nil &&
+			!errors.Is(err, os.ErrProcessDone) {
+			t.Error(err)
 		}
+
+		select {
+		case <-done:
+		case <-time.After(5 * time.Second):
+			_ = command.Process.Kill()
+			t.Error("old daemon did not exit")
+		}
+	})
+	deadline := time.NewTimer(10 * time.Second)
+	defer deadline.Stop()
+	retry := time.NewTicker(10 * time.Millisecond)
+	defer retry.Stop()
+
+	for {
+		socket := daemonsupervisor.SocketPath(config.RuntimeDir())
+		if socketExists(socket) {
+			status, err := daemonsupervisor.RequestStatus(t.Context(), socket)
+			if err == nil && status.PID == command.Process.Pid {
+				return status.PID
+			}
+		}
+
+		select {
+		case err := <-done:
+			done <- err
+			t.Fatalf("old daemon exited before it was ready: %v", err)
+		case <-deadline.C:
+			t.Fatal("old daemon did not become ready")
+		case <-retry.C:
+		}
+	}
+}
+
+func TestHardResetReportsInstallFailureAndAllowsRetry(t *testing.T) {
+	resetTestRoots(t)
+	configBody := []byte(
+		"# Preserve these exact bytes.\n[conversation.semantic]\ningestion_enabled = false\nsearch_enabled = false\n",
+	)
+	writeResetFixture(t, config.GlobalConfigPath(), configBody)
+	cfg, err := config.LoadGlobalOrDefault()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	storePath := cfg.MITM.CaptureStore.DBPath
+	writeResetFixture(t, storePath, []byte("old state"))
+	installFailure := errors.New("test installer refused the service")
+	var output bytes.Buffer
+	registered := true
+	removed := false
+	operations := resetOperations{
+		executable: os.Executable,
+		processes:  func(context.Context, string) ([]resetProcess, error) { return nil, nil },
+		remove: func(context.Context, func(string) (string, bool), io.Writer) error {
+			if registered {
+				if _, err := os.Stat(storePath); err != nil {
+					t.Fatalf("reset removed data before unregistering the service: %v", err)
+				}
+			}
+
+			registered = false
+			removed = true
+
+			return nil
+		},
+		install: func(context.Context, func(string) (string, bool), io.Writer) error {
+			if !removed || registered {
+				t.Fatal("reset installed the service before unregistering the previous service")
+			}
+
+			if _, err := os.Stat(storePath); !os.IsNotExist(err) {
+				t.Fatalf("old data survived until installation: %v", err)
+			}
+
+			return installFailure
+		},
+	}
+	options := HardResetOptions{Scope: HardResetScopeAll}
+	err = hardResetWithOperations(t.Context(), &output, options, operations)
+	if !errors.Is(err, installFailure) ||
+		!strings.Contains(err.Error(), "clyde data reset; native installation failed") {
+		t.Fatalf("installation failure was not reported: %v\n%s", err, &output)
+	}
+
+	if strings.Contains(output.String(), "installation and status check succeeded") {
+		t.Fatal("failed install claimed success")
+	}
+
+	if _, err := os.Stat(storePath); !os.IsNotExist(err) {
+		t.Fatalf("data survived failed installation: %v", err)
+	}
+
+	installFailure = nil
+	removed = false
+	output.Reset()
+	if err := hardResetWithOperations(t.Context(), &output, options, operations); err != nil {
+		t.Fatalf("rerun with absent data and service: %v\n%s", err, &output)
+	}
+
+	if !strings.Contains(output.String(), "installation and status check succeeded") {
+		t.Fatalf("missing successful reset output: %s", &output)
+	}
+
+	got, err := os.ReadFile(config.GlobalConfigPath())
+	if err != nil || !bytes.Equal(got, configBody) {
+		t.Fatalf("rerun changed protected configuration: %v", err)
 	}
 }
 
@@ -842,21 +925,27 @@ func resetPlanSection(t *testing.T, output []byte, heading string) map[string]bo
 	return paths
 }
 
-func replaceResetFixtureExecutable(t *testing.T, path string) {
+func replaceResetFixtureExecutable(t *testing.T, path string, replacementFixture string) {
 	t.Helper()
 	previous, err := os.Stat(path)
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	body, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-
 	replacement := path + ".updated"
-	if err := os.WriteFile(replacement, body, 0o700); err != nil {
-		t.Fatal(err)
+	if err := os.Link(replacementFixture, replacement); err != nil {
+		if !errors.Is(err, syscall.EXDEV) {
+			t.Fatal(err)
+		}
+
+		body, err := os.ReadFile(replacementFixture)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if err := os.WriteFile(replacement, body, 0o700); err != nil {
+			t.Fatal(err)
+		}
 	}
 
 	if err := os.Rename(replacement, path); err != nil {

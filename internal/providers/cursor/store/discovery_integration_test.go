@@ -81,7 +81,18 @@ func discoverRecords(
 	prior map[string]conversation.Record,
 ) (map[string]conversation.ScanCandidate, map[string]conversation.Record) {
 	t.Helper()
-	candidates, err := parser.Discover(t.Context(), prior)
+
+	return discoverRecordsWithContext(t, t.Context(), parser, prior)
+}
+
+func discoverRecordsWithContext(
+	t *testing.T,
+	ctx context.Context,
+	parser *cursorparser.Parser,
+	prior map[string]conversation.Record,
+) (map[string]conversation.ScanCandidate, map[string]conversation.Record) {
+	t.Helper()
+	candidates, err := parser.Discover(ctx, prior)
 	if err != nil {
 		t.Fatal(err)
 	}

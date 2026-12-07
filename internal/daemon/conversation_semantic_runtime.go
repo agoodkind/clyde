@@ -68,11 +68,9 @@ func semanticRetryDelayWithJitter(failures uint32) time.Duration {
 // the engine is unreachable at boot: registration is retried in the background
 // until it succeeds, and the search read path resolves the current client
 // through currentSearchClient so a later success needs no reload. The livetrack
-// registry is attached once at construction; the grpc connection registers a
-// session on it whenever a dial-and-register attempt succeeds, and the group
-// drains that session on reload and shutdown. The retry worker itself is group
-// owned too: it is cancelled and waited for by a PhaseWorkers before-hook, so it
-// cannot outlive the drain that closes the registry.
+// registry tracks the semantic client after a successful connection. The daemon
+// stops the retry and sync workers before it closes the client and releases the
+// session. The control server can still use the client during a public drain.
 type conversationSemanticRuntime struct {
 	log       *slog.Logger
 	connector semanticConnector
@@ -97,6 +95,9 @@ type conversationSemanticRuntime struct {
 
 	// mu guards the resolved-connection state below.
 	mu              sync.Mutex
+	closing         bool
+	session         *livetrack.Session[conversationSemanticConnectionMeta]
+	closer          *conversationSemanticConnectionCloser
 	search          conversationSemanticSearchClient
 	feeder          conversationSemanticClient
 	registered      bool
@@ -110,11 +111,8 @@ type semanticConnectionStateReader interface {
 	GetState() connectivity.State
 }
 
-// semanticConnection is one established, collection-registered engine
-// connection: the search surface the control server queries, the feeder surface
-// the background sync worker drives, the grpc connection livetrack owns for
-// drain, and the closer that tears the connection down on a failed livetrack
-// registration.
+// semanticConnection contains the search and ingestion clients and the functions
+// that close them during shutdown or after a failed registration.
 type semanticConnection struct {
 	search     conversationSemanticSearchClient
 	feeder     conversationSemanticClient
@@ -161,9 +159,33 @@ func (c *conversationSemanticConnectionCloser) Close(reason string) error {
 		return nil
 	}
 
-	if err := c.closer.Close(); err != nil {
+	return c.closeError(context.Background(), reason, c.closer.Close())
+}
+
+func (c *conversationSemanticConnectionCloser) closeWithContext(
+	ctx context.Context,
+	reason string,
+) error {
+	if c == nil || c.closer == nil {
+		return nil
+	}
+
+	if client, ok := c.closer.(*semanticConnectionCloser); ok {
+		return c.closeError(ctx, reason, client.closeWithContext(ctx))
+	}
+
+	return c.closeError(ctx, reason, c.closer.Close())
+}
+
+func (c *conversationSemanticConnectionCloser) closeError(
+	ctx context.Context,
+	reason string,
+	err error,
+) error {
+	if err != nil {
 		if c.log != nil {
-			c.log.Warn(
+			c.log.WarnContext(
+				ctx,
 				"daemon.conversation_semantic.grpc_close_failed",
 				"concern",
 				"conversation.semantic",
@@ -347,7 +369,8 @@ func startConversationSemanticRuntime(
 	ctx context.Context,
 	cfg *config.Config,
 	log *slog.Logger,
-	group *livetrack.Group,
+	workers *livetrack.Group,
+	storage *livetrack.Group,
 ) *conversationSemanticRuntime {
 	// One connection serves both directions, so it is built when either one is
 	// wanted. Which direction actually uses it is decided at the two call sites
@@ -361,40 +384,18 @@ func startConversationSemanticRuntime(
 	}
 
 	semanticCfg := cfg.Conversation.Semantic
-	// The semantic-search grpc connection is internal daemon-to-daemon work, so
-	// it attaches as a non-quiet-relevant PhaseWorkers member: the group drains
-	// it on reload and shutdown, but it never holds the quiet-wait. The registry
-	// is attached once here and holds a session only once a dial-and-register
-	// attempt succeeds.
-	registry := livetrack.Attach[conversationSemanticConnectionMeta](
-		group,
-		livetrack.MemberSpec{
-			Phase:         livetrack.PhaseWorkers,
-			QuietRelevant: false,
-			CancelNoWait:  false,
-		},
-		livetrack.Options[conversationSemanticConnectionMeta]{
-			Component:     "daemon",
-			Concern:       "conversation.semantic",
-			Log:           log,
-			PollEvery:     0,
-			CloserGrace:   0,
-			ParallelClose: false,
-			Now:           nil,
-		},
-	)
 	meta := conversationSemanticConnectionMeta{
 		CollectionID: semanticCfg.CollectionID,
 	}
 	meta.IsLivetrackMeta()
-	runtime := newConversationSemanticRuntime(
+	runtime := attachConversationSemanticRuntime(
 		log,
 		semanticConnectorFor(semanticCfg),
-		registry,
+		storage,
 		meta,
 	)
 	if len(semanticCfg.Backends) > 0 {
-		runtime.startRegistrationWorker(ctx, group, true)
+		runtime.startRegistrationWorker(ctx, workers, true)
 		return runtime
 	}
 
@@ -416,7 +417,7 @@ func startConversationSemanticRuntime(
 			"err",
 			err,
 		)
-		runtime.startRetryWorker(ctx, group)
+		runtime.startRetryWorker(ctx, workers)
 	} else {
 		log.InfoContext(
 			ctx,
@@ -429,6 +430,39 @@ func startConversationSemanticRuntime(
 			semanticCfg.CollectionID,
 		)
 	}
+
+	return runtime
+}
+
+func attachConversationSemanticRuntime(
+	log *slog.Logger,
+	connector semanticConnector,
+	storage *livetrack.Group,
+	meta conversationSemanticConnectionMeta,
+) *conversationSemanticRuntime {
+	registry := livetrack.Attach[conversationSemanticConnectionMeta](
+		storage,
+		livetrack.MemberSpec{
+			Phase:         livetrack.PhaseStorage,
+			QuietRelevant: false,
+			CancelNoWait:  false,
+		},
+		livetrack.Options[conversationSemanticConnectionMeta]{
+			Component:     "daemon",
+			Concern:       "conversation.semantic",
+			Log:           log,
+			PollEvery:     0,
+			CloserGrace:   0,
+			ParallelClose: false,
+			Now:           nil,
+		},
+	)
+	runtime := newConversationSemanticRuntime(log, connector, registry, meta)
+	storage.AddHookBefore(
+		livetrack.PhaseStorage,
+		"conversation.semantic.close",
+		runtime.closeRegisteredConnection,
+	)
 
 	return runtime
 }
@@ -454,6 +488,9 @@ func newConversationSemanticRuntime(
 		retryCancel:     nil,
 		retryDone:       nil,
 		mu:              sync.Mutex{},
+		closing:         false,
+		session:         nil,
+		closer:          nil,
 		search:          nil,
 		feeder:          nil,
 		registered:      false,
@@ -657,15 +694,7 @@ func (r *conversationSemanticRuntime) attemptRegister(ctx context.Context) error
 		return err
 	}
 
-	_, registerErr := r.registry.Register(
-		ctx,
-		"conversation.semantic.grpc",
-		r.meta,
-		&conversationSemanticConnectionCloser{
-			closer: connection.connCloser,
-			log:    r.log,
-		},
-	)
+	registerErr := r.publishConnection(ctx, connection)
 	if registerErr != nil {
 		if connection.close != nil {
 			if closeErr := connection.close(); closeErr != nil {
@@ -685,14 +714,55 @@ func (r *conversationSemanticRuntime) attemptRegister(ctx context.Context) error
 		return fmt.Errorf("register semantic search connection with livetrack: %w", registerErr)
 	}
 
+	return nil
+}
+
+func (r *conversationSemanticRuntime) publishConnection(
+	ctx context.Context,
+	connection semanticConnection,
+) error {
 	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.closing {
+		return context.Canceled
+	}
+
+	closer := &conversationSemanticConnectionCloser{closer: connection.connCloser, log: r.log}
+	session, err := r.registry.Register(ctx, "conversation.semantic.grpc", r.meta, closer)
+	if err != nil {
+		r.log.WarnContext(ctx, "daemon.conversation_semantic.register_failed", "err", err)
+
+		return fmt.Errorf("register semantic search connection: %w", err)
+	}
+
+	r.session = session
+	r.closer = closer
 	r.search = connection.search
 	r.feeder = connection.feeder
 	r.registered = true
 	r.connectionState, _ = connection.connCloser.(semanticConnectionStateReader)
-	r.mu.Unlock()
 
 	return nil
+}
+
+func (r *conversationSemanticRuntime) closeRegisteredConnection(ctx context.Context) error {
+	r.mu.Lock()
+	r.closing = true
+	session, closer := r.session, r.closer
+	r.session, r.closer = nil, nil
+	r.search, r.feeder = nil, nil
+	r.registered = false
+	r.connectionState = nil
+	r.mu.Unlock()
+
+	if session == nil {
+		return nil
+	}
+
+	const reason = "conversation.semantic.close"
+	defer r.registry.Release(ctx, session, reason)
+
+	return closer.closeWithContext(ctx, reason)
 }
 
 // retryRegisterLoop retries registration with bounded exponential backoff until

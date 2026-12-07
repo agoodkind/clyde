@@ -902,7 +902,7 @@ func nativeMarkerExportBodies(
 ) map[string]string {
 	t.Helper()
 	bodies := make(map[string]string, 2)
-	injectedProbeCLI(t, binaryPath, cliEnvironment, export)
+	injectedProbeCLI(t, cliEnvironment, export)
 	cliBody, err := os.ReadFile(export.output)
 	if err != nil {
 		t.Fatalf("The test could not read the CLI export: %v", err)
@@ -913,7 +913,7 @@ func nativeMarkerExportBodies(
 		t.Fatalf("The test could not remove the CLI export: %v", err)
 	}
 
-	injectedProbeMCPBody(t, binaryPath, mcpEnvironment, export)
+	injectedProbeMCPBody(t, mcpEnvironment, export)
 	mcpBody, err := os.ReadFile(export.output)
 	if err != nil {
 		t.Fatalf("The test could not read the MCP export: %v", err)
@@ -937,7 +937,7 @@ func assertNativeMarkerExports(
 	environment := environmentWith(localProofProviderEnvironment(t, home)...)
 	settingsPath := writeSandboxSemanticSettings(t, "")
 	sandboxDaemon := startLocalProofDaemon(t, binaryPath, home, "--semantic-settings", settingsPath)
-	waitForInjectedProbeMCP(t, binaryPath, sandboxDaemon.environment, codexProbeProvider, threadID)
+	waitForInjectedProbeMCP(t, sandboxDaemon.environment, codexProbeProvider, threadID)
 
 	quotation := strings.TrimSpace(codexProbeFramedQuotation)
 
