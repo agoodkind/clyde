@@ -28,6 +28,8 @@ A disposition is one of five values. Implemented means Clyde produces the docume
 | A mid-stream Chat failure writes one `data: {"error": ...}` frame with the documented type, then one `[DONE]` frame. | Chat Completions streaming | Implemented | `TestOpenAIConformanceChatMidStreamFailure` |
 | `error.message` repeats the upstream diagnostic. The `error` object also includes the `clyde` diagnostics member. | Error code guide | Implemented | `TestOpenAIConformanceUpstreamFailureStatusByListener` |
 
+Clyde classifies an explicit Codex prompt rejection under its usage policy as `invalid_request_error` with code `upstream_policy_rejected`. The error message explains the rejection and includes the Clyde request ID.
+
 ## Models
 
 | Behavior | Reference | Disposition | Test |

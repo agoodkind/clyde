@@ -61,6 +61,16 @@ func (e *UnsupportedModelError) Error() string {
 	return e.Message
 }
 
+// PolicyRejectionError reports a prompt rejection under the Codex policy.
+type PolicyRejectionError struct {
+	message string
+}
+
+// Error returns a summary of the rejection.
+func (e *PolicyRejectionError) Error() string {
+	return e.message
+}
+
 // NativePatchInputError reports a malformed freeform apply_patch payload.
 // It exposes only sanitized metadata on the typed adapter surface; callers
 // that need the raw bytes must use the internal output-item capture path.
