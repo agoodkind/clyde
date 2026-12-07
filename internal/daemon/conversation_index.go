@@ -227,14 +227,13 @@ func ExportTranscriptLocal(
 		return empty, fmt.Errorf("export transcript: %w", err)
 	}
 
-	cfg, err := config.LoadGlobalOrDefault()
+	exportTokens, err := loadExportTokenConfig(ctx, conversationID)
 	if err != nil {
-		return empty, fmt.Errorf("load export config: %w", err)
-	}
+		if options.MaxTokens != "" {
+			return empty, fmt.Errorf("load export token config: %w", err)
+		}
 
-	exportTokens, err := newExportTokenConfig(cfg)
-	if err != nil {
-		return empty, fmt.Errorf("load export token config: %w", err)
+		return ExportResult{Body: body, Tokens: nil, Truncated: false, Original: nil}, nil
 	}
 
 	result, err := finalizeExportBody(ctx, body, options, record, exportTokens)
@@ -243,4 +242,34 @@ func ExportTranscriptLocal(
 	}
 
 	return result, nil
+}
+
+func loadExportTokenConfig(
+	ctx context.Context,
+	conversationID string,
+) (exportTokenConfig, error) {
+	var empty exportTokenConfig
+	cfg, err := config.LoadGlobalOrDefault()
+	if err == nil {
+		var exportTokens exportTokenConfig
+		exportTokens, err = newExportTokenConfig(cfg)
+		if err == nil {
+			return exportTokens, nil
+		}
+	}
+
+	slog.WarnContext(
+		ctx,
+		"daemon.conversation_export.token_config_failed",
+		"concern",
+		"conversation.export",
+		"component",
+		"daemon",
+		"conversation_id",
+		conversationID,
+		"err",
+		err,
+	)
+
+	return empty, fmt.Errorf("load export config: %w", err)
 }

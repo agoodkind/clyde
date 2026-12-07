@@ -5,6 +5,7 @@ import (
 	"errors"
 	"iter"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -348,5 +349,61 @@ func TestExportTranscriptLocalRejectsInvalidMaxTokens(t *testing.T) {
 
 	if !strings.Contains(err.Error(), "parse max tokens") {
 		t.Fatalf("error = %q, want parse max tokens", err)
+	}
+}
+
+func TestExportTranscriptLocalUncappedSurvivesTokenConfigError(t *testing.T) {
+	configHome := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", configHome)
+	t.Setenv(envAnthropic, "")
+	t.Setenv(envOpenAI, "")
+	configPath := filepath.Join(configHome, "clyde", "config.toml")
+	if err := os.MkdirAll(filepath.Dir(configPath), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	missingKey := filepath.Join(configHome, "missing.key")
+	configBody := "[export]\nanthropic_api_key_file = \"" + missingKey + "\"\n"
+	if err := os.WriteFile(configPath, []byte(configBody), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	parser := &cachedBoundaryParser{
+		discoveries: &atomic.Int64{},
+		record: conversation.Record{
+			ID:           "claude:token-config-error",
+			Provider:     conversation.ProviderClaude,
+			NativeID:     "token-config-error",
+			ArtifactPath: "/tmp/token-config-error.jsonl",
+			ArtifactKind: "transcript",
+			Model:        "claude-opus-5-5",
+		},
+		provider: providerid.ProviderClaude,
+		text:     "uncapped body\n",
+	}
+	registry := conversation.NewRegistry()
+	registry.Register(parser)
+	index := conversation.NewIndex(registry, config.ConversationConfig{})
+	if err := index.Refresh(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+
+	previousFactory := newLocalConversationIndex
+	newLocalConversationIndex = func() *conversation.Index { return index }
+	t.Cleanup(func() { newLocalConversationIndex = previousFactory })
+
+	options := conversation.ExportOptions{
+		Format:     conversation.ExportFormatMarkdown,
+		Whitespace: conversation.WhitespaceDense,
+		Content:    conversation.NewContentKindSet(conversation.ContentKindChat),
+	}
+	exported, err := ExportTranscriptLocal(t.Context(), parser.record.ID, options)
+	if err != nil || !strings.Contains(string(exported.Body), "uncapped body") {
+		t.Fatalf("uncapped export = %q, %v", exported.Body, err)
+	}
+
+	options.MaxTokens = "500k"
+	if _, err := ExportTranscriptLocal(t.Context(), parser.record.ID, options); err == nil {
+		t.Fatal("capped export succeeded without a readable token config")
 	}
 }
