@@ -729,6 +729,10 @@ func reassembleExportChunks(
 
 		result.Body = append(result.Body, chunk.GetBody()...)
 		result.Truncated = result.Truncated || chunk.GetTruncated()
+		if summary := chunk.GetSummary(); summary != nil {
+			result.Summary = exportSummaryFromProto(summary)
+		}
+
 		if chunk.GetExactTokens() > 0 {
 			result.Tokens = &tokencount.Estimate{
 				Tokenizer: chunk.GetTokenizer(),
@@ -744,6 +748,24 @@ func reassembleExportChunks(
 				Tokens: int(chunk.GetOriginalTokens()),
 			}
 		}
+	}
+}
+
+func exportSummaryFromProto(wire *clydev1.ExportSummary) *conversation.ExportSummary {
+	var lastMessageAt time.Time
+	if wire.LastMessageAtUnix != nil {
+		lastMessageAt = time.Unix(wire.GetLastMessageAtUnix(), 0).UTC()
+	}
+
+	return &conversation.ExportSummary{
+		Info: conversationInfoFromProto(wire.GetInfo()),
+		Selected: conversation.ExportSelection{
+			Messages:    int(wire.GetSelectedMessages()),
+			ToolCalls:   int(wire.GetSelectedToolCalls()),
+			Compactions: int(wire.GetSelectedCompactions()),
+			LineLimited: wire.GetLineLimited(),
+		},
+		LastMessageAt: lastMessageAt,
 	}
 }
 

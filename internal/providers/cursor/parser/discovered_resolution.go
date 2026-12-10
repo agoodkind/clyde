@@ -33,7 +33,7 @@ func (p *Parser) resolveDiscovered(path string) (discoveredArtifact, error) {
 	p.mu.Lock()
 	discovered, ok := p.discovered[path]
 	p.mu.Unlock()
-	if ok {
+	if ok && (discovered.Kind != discoveredKindGrok || grokSessionsEnabled()) {
 		return discovered, nil
 	}
 

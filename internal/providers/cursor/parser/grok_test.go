@@ -57,6 +57,32 @@ func TestGrokBuildDiscoverySearchAndExportChooseLatestCopy(t *testing.T) {
 	assertGrokSearchExport(t, index, grokMirrorPath, resumed)
 }
 
+func TestGrokSessionResolutionHonorsCursorDataOverride(t *testing.T) {
+	fixtureRoot := t.TempDir()
+	t.Setenv("HOME", fixtureRoot)
+	t.Setenv("CLYDE_CURSOR_DATA_DIRS", "")
+	path := writeGrokPromptSession(
+		t,
+		fixtureRoot,
+		time.Unix(1_800_000_000, 0),
+		[]string{grokTestUser},
+	)
+
+	parser := New()
+	if _, found := parser.ScanRecord(path, conversation.FileStamp{}); !found {
+		t.Fatal("default roots did not resolve the Grok session path")
+	}
+
+	t.Setenv("CLYDE_CURSOR_DATA_DIRS", t.TempDir())
+	if _, found := New().ScanRecord(path, conversation.FileStamp{}); found {
+		t.Fatal("direct Grok resolution ignored the Cursor data override")
+	}
+
+	if _, found := parser.ScanRecord(path, conversation.FileStamp{}); found {
+		t.Fatal("previous Grok resolution ignored the Cursor data override")
+	}
+}
+
 func assertGrokSearchExport(
 	t *testing.T,
 	index *conversation.Index,

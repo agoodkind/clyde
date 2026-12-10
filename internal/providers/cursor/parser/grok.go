@@ -36,6 +36,10 @@ type grokSessionMetadata struct {
 	Archived       bool     `json:"isArchived"`
 }
 
+func grokSessionsEnabled() bool {
+	return strings.TrimSpace(os.Getenv("CLYDE_CURSOR_DATA_DIRS")) == ""
+}
+
 func grokSessionDirectory() (string, error) {
 	home, err := os.UserHomeDir()
 	if err != nil {
@@ -50,7 +54,7 @@ func grokSessionDirectory() (string, error) {
 func discoverGrokSessions(
 	ctx context.Context,
 ) ([]conversation.ScanCandidate, map[string]discoveredArtifact, error) {
-	if strings.TrimSpace(os.Getenv("CLYDE_CURSOR_DATA_DIRS")) != "" {
+	if !grokSessionsEnabled() {
 		return nil, nil, nil
 	}
 
@@ -220,7 +224,7 @@ func grokBuildRecord(
 
 func resolveGrokSession(path string) (discoveredArtifact, bool, error) {
 	var empty discoveredArtifact
-	if filepath.Base(path) != grokSessionDatabase {
+	if filepath.Base(path) != grokSessionDatabase || !grokSessionsEnabled() {
 		return empty, false, nil
 	}
 

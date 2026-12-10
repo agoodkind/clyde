@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"io"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -11,6 +13,8 @@ import (
 	"google.golang.org/grpc"
 
 	clydev1 "goodkind.io/clyde/api/clyde/v1"
+	"goodkind.io/clyde/internal/config"
+	"goodkind.io/clyde/internal/conversation"
 	"goodkind.io/clyde/internal/tokencount"
 )
 
@@ -206,6 +210,76 @@ func TestStreamTextChunksRoundTrips(t *testing.T) {
 	}
 }
 
+func TestStreamExportTranscriptReportsSummary(t *testing.T) {
+	const sessionID = "export-summary"
+	const marker = "daemon export summary fixture"
+	fixtureRoot := t.TempDir()
+	t.Setenv("HOME", fixtureRoot)
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	project := filepath.Join(fixtureRoot, ".claude", "projects", "-repo")
+	if err := os.MkdirAll(project, 0o700); err != nil {
+		t.Fatalf("create transcript project: %v", err)
+	}
+
+	const line = `{"sessionId":"` + sessionID + `","cwd":"/repo","type":"user","timestamp":"2026-07-01T10:00:00Z","message":{"role":"user","content":"` + marker + `"}}` + "\n"
+	if err := os.WriteFile(
+		filepath.Join(project, "export.jsonl"),
+		[]byte(line),
+		0o600,
+	); err != nil {
+		t.Fatalf("write transcript: %v", err)
+	}
+
+	index := conversation.NewIndex(
+		claudeOnlyRegistry(),
+		config.NewConfigWithDefaults().Conversation,
+	)
+	server := &controlServer{index: index}
+	conversationID := "claude:" + sessionID
+
+	for _, scenario := range []struct {
+		name             string
+		includeChat      bool
+		selectedMessages int
+	}{
+		{name: "empty body", includeChat: false, selectedMessages: 0},
+		{name: "chat export", includeChat: true, selectedMessages: 1},
+	} {
+		t.Run(
+			scenario.name,
+			func(t *testing.T) {
+				stream := newRecordingExportStream()
+				req := &clydev1.ExportTranscriptRequest{
+					ConversationId: conversationID,
+					Format:         string(conversation.ExportFormatPlainText),
+					IncludeChat:    scenario.includeChat,
+				}
+				if err := server.StreamExportTranscript(req, stream); err != nil {
+					t.Fatalf("export through the daemon: %v", err)
+				}
+
+				client := &replayExportClient{frames: stream.frames}
+				result, err := reassembleExportChunks(context.Background(), client)
+				if err != nil {
+					t.Fatalf("receive daemon export: %v", err)
+				}
+
+				summary := result.Summary
+				if summary == nil || summary.Info.Record.ID != conversationID ||
+					summary.Info.Stats.TotalMessages != 1 || summary.Selected.Messages != scenario.selectedMessages ||
+					!summary.LastMessageAt.Equal(time.Date(2026, 7, 1, 10, 0, 0, 0, time.UTC)) {
+					t.Fatalf("daemon export summary = %+v", summary)
+				}
+
+				if strings.Contains(string(result.Body), marker) != scenario.includeChat ||
+					(len(result.Body) == 0) == scenario.includeChat {
+					t.Fatalf("unexpected daemon export body: %q", result.Body)
+				}
+			},
+		)
+	}
+}
+
 func TestStreamExportChunksRoundTrips(t *testing.T) {
 	t.Parallel()
 
@@ -224,7 +298,7 @@ func TestStreamExportChunksRoundTrips(t *testing.T) {
 				t.Parallel()
 				server := newRecordingExportStream()
 				exported := ExportResult{Body: body, Tokens: nil, Truncated: false}
-				if err := streamExportChunks(server, exported); err != nil {
+				if err := streamExportChunks(server, nil, exported); err != nil {
 					t.Fatalf("streamExportChunks: %v", err)
 				}
 
@@ -256,7 +330,7 @@ func TestStreamExportChunksRoundTripsExactTokens(t *testing.T) {
 	for _, body := range [][]byte{{}, repeatByte(0x06, controlStreamChunkBytes*2+5)} {
 		server := newRecordingExportStream()
 		exported := ExportResult{Body: body, Tokens: tokens, Truncated: true, Original: original}
-		if err := streamExportChunks(server, exported); err != nil {
+		if err := streamExportChunks(server, nil, exported); err != nil {
 			t.Fatalf("streamExportChunks: %v", err)
 		}
 

@@ -198,7 +198,7 @@ func (s *controlServer) StreamExportTranscript(
 			FullHistory:     req.GetFullHistory(),
 		},
 	}
-	body, err := s.index.Export(record, options)
+	body, summary, err := s.index.ExportWithSummary(record, options)
 	if err != nil {
 		slog.WarnContext(
 			ctx,
@@ -223,7 +223,9 @@ func (s *controlServer) StreamExportTranscript(
 		return status.Errorf(codes.InvalidArgument, "max tokens: %v", err)
 	}
 
-	return streamExportChunks(stream, result)
+	result.Summary = &summary
+
+	return streamExportChunks(stream, s.index, result)
 }
 
 // Names of the environment variables holding the provider count-API keys, plus
@@ -332,7 +334,7 @@ func readExportAPIKey(
 	return value, nil
 }
 
-// ExportResult contains the rendered body. A local export includes a summary.
+// ExportResult contains the rendered body and the available export summary.
 type ExportResult struct {
 	Body      []byte
 	Tokens    *tokencount.Estimate
@@ -710,9 +712,7 @@ func streamTextChunks(
 	return nil
 }
 
-// streamExportChunks sends body as a sequence of ExportChunk frames, each at most
-// controlStreamChunkBytes bytes. An empty body sends no frames, which the
-// reassembler reads as an empty byte slice.
+// newExportChunk creates a frame for one slice of the rendered export.
 func newExportChunk(body []byte) *clydev1.ExportChunk {
 	return &clydev1.ExportChunk{
 		Body:           body,
@@ -723,6 +723,7 @@ func newExportChunk(body []byte) *clydev1.ExportChunk {
 		OriginalChars:  0,
 		OriginalBytes:  0,
 		OriginalTokens: 0,
+		Summary:        nil,
 	}
 }
 
@@ -741,8 +742,11 @@ func setExportChunkStats(chunk *clydev1.ExportChunk, result ExportResult) {
 	}
 }
 
+// streamExportChunks sends the body in bounded frames. The final frame also
+// reports token statistics and the conversation summary when available.
 func streamExportChunks(
 	stream grpc.ServerStreamingServer[clydev1.ExportChunk],
+	index *conversation.Index,
 	result ExportResult,
 ) error {
 	body := result.Body
@@ -753,12 +757,16 @@ func streamExportChunks(
 		chunks = append(chunks, newExportChunk(body[offset:end]))
 	}
 
-	if result.Tokens != nil || result.Truncated {
+	if result.Tokens != nil || result.Truncated || result.Summary != nil {
 		if len(chunks) == 0 {
 			chunks = append(chunks, newExportChunk(nil))
 		}
 
-		setExportChunkStats(chunks[len(chunks)-1], result)
+		last := chunks[len(chunks)-1]
+		setExportChunkStats(last, result)
+		if result.Summary != nil {
+			last.Summary = protoExportSummary(stream.Context(), index, *result.Summary)
+		}
 	}
 
 	for _, chunk := range chunks {

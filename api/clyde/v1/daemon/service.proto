@@ -238,6 +238,17 @@ message ExportChunk {
   int64 original_chars = 6;
   int64 original_bytes = 7;
   int64 original_tokens = 8;
+  // The final chunk includes the summary, even when the body is empty.
+  ExportSummary summary = 9;
+}
+
+message ExportSummary {
+  GetConversationInfoResponse info = 1;
+  int64 selected_messages = 2;
+  int64 selected_tool_calls = 3;
+  int64 selected_compactions = 4;
+  bool line_limited = 5;
+  optional int64 last_message_at_unix = 6;
 }
 
 message GetConversationContextRequest {
