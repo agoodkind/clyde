@@ -196,6 +196,15 @@ func cleanKeychainService(service string) (string, error) {
 	return service, nil
 }
 
+func (s keychainStore) queryArgs(service string) []string {
+	args := []string{"find-generic-password", "-s", service}
+	if s.account != "" {
+		args = append(args, "-a", s.account)
+	}
+
+	return append(args, "-w")
+}
+
 func (s keychainStore) emptyResult() ReadResult {
 	return ReadResult{
 		Source:          SourceKeychain,

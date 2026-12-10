@@ -52,69 +52,6 @@ const DefaultHost = "::1"
 // config omits a value.
 const DefaultMaxConcurrent = 4
 
-func (s *Server) evaluateUsageNotices(
-	ctx context.Context,
-	windows []adapterruntime.UsageWindowNoticeInput,
-) []adapterruntime.UsageNotice {
-	if s == nil || s.usageNoticeGate == nil {
-		return nil
-	}
-
-	return s.usageNoticeGate.Evaluate(ctx, windows, s.cfg.Notices, clock.Now())
-}
-
-// modelRegistry returns the current config-derived model registry. It is
-// lock-free on the request hot path; an in-process config apply swaps the
-// pointer so a request reads a consistent registry for its whole lifetime.
-func (s *Server) modelRegistry() *Registry {
-	return s.registry.Load()
-}
-
-// ApplyConfig rebuilds the model registry from newCfg and swaps it in for
-// subsequent requests, with no server restart. In-flight requests keep the
-// registry they loaded at dispatch, so nothing is severed. It returns an error
-// without swapping if the new config fails to build, so a bad apply leaves the
-// running registry intact. Only the model-registry inputs (Models,
-// ModelProfiles, ModelRoutes, DefaultModel, and passthroughs) are hot-appliable
-// here; the daemon's change classifier routes any other adapter change to
-// reload, so the fields this Server reads directly off the fixed cfg stay
-// consistent.
-func (s *Server) ApplyConfig(newCfg config.AdapterConfig) error {
-	if err := newCfg.ValidateSecrets(); err != nil {
-		return fmt.Errorf("adapter apply config: %w", err)
-	}
-
-	registry, err := NewRegistry(newCfg)
-	if err != nil {
-		s.log.Warn(
-			"adapter.config.apply_failed",
-			"concern",
-			"adapter.http.ingress",
-			"component",
-			"adapter",
-			"subcomponent",
-			"adapter",
-			"err",
-			err,
-		)
-
-		return fmt.Errorf("adapter apply config: %w", err)
-	}
-
-	s.setConfigRegistry(registry)
-	s.log.Info(
-		"adapter.config.applied",
-		"concern",
-		"adapter.http.ingress",
-		"component",
-		"adapter",
-		"subcomponent",
-		"adapter",
-	)
-
-	return nil
-}
-
 // systemFingerprint is the value the adapter reports in the OpenAI
 // response field of the same name. It changes when the binary is
 // rebuilt so clients can detect a behavioral change. Kept stable
@@ -276,6 +213,51 @@ func New(
 	s.mux = s.routes()
 
 	return s, nil
+}
+
+// ApplyConfig rebuilds the model registry from newCfg and swaps it in for
+// subsequent requests, with no server restart. In-flight requests keep the
+// registry they loaded at dispatch, so nothing is severed. It returns an error
+// without swapping if the new config fails to build, so a bad apply leaves the
+// running registry intact. Only the model-registry inputs (Models,
+// ModelProfiles, ModelRoutes, DefaultModel, and passthroughs) are hot-appliable
+// here; the daemon's change classifier routes any other adapter change to
+// reload, so the fields this Server reads directly off the fixed cfg stay
+// consistent.
+func (s *Server) ApplyConfig(newCfg config.AdapterConfig) error {
+	if err := newCfg.ValidateSecrets(); err != nil {
+		return fmt.Errorf("adapter apply config: %w", err)
+	}
+
+	registry, err := NewRegistry(newCfg)
+	if err != nil {
+		s.log.Warn(
+			"adapter.config.apply_failed",
+			"concern",
+			"adapter.http.ingress",
+			"component",
+			"adapter",
+			"subcomponent",
+			"adapter",
+			"err",
+			err,
+		)
+
+		return fmt.Errorf("adapter apply config: %w", err)
+	}
+
+	s.setConfigRegistry(registry)
+	s.log.Info(
+		"adapter.config.applied",
+		"concern",
+		"adapter.http.ingress",
+		"component",
+		"adapter",
+		"subcomponent",
+		"adapter",
+	)
+
+	return nil
 }
 
 func adapterRuntimeLogging(deps Deps, logging config.LoggingConfig) *RuntimeLogging {
@@ -562,6 +544,24 @@ func normalizeListenHost(host string) string {
 	}
 
 	return trimmed
+}
+
+func (s *Server) evaluateUsageNotices(
+	ctx context.Context,
+	windows []adapterruntime.UsageWindowNoticeInput,
+) []adapterruntime.UsageNotice {
+	if s == nil || s.usageNoticeGate == nil {
+		return nil
+	}
+
+	return s.usageNoticeGate.Evaluate(ctx, windows, s.cfg.Notices, clock.Now())
+}
+
+// modelRegistry returns the current config-derived model registry. It is
+// lock-free on the request hot path; an in-process config apply swaps the
+// pointer so a request reads a consistent registry for its whole lifetime.
+func (s *Server) modelRegistry() *Registry {
+	return s.registry.Load()
 }
 
 func (s *Server) acquire(ctx context.Context) error {

@@ -245,7 +245,7 @@ func needsModelRescan(prior map[string]conversation.Record, path string) bool {
 // session id, a title, and a created time. It never reads to EOF and is bounded
 // by headerLineCap so a late custom title cannot force a full read.
 func (Parser) ScanRecord(path string, stamp conversation.FileStamp) (conversation.Record, bool) {
-	file, err := os.Open(path)
+	file, err := openTranscriptFile(path)
 	if err != nil {
 		return emptyRecord(), false
 	}
@@ -460,20 +460,9 @@ func (p Parser) Stream(
 	}
 
 	return func(yield func(transcript.Message, error) bool) {
-		file, err := os.Open(filepath.Clean(path))
+		file, err := openTranscriptFile(path)
 		if err != nil {
-			slog.Warn(
-				"providers.claude.parser.open_failed",
-				"concern",
-				concern,
-				"component",
-				"claude",
-				"path",
-				path,
-				"err",
-				err,
-			)
-			yield(emptyMessage(), fmt.Errorf("open transcript: %w", err))
+			yield(emptyMessage(), err)
 
 			return
 		}
@@ -574,21 +563,9 @@ func collectWithToolResults(
 	path string,
 	opts conversation.LoadOptions,
 ) ([]transcript.Message, []claudeToolResult, error) {
-	file, err := os.Open(filepath.Clean(path))
+	file, err := openTranscriptFile(path)
 	if err != nil {
-		slog.Warn(
-			"providers.claude.parser.open_failed",
-			"concern",
-			concern,
-			"component",
-			"claude",
-			"path",
-			path,
-			"err",
-			err,
-		)
-
-		return nil, nil, fmt.Errorf("open transcript: %w", err)
+		return nil, nil, err
 	}
 
 	defer func() { _ = file.Close() }()
@@ -648,6 +625,47 @@ func collectWithToolResults(
 			return nil, nil, fmt.Errorf("read transcript line: %w", readErr)
 		}
 	}
+}
+
+func openTranscriptFile(path string) (*os.File, error) {
+	cleaned := filepath.Clean(path)
+	root, err := os.OpenRoot(filepath.Dir(cleaned))
+	if err != nil {
+		slog.Warn(
+			"providers.claude.parser.open_failed",
+			"concern",
+			concern,
+			"component",
+			"claude",
+			"path",
+			path,
+			"err",
+			err,
+		)
+
+		return nil, fmt.Errorf("open transcript: %w", err)
+	}
+
+	defer func() { _ = root.Close() }()
+
+	file, err := root.Open(filepath.Base(cleaned))
+	if err != nil {
+		slog.Warn(
+			"providers.claude.parser.open_failed",
+			"concern",
+			concern,
+			"component",
+			"claude",
+			"path",
+			path,
+			"err",
+			err,
+		)
+
+		return nil, fmt.Errorf("open transcript: %w", err)
+	}
+
+	return file, nil
 }
 
 func trimLine(line []byte) []byte {

@@ -10,9 +10,12 @@ import (
 	"net/http"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"goodkind.io/clyde/internal/livetrack"
 )
+
+const http2ReadHeaderTimeout = 5 * time.Second
 
 func (p *Proxy) serveProviderInterceptedHTTP2(
 	ctx context.Context,
@@ -73,7 +76,7 @@ func serveHTTP2Conn(ctx context.Context, conn *tls.Conn, handler http.Handler) {
 	var closeOnce sync.Once
 	server := &http.Server{
 		Handler:           handler,
-		ReadHeaderTimeout: 0,
+		ReadHeaderTimeout: http2ReadHeaderTimeout,
 		BaseContext:       func(net.Listener) context.Context { return ctx },
 		ConnState: func(_ net.Conn, state http.ConnState) {
 			if state == http.StateClosed || state == http.StateHijacked {
