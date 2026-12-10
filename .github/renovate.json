@@ -1,0 +1,59 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "enabledManagers": [
+    "custom.regex"
+  ],
+  "dependencyDashboard": {
+    "enabled": false
+  },
+  "automerge": true,
+  "automergeType": "pr",
+  "automergeStrategy": "squash",
+  "platformAutomerge": true,
+  "ignoreUnstable": true,
+  "customManagers": [
+    {
+      "customType": "regex",
+      "managerFilePatterns": [
+        "/^internal/conversation/vectorsearch/milvustest/milvus-compose\\.yml\\.tmpl$/"
+      ],
+      "matchStrings": [
+        "(?m)image:\\s*(?<depName>(?:quay\\.io|docker\\.io|ghcr\\.io)?/?[a-z0-9_./-]+):(?<currentValue>[a-zA-Z0-9_.-]+)"
+      ],
+      "datasourceTemplate": "docker"
+    },
+    {
+      "customType": "regex",
+      "managerFilePatterns": [
+        "/(^|/)go\\.mod$/"
+      ],
+      "matchStrings": [
+        "(?m)^toolchain go(?<currentValue>[0-9]+\\.[0-9]+\\.[0-9]+)$"
+      ],
+      "depNameTemplate": "go",
+      "datasourceTemplate": "golang-version",
+      "versioningTemplate": "semver"
+    },
+    {
+      "customType": "regex",
+      "managerFilePatterns": [
+        "/^\\.github/workflows/dependency-releases\\.yml$/"
+      ],
+      "matchStrings": [
+        "(?m)RENOVATE_IMAGE:\\s*(?<depName>ghcr\\.io/renovatebot/renovate):(?<currentValue>[0-9]+\\.[0-9]+\\.[0-9]+)(?:@(?<currentDigest>sha256:[a-f0-9]{64}))?"
+      ],
+      "datasourceTemplate": "docker"
+    }
+  ],
+  "platformCommit": "enabled",
+  "prHourlyLimit": 2,
+  "prConcurrentLimit": 5,
+  "packageRules": [
+    {
+      "groupName": "test-containers",
+      "matchDatasources": [
+        "docker"
+      ]
+    }
+  ]
+}
