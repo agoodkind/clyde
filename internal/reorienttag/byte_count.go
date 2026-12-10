@@ -49,6 +49,9 @@ func readByteCountedText(text string, position int) (string, int, bool) {
 // segment. The input starts at the segment's opening tag.
 //
 //	role, kind, size, valid := ParseSegmentHeaderV2(text)
+//	if valid {
+//		fmt.Println(role, kind, size)
+//	}
 func ParseSegmentHeaderV2(text string) (SegmentRole, SegmentKind, int, bool) {
 	role, kind, position, valid := readSegmentAttributes(text, 0)
 	if !valid {

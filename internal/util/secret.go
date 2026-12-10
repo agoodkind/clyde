@@ -18,6 +18,10 @@ var errEmptyCredential = errors.New("credential is missing or empty")
 // Example:
 //
 //	key, err := ReadSecretReference("adapter.api_key_file", "", path)
+//	if err != nil {
+//		return err
+//	}
+//	fmt.Println(key != "") // true
 func ReadSecretReference(setting, environment, path string) (string, error) {
 	var value string
 	if environment != "" {

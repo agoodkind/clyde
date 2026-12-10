@@ -31,7 +31,8 @@ type claudeSeedFlavor struct {
 //
 // Example:
 //
-//	registry.Register(mitmcontrib.WireSeed)
+//	seed := mitmcontrib.WireSeed()
+//	fmt.Println(seed.Provider, len(seed.Shapes) > 0) // claude true
 func WireSeed() wireseed.Seed {
 	return wireseed.Seed{Provider: providerid.ProviderClaude.String(), Shapes: claudeSeedShapes()}
 }

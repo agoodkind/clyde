@@ -20,6 +20,10 @@ import (
 // Read conversation search help with:
 //
 //	output, err := Run(ctx, "conversation", "search", "--help")
+//	if err != nil {
+//		return err
+//	}
+//	fmt.Println(string(output))
 func Run(ctx context.Context, args ...string) ([]byte, error) {
 	var outputBuffer bytes.Buffer
 	var buildInfo cli.BuildInfo

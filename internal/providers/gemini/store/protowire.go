@@ -121,6 +121,7 @@ type DecodedStepPayload struct {
 // timestamps, and cascade identifiers without requiring generated descriptors.
 //
 //	meta := DecodeTrajectoryMetadataBlob(rawBlob)
+//	fmt.Println(meta.TrajectoryID, meta.GitBranch)
 func DecodeTrajectoryMetadataBlob(data []byte) TrajectoryMetadata {
 	meta := TrajectoryMetadata{
 		WorkspaceURI: "",
@@ -210,6 +211,7 @@ func decodeGitRepoInfo(data []byte, meta *TrajectoryMetadata) {
 // field 6 carrying the parent cascade UUID.
 //
 //	ref := DecodeParentReference(rawBlob)
+//	fmt.Println(ref.ParentCascadeID, ref.BranchStepIndex)
 func DecodeParentReference(data []byte) ParentReference {
 	ref := ParentReference{
 		ParentTrajectoryID: "",
@@ -240,6 +242,7 @@ func DecodeParentReference(data []byte) ParentReference {
 // response identifier, and key-value request metadata.
 //
 //	gen := DecodeGenerationMetadata(rawBlob)
+//	fmt.Println(gen.ModelSlug, gen.RequestID)
 func DecodeGenerationMetadata(data []byte) GenerationMetadata {
 	meta := GenerationMetadata{
 		ModelSlug:        "",
@@ -317,6 +320,7 @@ func applyGenerationKV(meta *GenerationMetadata, key string, value string) {
 // step UUIDs, and per-step request identifiers.
 //
 //	meta := DecodeStepMetadata(rawBlob)
+//	fmt.Println(meta.StepUUID, meta.ToolName)
 func DecodeStepMetadata(data []byte) DecodedStepMetadata {
 	meta := DecodedStepMetadata{
 		CreatedAt:       time.Time{},
@@ -372,6 +376,7 @@ func DecodeStepMetadata(data []byte) DecodedStepMetadata {
 // planner responses, errors, checkpoints, or tool results.
 //
 //	payload := DecodeStepPayload(StepTypeUserInput, rawBlob)
+//	fmt.Println(payload.UserText)
 func DecodeStepPayload(stepType int, data []byte) DecodedStepPayload {
 	payload := DecodedStepPayload{
 		UserText:             "",
@@ -749,6 +754,7 @@ func walkProtoFields(
 // synthetic system message when no prompt sections exist.
 //
 //	text := FormatSystemPromptSections([]string{"identity", "tools"})
+//	fmt.Println(text) // Antigravity prompt sections: identity, tools
 func FormatSystemPromptSections(sections []string) string {
 	if len(sections) == 0 {
 		return ""

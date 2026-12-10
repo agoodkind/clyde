@@ -16,6 +16,10 @@ import (
 // The following call lists up to five of the largest files in each category.
 //
 //	inventory, err := LogsInventory(ctx, stateRoot, 5, false)
+//	if err != nil {
+//		return err
+//	}
+//	fmt.Println(inventory.TotalBytes)
 func LogsInventory(
 	ctx context.Context,
 	stateRoot string,

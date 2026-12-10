@@ -12,6 +12,8 @@ import (
 )
 
 const (
+	codexHomeEnv           = "CODEX_HOME"
+	codexSQLiteHomeEnv     = "CODEX_SQLITE_HOME"
 	sessionsSubdir         = "sessions"
 	archivedSessionsSubdir = "archived_sessions"
 	sessionIndexFilename   = "session_index.jsonl"
@@ -37,7 +39,7 @@ func ResolveStorePaths(ctx context.Context, codexHome, sqliteHome string) (Store
 
 	sqlite := strings.TrimSpace(sqliteHome)
 	if sqlite == "" {
-		sqlite = strings.TrimSpace(os.Getenv("CODEX_SQLITE_HOME"))
+		sqlite = strings.TrimSpace(os.Getenv(codexSQLiteHomeEnv))
 	}
 
 	if sqlite == "" {
@@ -60,13 +62,13 @@ func ResolveStorePaths(ctx context.Context, codexHome, sqliteHome string) (Store
 // ResolveStorePathsFromEnv uses CODEX_HOME when set and otherwise falls back
 // to ~/.codex, matching Codex's documented home resolution.
 func ResolveStorePathsFromEnv(ctx context.Context) (StorePaths, error) {
-	return ResolveStorePaths(ctx, os.Getenv("CODEX_HOME"), os.Getenv("CODEX_SQLITE_HOME"))
+	return ResolveStorePaths(ctx, os.Getenv(codexHomeEnv), os.Getenv(codexSQLiteHomeEnv))
 }
 
 func resolveCodexHome(ctx context.Context, value string) (string, error) {
 	home := strings.TrimSpace(value)
 	if home == "" {
-		home = strings.TrimSpace(os.Getenv("CODEX_HOME"))
+		home = strings.TrimSpace(os.Getenv(codexHomeEnv))
 	}
 
 	if home == "" {

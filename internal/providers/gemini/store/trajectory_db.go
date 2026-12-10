@@ -97,6 +97,10 @@ type TrajectoryHeader struct {
 // every step payload from SQLite.
 //
 //	header, err := ReadTrajectoryHeader(ctx, dbPath)
+//	if err != nil {
+//		return err
+//	}
+//	fmt.Println(header.TrajectoryID, header.Model)
 func ReadTrajectoryHeader(ctx context.Context, dbPath string) (TrajectoryHeader, error) {
 	header := emptyTrajectoryHeader()
 
@@ -400,6 +404,10 @@ type trajectoryStepAccumulator struct {
 // when present on disk alongside the SQLite trajectory.
 //
 //	msgs, err := ReadTrajectoryConversation(ctx, dbPath, brainDir, opts)
+//	if err != nil {
+//		return err
+//	}
+//	fmt.Println(len(msgs))
 func ReadTrajectoryConversation(
 	ctx context.Context,
 	dbPath string,
@@ -756,6 +764,10 @@ func (acc *trajectoryStepAccumulator) applyError(
 // verifies an exact field equality match to prevent substring false positives.
 //
 //	matched, err := MatchRequestIDInTrajectoryDB(ctx, dbPath, requestID)
+//	if err != nil {
+//		return err
+//	}
+//	fmt.Println(matched) // true
 func MatchRequestIDInTrajectoryDB(
 	ctx context.Context,
 	dbPath string,

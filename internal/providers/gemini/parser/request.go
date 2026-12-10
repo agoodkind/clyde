@@ -29,6 +29,12 @@ const (
 // every Antigravity SQLite trajectory database across configured roots.
 //
 //	match, err := parser.ResolveRequestID(ctx, requestID, opts)
+//	if err != nil {
+//		return err
+//	}
+//	if match.Found {
+//		fmt.Println(match.Record.ID)
+//	}
 func (parser *Parser) ResolveRequestID(
 	ctx context.Context,
 	requestID string,

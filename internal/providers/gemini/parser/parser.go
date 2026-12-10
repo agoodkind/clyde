@@ -55,6 +55,7 @@ func New() *Parser {
 // @google/gemini-cli conversations normalize under providerid.ProviderGemini.
 //
 //	provider := geminiparser.New().Provider()
+//	fmt.Println(provider) // gemini
 func (*Parser) Provider() providerid.Provider {
 	return providerid.ProviderGemini
 }
@@ -67,6 +68,10 @@ func (*Parser) Provider() providerid.Provider {
 // sessions without mutating any provider files.
 //
 //	candidates, err := parser.Discover(ctx, priorRecords)
+//	if err != nil {
+//		return err
+//	}
+//	fmt.Println(len(candidates))
 func (parser *Parser) Discover(
 	ctx context.Context,
 	prior map[string]conversation.Record,
@@ -81,6 +86,10 @@ func (parser *Parser) Discover(
 // prior artifact stamps during incremental refreshes.
 //
 //	candidates, err := parser.DiscoverCached(ctx, prior, priorStamps)
+//	if err != nil {
+//		return err
+//	}
+//	fmt.Println(len(candidates))
 func (parser *Parser) DiscoverCached(
 	ctx context.Context,
 	prior map[string]conversation.Record,
@@ -96,6 +105,9 @@ func (parser *Parser) DiscoverCached(
 // state refreshes stay fast across large local stores.
 //
 //	record, ok := parser.ScanRecord(candidate.Path, candidate.Stamp)
+//	if ok {
+//		fmt.Println(record.ID, record.Title)
+//	}
 func (parser *Parser) ScanRecord(
 	path string,
 	stamp conversation.FileStamp,
@@ -123,7 +135,12 @@ func (parser *Parser) ScanRecord(
 // Stream honors LoadOptions for system prompts, system messages, tool outputs,
 // injected harness blocks, and harness strip tallies.
 //
-//	for msg, err := range parser.Stream(record.ArtifactPath, opts) { ... }
+//	for msg, err := range parser.Stream(record.ArtifactPath, opts) {
+//		if err != nil {
+//			return err
+//		}
+//		fmt.Println(msg.Role, msg.Content)
+//	}
 func (parser *Parser) Stream(
 	path string,
 	opts conversation.LoadOptions,

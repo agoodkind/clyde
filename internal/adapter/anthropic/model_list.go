@@ -43,14 +43,16 @@ type ModelLister struct {
 // NewModelLister builds a lister for the Anthropic Models API.
 //
 // The lister reads tokens from the Client's OAuth source and retries once with
-// a refreshed token after a 401. It sends the Client's anthropic-version value.
+// a refreshed token after a 401. It sends the Client's anthropic-version value
+// and derives the models endpoint from a messages URL ending in /messages.
 //
-// Inputs:
-//   - client: the Anthropic Client that supplies auth, the messages URL, and
-//     the anthropic-version value, and that receives model lines. The
-//     messages URL must end in /messages.
-//   - httpClient: the HTTP client for Models API requests.
-//   - anthropicBeta: the anthropic_beta value from [adapter.anthropic.oauth].
+// Example:
+//
+//	lister, err := NewModelLister(client, http.DefaultClient, "oauth-2025-04-20")
+//	if err != nil {
+//		return err
+//	}
+//	fmt.Println(lister.URL()) // https://api.anthropic.com/v1/models
 func NewModelLister(
 	client *Client,
 	httpClient *http.Client,
@@ -93,7 +95,8 @@ func NewModelLister(
 //
 // Example:
 //
-//	https://api.anthropic.com/v1/models
+//	url := lister.URL()
+//	fmt.Println(url) // https://api.anthropic.com/v1/models
 func (lister *ModelLister) URL() string { return lister.modelsURL }
 
 // ListModels requests every page of the Models API.

@@ -26,6 +26,12 @@ type conversationPassRequestsKey struct{}
 //
 //	refresh := make(chan daemon.ConversationPassRequest)
 //	ctx = daemon.WithConversationPassRequests(ctx, refresh, nil)
+//	go runWorker(ctx)
+//	done := make(chan error, 1)
+//	refresh <- done
+//	if err := <-done; err != nil {
+//		return err
+//	}
 func WithConversationPassRequests(
 	ctx context.Context,
 	refresh <-chan ConversationPassRequest,

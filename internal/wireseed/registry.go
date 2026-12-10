@@ -33,7 +33,10 @@ type Registry struct {
 //
 // Example:
 //
+//	var registry wireseed.Registry
 //	registry.Register(claudemitm.WireSeed)
+//	fmt.Println(registry.Seeds()[0].Provider)
+//	// Output: claude
 func (r *Registry) Register(build func() Seed) {
 	r.builders = append(r.builders, build)
 }
@@ -46,6 +49,7 @@ func (r *Registry) Register(build func() Seed) {
 // Example:
 //
 //	seeds := registry.Seeds()
+//	fmt.Println(len(seeds))
 func (r *Registry) Seeds() []Seed {
 	seeds := make([]Seed, 0, len(r.builders))
 	for _, build := range r.builders {

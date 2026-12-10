@@ -25,6 +25,10 @@ import (
 // Example:
 //
 //	response, err := s.GetConversationInfo(ctx, request)
+//	if err != nil {
+//		return err
+//	}
+//	fmt.Println(response.GetConversationId(), len(response.GetSegments()))
 func (s *controlServer) GetConversationInfo(
 	ctx context.Context,
 	req *clydev1.GetConversationInfoRequest,

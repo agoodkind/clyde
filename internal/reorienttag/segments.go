@@ -109,6 +109,9 @@ func ParseTranscriptSpans(text string) []TranscriptSpan {
 // The second result reports whether the input contained a complete span.
 //
 //	prose, removed := RemoveTranscriptSpans(summary)
+//	if removed {
+//		fmt.Println(prose)
+//	}
 func RemoveTranscriptSpans(text string) (string, bool) {
 	spans := ParseTranscriptSpans(text)
 	if len(spans) == 0 {
@@ -124,6 +127,7 @@ func RemoveTranscriptSpans(text string) (string, bool) {
 // An unframed wrapper can contain a quotation of a complete framed one.
 //
 //	spans := CompleteTranscriptSpans(summary)
+//	fmt.Println(len(spans))
 func CompleteTranscriptSpans(text string) []TranscriptSpan {
 	spans := ParseTranscriptSpans(text)
 	if ContainsTranscriptWrapper(textOutsideSpans(text, spans)) {

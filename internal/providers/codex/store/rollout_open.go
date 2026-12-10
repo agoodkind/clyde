@@ -114,6 +114,14 @@ func openRolloutFile(path string) (*os.File, string, error) {
 			return file, candidate, nil
 		}
 
+		if pathErr, ok := errors.AsType[*os.PathError](openErr); ok {
+			openErr = &os.PathError{
+				Op:   "open",
+				Path: candidate,
+				Err:  pathErr.Err,
+			}
+		}
+
 		missing := errors.Is(openErr, os.ErrNotExist)
 		if failure == nil || !missing {
 			failedPath = candidate

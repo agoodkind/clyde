@@ -30,6 +30,7 @@ func (rejectingMilvusServer) Connect(
 // Set the fixture's Milvus address with:
 //
 //	address := localtest.RejectMilvusConnections(t)
+//	daemonConfig := fmt.Sprintf("[conversation.milvus]\naddress = %q\n", address)
 func RejectMilvusConnections(t *testing.T) string {
 	t.Helper()
 	var config net.ListenConfig

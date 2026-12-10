@@ -25,6 +25,10 @@ type Block struct {
 // It verifies the visible text and each byte range before returning any parts.
 //
 //	parts, matched := record.Parts(visible)
+//	if !matched {
+//		return nil
+//	}
+//	fmt.Println(len(parts))
 func (record Record) Parts(visible string) ([]render.SyntheticPart, bool) {
 	if TextFingerprint(visible) != record.VisibleDigest {
 		return nil, false

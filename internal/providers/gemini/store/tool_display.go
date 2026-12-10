@@ -47,6 +47,7 @@ const estimatedLinesPerQuestion = 4
 // cleanly before display.
 //
 //	display, lang := ToolDisplayText("run_command", input)
+//	fmt.Println(lang, display) // bash ls -la
 func ToolDisplayText(name string, input transcript.ToolInputJSON) (string, string) {
 	if input.Len() == 0 {
 		return "", ""

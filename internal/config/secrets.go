@@ -23,6 +23,10 @@ var (
 //
 //	cfg := AdapterConfig{RequireTokenEnv: new("ADAPTER_TOKEN")}
 //	token, err := cfg.ResolveRequireToken()
+//	if err != nil {
+//		return err
+//	}
+//	fmt.Println(token != "") // true
 func (cfg AdapterConfig) ResolveRequireToken() (string, error) {
 	if cfg.RequireTokenEnv == nil && cfg.RequireTokenFile == nil {
 		return cfg.RequireToken, nil
@@ -60,6 +64,10 @@ func (cfg AdapterConfig) ResolveRequireToken() (string, error) {
 //	key, err := ResolvePassthroughAPIKey(
 //		"adapter.openai_compat_passthrough", "", "UPSTREAM_KEY", nil,
 //	)
+//	if err != nil {
+//		return err
+//	}
+//	fmt.Println(key != "") // true
 func ResolvePassthroughAPIKey(setting, literal, environment string, path *string) (string, error) {
 	if path != nil {
 		if literal != "" || environment != "" {

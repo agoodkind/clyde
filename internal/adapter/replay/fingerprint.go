@@ -15,7 +15,8 @@ import (
 //
 // Compare this digest before projecting the stored spans onto exported text.
 //
-//	digest := replay.TextFingerprint(visible)
+//	digest := replay.TextFingerprint("Hello")
+//	fmt.Println(len(digest)) // 64
 func TextFingerprint(visible string) string {
 	digest := sha256.Sum256([]byte(visible))
 
@@ -27,6 +28,9 @@ func TextFingerprint(visible string) string {
 // Cursor need not echo the SSE delta index in its next chat request.
 //
 //	digest := replay.Fingerprint(visible, calls)
+//	if digest == record.Digest {
+//		useRecord(record)
+//	}
 func Fingerprint(visible string, calls []openai.ToolCall) string {
 	digest := sha256.New()
 	writeField(digest, visible)
@@ -50,6 +54,9 @@ func writeField(digest hash.Hash, value string) {
 // Every call must include its ID before the reply qualifies for lookup.
 //
 //	digest := replay.ToolFingerprint(calls)
+//	if digest != "" {
+//		record, found, err = store.FindToolReply(ctx, nativeID, digest)
+//	}
 func ToolFingerprint(calls []openai.ToolCall) string {
 	if len(calls) == 0 {
 		return ""

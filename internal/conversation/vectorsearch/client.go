@@ -197,6 +197,9 @@ func (c *Client) Close(ctx context.Context) error {
 // For example, an active user session can block embedding:
 //
 //	reason := client.EmbeddingWaitingReason()
+//	if reason != "" {
+//		fmt.Println("waiting:", reason)
+//	}
 func (c *Client) EmbeddingWaitingReason() string {
 	if c == nil || c.ingestGate == nil {
 		return ""

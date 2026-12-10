@@ -29,6 +29,7 @@ type ReplyContent struct {
 // recorded interval identifies the warning when the client echoes that text.
 //
 //	reply := renderer.CaptureReply()
+//	fmt.Println(len(reply.Blocks)) // 0
 func (r *EventRenderer) CaptureReply() *ReplyContent {
 	var reply ReplyContent
 	reply.calls = make(map[int]*collectedToolCall)
@@ -42,6 +43,7 @@ func (r *EventRenderer) CaptureReply() *ReplyContent {
 // Collection closes the final reasoning block after the last event.
 //
 //	reply := renderer.CollectReply(events)
+//	fmt.Println(reply.AnswerText())
 func (r *EventRenderer) CollectReply(events []Event) *ReplyContent {
 	reply := r.CaptureReply()
 
@@ -59,6 +61,8 @@ func (r *EventRenderer) CollectReply(events []Event) *ReplyContent {
 // Stored byte offsets refer to this text.
 //
 //	visible := reply.Text()
+//	digest := replay.TextFingerprint(visible)
+//	fmt.Println(len(digest)) // 64
 func (reply *ReplyContent) Text() string {
 	return reply.visible.String()
 }
@@ -68,6 +72,7 @@ func (reply *ReplyContent) Text() string {
 // Each call combines the argument fragments for its stream index.
 //
 //	calls := reply.ToolCalls()
+//	fmt.Println(len(calls))
 func (reply *ReplyContent) ToolCalls() []adapteropenai.ToolCall {
 	return finalizeCollectedToolCalls(reply.calls, NativePatchRepresentationRaw)
 }
@@ -77,6 +82,7 @@ func (reply *ReplyContent) ToolCalls() []adapteropenai.ToolCall {
 // Only recorded byte ranges count as generated Markdown.
 //
 //	answer := reply.AnswerText()
+//	fmt.Println(answer)
 func (reply *ReplyContent) AnswerText() string {
 	original := reply.Text()
 	if len(reply.Blocks) == 0 {
@@ -101,7 +107,9 @@ func (reply *ReplyContent) AnswerText() string {
 // A formatter can replace the answer (for example, to satisfy a JSON schema).
 // In that case keep the visible thinking before the formatted answer.
 //
-//	reply.SetCollectedText(answer)
+//	reply.SetCollectedText(`{"ok":true}`)
+//	fmt.Println(reply.AnswerText())
+//	// Output: {"ok":true}
 func (reply *ReplyContent) SetCollectedText(text string) {
 	if text == reply.AnswerText() {
 		return
@@ -126,6 +134,9 @@ func (reply *ReplyContent) SetCollectedText(text string) {
 // The stream writer sends the returned Markdown to the client.
 //
 //	text := reply.AppendNotice("Weekly usage is near the limit.")
+//	if text != "" {
+//		_, _ = io.WriteString(streamWriter, text)
+//	}
 func (reply *ReplyContent) AppendNotice(body string) string {
 	if strings.TrimSpace(body) == "" {
 		return ""
@@ -152,7 +163,9 @@ func (reply *ReplyContent) AppendNotice(body string) string {
 //
 // A stream writer sends the returned chunk when a block needs closing.
 //
-//	chunk := renderer.FinishReply()
+//	if chunk := renderer.FinishReply(); chunk != nil {
+//		sendChunk(chunk)
+//	}
 func (r *EventRenderer) FinishReply() *adapteropenai.StreamChunk {
 	return r.renderReasoningClose()
 }

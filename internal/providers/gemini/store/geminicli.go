@@ -103,6 +103,10 @@ type cliTextPart struct {
 // during discovery, while legacy JSON files unmarshal the session envelope.
 //
 //	header, err := ReadGeminiCLISessionHeader(path)
+//	if err != nil {
+//		return err
+//	}
+//	fmt.Println(header.SessionID, header.Model)
 func ReadGeminiCLISessionHeader(path string) (CLISessionHeader, error) {
 	header := CLISessionHeader{
 		SessionID:       "",
@@ -245,7 +249,12 @@ func readGeminiCLIJSONHeader(path string, header CLISessionHeader) (CLISessionHe
 // Repeated message IDs in .jsonl replace earlier drafts in place so completed
 // toolCalls stay attached to the final message without duplicating turns.
 //
-//	for msg, err := range StreamGeminiCLISession(path, opts) { ... }
+//	for msg, err := range StreamGeminiCLISession(path, opts) {
+//		if err != nil {
+//			return err
+//		}
+//		fmt.Println(msg.Role, msg.Content)
+//	}
 func StreamGeminiCLISession(
 	path string,
 	opts LoadOptions,

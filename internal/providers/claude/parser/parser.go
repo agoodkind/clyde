@@ -629,7 +629,24 @@ func collectWithToolResults(
 
 func openTranscriptFile(path string) (*os.File, error) {
 	cleaned := filepath.Clean(path)
-	root, err := os.OpenRoot(filepath.Dir(cleaned))
+	resolved, err := filepath.EvalSymlinks(cleaned)
+	if err != nil {
+		slog.Warn(
+			"providers.claude.parser.open_failed",
+			"concern",
+			concern,
+			"component",
+			"claude",
+			"path",
+			path,
+			"err",
+			err,
+		)
+
+		return nil, fmt.Errorf("open transcript: %w", err)
+	}
+
+	root, err := os.OpenRoot(filepath.Dir(resolved))
 	if err != nil {
 		slog.Warn(
 			"providers.claude.parser.open_failed",
@@ -648,7 +665,7 @@ func openTranscriptFile(path string) (*os.File, error) {
 
 	defer func() { _ = root.Close() }()
 
-	file, err := root.Open(filepath.Base(cleaned))
+	file, err := root.Open(filepath.Base(resolved))
 	if err != nil {
 		slog.Warn(
 			"providers.claude.parser.open_failed",

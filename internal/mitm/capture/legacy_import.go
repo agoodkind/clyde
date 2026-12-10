@@ -114,7 +114,9 @@ type legacyImportRun struct {
 // after each batch, and deletes the legacy database after the copied row count
 // matches the legacy row count.
 //
-//	err := store.RunLegacyImport(ctx)
+//	if err := store.RunLegacyImport(ctx); err != nil {
+//		return err
+//	}
 func (s *Store) RunLegacyImport(ctx context.Context) error {
 	legacyPath := s.cfg.LegacyDBPath
 	skipReason, err := legacyCopySkipReason(ctx, legacyPath, s.log)

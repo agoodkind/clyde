@@ -84,6 +84,10 @@ type SubagentDescriptor struct {
 // discovery records.
 //
 //	header, err := ReadBrainTranscriptHeader(path)
+//	if err != nil {
+//		return err
+//	}
+//	fmt.Println(header.Model, header.FirstUserPrompt)
 func ReadBrainTranscriptHeader(path string) (TranscriptHeader, error) {
 	header := TranscriptHeader{
 		FirstUserPrompt: "",
@@ -167,7 +171,12 @@ func applyBrainHeaderLine(line []byte, header *TranscriptHeader) bool {
 // stream converts user inputs, assistant responses, tool outputs, checkpoints,
 // and system messages into Clyde transcript messages.
 //
-//	for msg, err := range StreamBrainTranscript(path, brainDir, opts) { ... }
+//	for msg, err := range StreamBrainTranscript(path, brainDir, opts) {
+//		if err != nil {
+//			return err
+//		}
+//		fmt.Println(msg.Role, msg.Content)
+//	}
 func StreamBrainTranscript(
 	path string,
 	brainDir string,
@@ -517,7 +526,8 @@ func loadCompanionTranscriptSteps(brainDir string) map[int]BrainTranscriptLine {
 // Quoted tags inside the user request stay intact because the parser prefers
 // the closing tag followed by harness metadata or the end of the prompt.
 //
-//	clean := SplitUserPromptContent(raw, false, tally)
+//	clean := SplitUserPromptContent("<USER_REQUEST>hello</USER_REQUEST>", false, tally)
+//	fmt.Println(clean) // hello
 func SplitUserPromptContent(
 	raw string,
 	includeInjected bool,
@@ -637,6 +647,10 @@ func stripTrailingHarnessBlocks(text string) (string, bool) {
 // treats conversations without spawned subagents cleanly.
 //
 //	children, err := ReadSubagentDescriptors(brainDir)
+//	if err != nil {
+//		return err
+//	}
+//	fmt.Println(len(children))
 func ReadSubagentDescriptors(brainDir string) ([]SubagentDescriptor, error) {
 	subagentsDir := filepath.Join(brainDir, ".system_generated", "subagents")
 	entries, err := os.ReadDir(subagentsDir)

@@ -18,6 +18,8 @@ const (
 // file exists next to path.
 //
 //	hasWAL := util.SQLiteHasActiveWAL("/var/state/capture.db")
+//	dsn := util.SQLiteReadOnlyDSN("/var/state/capture.db", !hasWAL)
+//	fmt.Println(strings.Contains(dsn, "immutable=1") == !hasWAL) // true
 func SQLiteHasActiveWAL(path string) bool {
 	walInfo, err := os.Stat(path + "-wal")
 	if err != nil || walInfo.Size() == 0 {
@@ -35,6 +37,7 @@ func SQLiteHasActiveWAL(path string) bool {
 // needs uncheckpointed write-ahead log commits passes false.
 //
 //	dsn := util.SQLiteReadOnlyDSN("/var/state/capture.db", true)
+//	fmt.Println(dsn) // file:///var/state/capture.db?mode=ro&immutable=1&_busy_timeout=5000
 func SQLiteReadOnlyDSN(path string, immutable bool) string {
 	normalized := strings.ReplaceAll(path, `\`, "/")
 	normalized = filepath.ToSlash(normalized)

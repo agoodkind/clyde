@@ -46,6 +46,10 @@ type SummaryRow struct {
 // yet been initialized by Antigravity.
 //
 //	rows, err := ReadConversationSummaries(ctx, root.SummariesDBPath)
+//	if err != nil {
+//		return err
+//	}
+//	fmt.Println(len(rows))
 func ReadConversationSummaries(
 	ctx context.Context,
 	dbPath string,

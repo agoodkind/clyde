@@ -87,6 +87,7 @@ func WriteRawTextTranscript(t *testing.T, path string, session string, minute in
 // For example, a fixture can add an archived conversation before discovery:
 //
 //	StartRawTextDaemon(t, config, writeArchivedFixture)
+//	// Output: daemon is running under temporary XDG and provider roots
 func StartRawTextDaemon(
 	t *testing.T,
 	daemonConfig string,
@@ -104,6 +105,7 @@ func StartRawTextDaemon(
 // Prepare additional artifacts before discovery with:
 //
 //	localtest.StartRawTextDaemonWithIngestion(t, config, writeArtifacts)
+//	// Output: daemon is running with initial discovery and local ingestion complete
 func StartRawTextDaemonWithIngestion(
 	t *testing.T,
 	daemonConfig string,
@@ -133,9 +135,10 @@ func StartRawTextDaemonWithIngestion(
 // Pass a worker's request channel to use the worker's normal refresh or sync
 // operation. A failed pass fails the test.
 //
-// Request a raw index refresh with:
+// Request a raw index refresh and wait for completion:
 //
 //	localtest.RunConversationPass(t, refresh)
+//	// Output: raw index refreshed (or t.Fatalf on worker error or timeout)
 func RunConversationPass(t *testing.T, requests chan<- daemon.ConversationPassRequest) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), RawTextSearchTimeout)

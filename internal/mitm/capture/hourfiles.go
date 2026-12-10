@@ -98,7 +98,8 @@ func SegmentDirectory(dir string) string {
 //
 // The capture writer stores each exchange in the hour file for its write time.
 //
-//	SegmentPath("/var/state/clyde/mitm", 10:30 UTC) == ".../capture/capture-2026120610.db"
+//	path := SegmentPath("/var/state/clyde/mitm", time.Date(2026, 12, 6, 10, 30, 0, 0, time.UTC))
+//	fmt.Println(path) // /var/state/clyde/mitm/capture/capture-2026120610.db
 func SegmentPath(dir string, hour time.Time) string {
 	return filepath.Join(hourFileDirectory(dir), hourFileName(hour))
 }
