@@ -277,8 +277,6 @@ func (p *Parser) ScanRecord(path string, stamp conversation.FileStamp) (conversa
 	switch discovered.Kind {
 	case discoveredKindGrok:
 		return grokBuildRecord(discovered, stamp), true
-	case discoveredKindCheckpoint:
-		return emptyRecord(), false
 	case discoveredKindJSONL:
 		return scanCursorJSONLRecord(discovered, path, stamp)
 	case discoveredKindComposer:
