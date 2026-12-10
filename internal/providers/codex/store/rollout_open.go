@@ -91,16 +91,41 @@ func openRolloutFile(path string) (*os.File, string, error) {
 	failedPath := cleaned
 	var failure error
 
+	root, err := os.OpenRoot(filepath.Dir(cleaned))
+	if err != nil {
+		slog.Warn(
+			"codex.store.history.open_failed",
+			"concern",
+			"providers.codex.store",
+			"path",
+			cleaned,
+			"err",
+			err,
+		)
+
+		return nil, "", fmt.Errorf("open codex rollout %s: %w", cleaned, err)
+	}
+
+	defer func() { _ = root.Close() }()
+
 	for _, candidate := range candidates {
-		file, err := os.Open(candidate)
-		if err == nil {
+		file, openErr := root.Open(filepath.Base(candidate))
+		if openErr == nil {
 			return file, candidate, nil
 		}
 
-		missing := errors.Is(err, os.ErrNotExist)
+		if pathErr, ok := errors.AsType[*os.PathError](openErr); ok {
+			openErr = &os.PathError{
+				Op:   "open",
+				Path: candidate,
+				Err:  pathErr.Err,
+			}
+		}
+
+		missing := errors.Is(openErr, os.ErrNotExist)
 		if failure == nil || !missing {
 			failedPath = candidate
-			failure = err
+			failure = openErr
 		}
 
 		if !missing {

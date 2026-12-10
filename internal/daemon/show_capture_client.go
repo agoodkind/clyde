@@ -20,6 +20,10 @@ var errLegacyShowCaptureResponse = errors.New(
 // upstream request ID.
 //
 //	output, err := ShowCapture(ctx, requestID)
+//	if err != nil {
+//		return err
+//	}
+//	fmt.Println(output.Query, len(output.Passes))
 func ShowCapture(ctx context.Context, requestID string) (mitmshow.ShowOutput, error) {
 	client, err := connectDaemon(ctx)
 	if err != nil {

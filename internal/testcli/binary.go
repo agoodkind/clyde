@@ -57,9 +57,9 @@ func Binary(t *testing.T) string {
 // Set CLYDE_TEST_RESET_SERVICE_MANAGER to share a build across test packages.
 // Without that variable, ResetServiceManager builds once per test package.
 //
-// Get the executable path with:
+// Start the reset service manager fixture with:
 //
-//	managerPath := testcli.ResetServiceManager(t)
+//	exec.CommandContext(t.Context(), testcli.ResetServiceManager(t), "status")
 func ResetServiceManager(t *testing.T) string {
 	t.Helper()
 
@@ -84,7 +84,10 @@ func requireBinary(t *testing.T, resolve func() (string, error)) string {
 // TestMain calls Cleanup after the tests finish:
 //
 //	result := m.Run()
-//	err := testcli.Cleanup()
+//	if err := testcli.Cleanup(); err != nil {
+//		os.Exit(1)
+//	}
+//	os.Exit(result)
 func Cleanup() error {
 	if buildDirectory == "" {
 		return nil
@@ -156,6 +159,10 @@ func findOrBuild(environment string, name string, target string) (string, error)
 // Add the returned variables to the test command's environment.
 //
 //	environment, err := testcli.PrepareSuite(ctx, directory, os.Stderr)
+//	if err != nil {
+//		return err
+//	}
+//	cmd.Env = append(os.Environ(), environment...)
 func PrepareSuite(ctx context.Context, directory string, output io.Writer) ([]string, error) {
 	root, err := repositoryRoot()
 	if err != nil {

@@ -1,4 +1,4 @@
-# This workflow approves and enables squash auto-merge on automated Renovate pull requests in this repository.
+# This workflow approves and enables squash auto-merge on automated Renovate and model refresh pull requests in this repository.
 name: Auto-approve dependency updates
 
 on:
@@ -14,12 +14,13 @@ permissions:
 
 jobs:
   approve:
-    name: Approve and auto-merge Renovate pull request
+    name: Approve and auto-merge automated dependency pull request
     if: >-
       (github.event.pull_request.user.login == 'configs-image-update-bot[bot]' ||
       github.event.pull_request.user.login == 'renovate[bot]') &&
       github.event.pull_request.head.repo.full_name == github.repository &&
-      startsWith(github.event.pull_request.head.ref, 'renovate/') &&
+      (startsWith(github.event.pull_request.head.ref, 'renovate/') ||
+      github.event.pull_request.head.ref == 'refresh-staticembed-model') &&
       github.event.pull_request.draft == false
     permissions:
       contents: write

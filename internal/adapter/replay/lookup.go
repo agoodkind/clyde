@@ -22,6 +22,12 @@ var findToolSQL string
 // A missing database or an unknown reference returns found=false.
 //
 //	record, found, err := store.Load(ctx, ref)
+//	if err != nil {
+//		return err
+//	}
+//	if found {
+//		fmt.Println(record.Provider)
+//	}
 func (store Store) Load(ctx context.Context, ref Reference) (Record, bool, error) {
 	var empty Record
 
@@ -51,6 +57,12 @@ func (store Store) Load(ctx context.Context, ref Reference) (Record, bool, error
 // ambiguous matches return found=false.
 //
 //	record, found, err := store.FindToolReply(ctx, nativeID, digest)
+//	if err != nil {
+//		return err
+//	}
+//	if found {
+//		fmt.Println(record.Reference.ReplyID)
+//	}
 func (store Store) FindToolReply(
 	ctx context.Context,
 	nativeConversationID string,

@@ -1,4 +1,4 @@
-# This workflow checks container image, Go toolchain, and pinned binary releases with Renovate and opens auto-merging pull requests when App credentials exist.
+# This workflow checks container image, Go toolchain, and local ONNX/model releases and opens signed auto-merging pull requests when App credentials exist.
 name: Dependency releases
 
 on:
@@ -10,7 +10,7 @@ permissions:
   contents: read
 
 env:
-  # Both jobs use one verified Renovate build, including runs with write access.
+  # Both Renovate jobs use one verified Renovate build, including runs with write access.
   RENOVATE_IMAGE: ghcr.io/renovatebot/renovate:45.25.3@sha256:46f9ee693b7dddb57e3587998ad9897b0101a494787a0a5d5bfc6e305e91bd18
 
 concurrency:
@@ -65,3 +65,58 @@ jobs:
           --env RENOVATE_ONBOARDING
           "$RENOVATE_IMAGE"
           --require-config=required
+
+  refresh-staticembed-model:
+    name: Refresh staticembed Hugging Face model
+    environment: image-updates
+    if: github.ref_name == github.event.repository.default_branch && vars.IMAGE_UPDATER_APP_ID != ''
+    permissions:
+      contents: read
+      pull-requests: write
+    runs-on: ubuntu-latest
+    steps:
+      - name: Create a GitHub App token
+        id: app-token
+        uses: actions/create-github-app-token@v3
+        with:
+          app-id: ${{ vars.IMAGE_UPDATER_APP_ID }}
+          private-key: ${{ secrets.IMAGE_UPDATER_PRIVATE_KEY }}
+          repositories: ${{ github.event.repository.name }}
+          permission-contents: write
+          permission-pull-requests: write
+      - uses: actions/checkout@v7
+        with:
+          token: ${{ steps.app-token.outputs.token }}
+      - name: Refresh pinned model and runtime digests
+        env:
+          GITHUB_TOKEN: ${{ steps.app-token.outputs.token }}
+        run: python3 .github/scripts/refresh-staticembed-model.py
+      - name: Open pull request on changes
+        id: create-pr
+        uses: peter-evans/create-pull-request@v8
+        with:
+          token: ${{ steps.app-token.outputs.token }}
+          branch: refresh-staticembed-model
+          commit-message: Refresh staticembed Hugging Face model manifest
+          title: Refresh staticembed Hugging Face model manifest
+          body: Update internal/conversation/staticembed/model/manifest.json and LICENSE to the latest minishlab/potion-base-8M revision and SHA-256 digests.
+          sign-commits: true
+      - name: Approve pull request
+        if: steps.create-pr.outputs.pull-request-number != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ steps.create-pr.outputs.pull-request-number }}
+        run: gh pr review "$PR_NUMBER" --approve --repo "$GITHUB_REPOSITORY"
+      - name: Enable squash auto-merge
+        if: steps.create-pr.outputs.pull-request-number != ''
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          PR_NUMBER: ${{ steps.create-pr.outputs.pull-request-number }}
+        run: |
+          state=$(gh pr view "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" --json mergeStateStatus --jq .mergeStateStatus)
+          auto=$(gh pr view "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" --json autoMergeRequest --jq '.autoMergeRequest != null')
+          if [ "$state" = "CLEAN" ]; then
+            gh pr merge "$PR_NUMBER" --squash --repo "$GITHUB_REPOSITORY"
+          elif [ "$auto" != "true" ]; then
+            gh pr merge "$PR_NUMBER" --auto --squash --repo "$GITHUB_REPOSITORY"
+          fi

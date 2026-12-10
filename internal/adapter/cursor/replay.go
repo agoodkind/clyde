@@ -22,6 +22,10 @@ var errInvalidLegacyReply = errors.New("verify imported legacy Cursor reply")
 // for the new reply. A native conversation ID takes precedence when available.
 //
 //	ref, err := ingress.PrepareReplay(ctx, log, store, nativeID, &request)
+//	if err != nil {
+//		return err
+//	}
+//	marker := ref.Marker()
 func (i *Ingress) PrepareReplay(
 	ctx context.Context,
 	log *slog.Logger,

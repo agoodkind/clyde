@@ -23,6 +23,7 @@ type Store struct {
 // Example:
 //
 //	store := compactiondeclaration.New(time.Now)
+//	fmt.Println(store.Pending("claude:session-id")) // false
 func New(now func() time.Time) *Store {
 	return &Store{mu: sync.Mutex{}, now: now, expires: make(map[string]time.Time), closed: false}
 }
@@ -34,6 +35,7 @@ func New(now func() time.Time) *Store {
 // Example:
 //
 //	accepted := store.Declare("claude:session-id")
+//	fmt.Println(accepted) // true
 func (s *Store) Declare(conversationID string) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -54,6 +56,7 @@ func (s *Store) Declare(conversationID string) bool {
 // Example:
 //
 //	pending := store.Pending("claude:session-id")
+//	fmt.Println(pending) // true
 func (s *Store) Pending(conversationID string) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -70,6 +73,7 @@ func (s *Store) Pending(conversationID string) bool {
 // Example:
 //
 //	matched := store.Consume("claude:session-id")
+//	fmt.Println(matched) // true
 func (s *Store) Consume(conversationID string) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -86,7 +90,9 @@ func (s *Store) Consume(conversationID string) bool {
 //
 // Example:
 //
-//	err := store.Close()
+//	if err := store.Close(); err != nil {
+//		return err
+//	}
 func (s *Store) Close() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()

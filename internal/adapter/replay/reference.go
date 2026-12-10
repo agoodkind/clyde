@@ -24,7 +24,11 @@ type Reference struct {
 //
 // Use a generated conversation ID when Cursor omits its native ID.
 //
-//	conversationID := replay.NewID()
+//	ref := replay.Reference{
+//		ConversationID: replay.NewID(),
+//		ReplyID:        replay.NewID(),
+//	}
+//	fmt.Println(ref.Marker() != "") // true
 func NewID() string {
 	return uuid.NewString()
 }
@@ -34,6 +38,8 @@ func NewID() string {
 // The Base64 alphabet excludes hyphens, so an ID cannot close the HTML comment.
 //
 //	reply := answer + ref.Marker()
+//	_, parsed, found := replay.StripReference(reply)
+//	fmt.Println(found && parsed == ref) // true
 func (ref Reference) Marker() string {
 	if ref.ConversationID == "" || ref.ReplyID == "" {
 		return ""
@@ -50,6 +56,9 @@ func (ref Reference) Marker() string {
 // A malformed or embedded comment remains part of the original text.
 //
 //	visible, ref, found := replay.StripReference(reply)
+//	if found {
+//		fmt.Println(visible, ref.ReplyID)
+//	}
 func StripReference(text string) (string, Reference, bool) {
 	var missing Reference
 

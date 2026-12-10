@@ -33,6 +33,12 @@ type FileStamp struct {
 // Missing database files return a zero stamp with ok=false and nil error.
 //
 //	stamp, ok, err := ReadDatabaseStamp(dbPath)
+//	if err != nil {
+//		return err
+//	}
+//	if ok {
+//		fmt.Println(stamp.Size, stamp.Mtime)
+//	}
 func ReadDatabaseStamp(path string) (FileStamp, bool, error) {
 	info, err := os.Stat(path)
 	if err != nil {
@@ -80,6 +86,10 @@ func ReadDatabaseStamp(path string) (FileStamp, bool, error) {
 // immutable=1 so queries see uncheckpointed WAL commits.
 //
 //	database, err := OpenReadOnlyDatabase(ctx, dbPath)
+//	if err != nil {
+//		return err
+//	}
+//	defer database.Close()
 func OpenReadOnlyDatabase(ctx context.Context, path string) (*sql.DB, error) {
 	if ctx == nil {
 		slog.Warn(
@@ -140,6 +150,12 @@ func OpenReadOnlyDatabase(ctx context.Context, path string) (*sql.DB, error) {
 // databases without failing the entire conversation load.
 //
 //	exists, err := TableExists(ctx, database, "parent_references")
+//	if err != nil {
+//		return err
+//	}
+//	if !exists {
+//		return nil
+//	}
 func TableExists(ctx context.Context, database *sql.DB, table string) (bool, error) {
 	var count int
 	err := database.QueryRowContext(ctx, sqliteTableExistsQuery, table).Scan(&count)

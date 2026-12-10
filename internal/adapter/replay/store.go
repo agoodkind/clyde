@@ -52,6 +52,7 @@ type Store struct {
 // The adapter and transcript readers use this path to share reply metadata.
 //
 //	store := replay.DefaultStore()
+//	fmt.Println(filepath.Base(store.Path)) // replay.db
 func DefaultStore() Store {
 	return Store{Path: filepath.Join(config.DefaultStateDir(), "adapter", "cursor", "replay.db")}
 }
@@ -60,7 +61,9 @@ func DefaultStore() Store {
 //
 // Repeating an identical save succeeds. A conflicting save returns an error.
 //
-//	err := store.Save(ctx, record)
+//	if err := store.Save(ctx, record); err != nil {
+//		return err
+//	}
 func (store Store) Save(ctx context.Context, record Record) error {
 	if record.Reference.ConversationID == "" || record.Reference.ReplyID == "" ||
 		record.Digest == "" || record.VisibleDigest == "" {

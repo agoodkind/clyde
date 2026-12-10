@@ -694,6 +694,9 @@ type SyntheticSpan struct {
 // the surrounding prose.
 //
 //	spans := LegacySyntheticSpans(assistantText)
+//	for _, span := range spans {
+//		fmt.Println(span.Start, span.End, span.Part.Kind)
+//	}
 func LegacySyntheticSpans(text string) []SyntheticSpan {
 	matches := collectSyntheticMatches(text)
 	sortSyntheticMatches(matches)

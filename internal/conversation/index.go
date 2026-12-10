@@ -189,6 +189,10 @@ func (idx *Index) Resolve(ctx context.Context, selector string) (Record, error) 
 // Example:
 //
 //	record, err := index.ResolveForExport(ctx, artifactPath)
+//	if err != nil {
+//		return err
+//	}
+//	fmt.Println(record.ID)
 func (idx *Index) ResolveForExport(ctx context.Context, selector string) (Record, error) {
 	return idx.Resolve(ctx, selector)
 }

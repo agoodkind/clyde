@@ -550,7 +550,7 @@ func runSupervisorLoop(
 
 			return nil
 		case replacement := <-replacementCh:
-			superseded = append(runningWorkers(superseded), current)
+			superseded = append(runningWorkers(log, superseded), current)
 			current = replacement
 			log.DebugContext(
 				ctx,
@@ -563,7 +563,7 @@ func runSupervisorLoop(
 				current.cmd.Process.Pid,
 			)
 		case request := <-abortCh:
-			superseded = runningWorkers(superseded)
+			superseded = runningWorkers(log, superseded)
 			if current.cmd.Process.Pid != request.pid || len(superseded) == 0 {
 				request.done <- fmt.Errorf(
 					"worker %d is not a replacement with a running predecessor",
@@ -600,14 +600,35 @@ func runSupervisorLoop(
 	}
 }
 
-func runningWorkers(workers []workerHandle) []workerHandle {
+func runningWorkers(log *slog.Logger, workers []workerHandle) []workerHandle {
 	running := make([]workerHandle, 0, len(workers))
+	exitedWithError := 0
+	var lastErr error
+
 	for _, worker := range workers {
 		select {
-		case <-worker.waitCh:
+		case err := <-worker.waitCh:
+			if err != nil {
+				exitedWithError++
+				lastErr = err
+			}
 		default:
 			running = append(running, worker)
 		}
+	}
+
+	if exitedWithError > 0 {
+		log.Info(
+			"daemon.supervisor.superseded_workers_exited",
+			"concern",
+			"process.daemon.lifecycle",
+			"component",
+			"daemon",
+			"count",
+			exitedWithError,
+			"last_err",
+			lastErr,
+		)
 	}
 
 	return running
@@ -770,7 +791,19 @@ func stopWorker(log *slog.Logger, cmd *exec.Cmd, sig os.Signal, waitCh <-chan er
 			cmd.Process.Pid,
 		)
 		_ = cmd.Process.Kill()
-		<-waitCh
+		if err := <-waitCh; err != nil {
+			log.Info(
+				"daemon.supervisor.worker_killed",
+				"concern",
+				"process.daemon.lifecycle",
+				"component",
+				"daemon",
+				"pid",
+				cmd.Process.Pid,
+				"err",
+				err,
+			)
+		}
 	}
 }
 

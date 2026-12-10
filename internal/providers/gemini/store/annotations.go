@@ -22,6 +22,12 @@ type AnnotationMetadata struct {
 // can treat optional user annotations as absent without failing discovery.
 //
 //	meta, ok, err := ReadAnnotationFile("/path/to/annotations/uuid.pbtxt")
+//	if err != nil {
+//		return err
+//	}
+//	if ok {
+//		fmt.Println(meta.Title, meta.Archived)
+//	}
 func ReadAnnotationFile(path string) (AnnotationMetadata, bool, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -56,6 +62,7 @@ func ReadAnnotationFile(path string) (AnnotationMetadata, bool, error) {
 // inside the annotation file cannot override the conversation title.
 //
 //	meta := ParseAnnotationPBTXT([]byte(`title:"Demo" archived:true`))
+//	fmt.Println(meta.Title, meta.Archived) // Demo true
 func ParseAnnotationPBTXT(data []byte) AnnotationMetadata {
 	text := string(data)
 	meta := AnnotationMetadata{

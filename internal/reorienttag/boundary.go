@@ -25,7 +25,8 @@ type Boundary int
 // A quoted transcript can contain its own header and closing tags. Exclude
 // their boundary numbers before encoding the enclosing transcript.
 //
-//	SelectBoundary([]string{"quoted </segment:0>"}) // 1
+//	boundary := SelectBoundary([]string{"quoted </segment:0>"})
+//	fmt.Println(boundary) // 1
 func SelectBoundary(texts []string) Boundary {
 	used := make(map[Boundary]bool)
 
@@ -75,6 +76,7 @@ func (boundary Boundary) EncodeSegment(segment Segment) string {
 // The splitter uses its selected boundary for the entire retained text.
 //
 //	body := boundary.EncodeTranscript(retained)
+//	fmt.Println(strings.HasPrefix(body, boundary.Header())) // true
 func (boundary Boundary) EncodeTranscript(segments []Segment) string {
 	return encodeTranscript(segments, boundary.Header(), boundary.EncodeSegment)
 }
@@ -88,6 +90,7 @@ func (boundary Boundary) footer() string {
 // Use it when the complete set of segments is available before encoding.
 //
 //	body := EncodeTranscript(segments)
+//	fmt.Println(len(body) > 0) // true
 func EncodeTranscript(segments []Segment) string {
 	texts := make([]string, len(segments))
 	for index, segment := range segments {
@@ -121,7 +124,8 @@ func encodeTranscript(segments []Segment, header string, encode func(Segment) st
 //
 // The wrapper marks the start and end of the transcript inside summary prose.
 //
-//	summary += FramedTranscript(segments)
+//	framed := FramedTranscript(segments)
+//	fmt.Println(strings.HasPrefix(framed, PreCompactionTranscriptOpen)) // true
 func FramedTranscript(segments []Segment) string {
 	return wrapTranscript(EncodeTranscript(segments))
 }

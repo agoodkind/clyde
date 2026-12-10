@@ -53,6 +53,10 @@ type StoreRoots struct {
 // migrated IDE copies when the same UUID exists in multiple directories.
 //
 //	roots, err := ResolveStoreRootsFromEnv(ctx)
+//	if err != nil {
+//		return err
+//	}
+//	fmt.Println(roots.GeminiHome)
 func ResolveStoreRootsFromEnv(ctx context.Context) (StoreRoots, error) {
 	return ResolveStoreRoots(ctx, os.LookupEnv)
 }
@@ -64,6 +68,10 @@ func ResolveStoreRootsFromEnv(ctx context.Context) (StoreRoots, error) {
 // mutating process environment variables.
 //
 //	roots, err := ResolveStoreRoots(ctx, lookup)
+//	if err != nil {
+//		return err
+//	}
+//	fmt.Println(len(roots.AntigravityRoots)) // 3
 func ResolveStoreRoots(
 	ctx context.Context,
 	lookup func(string) (string, bool),
@@ -131,6 +139,10 @@ func ResolveStoreRoots(
 // state so user-owned Antigravity and Gemini CLI artifacts stay untouched.
 //
 //	roots, err := ResolveProtectedRootsFromEnv(ctx)
+//	if err != nil {
+//		return err
+//	}
+//	fmt.Println(roots[0]) // /Users/demo/.gemini
 func ResolveProtectedRootsFromEnv(ctx context.Context) ([]string, error) {
 	roots, err := ResolveStoreRootsFromEnv(ctx)
 	if err != nil {
@@ -147,6 +159,7 @@ func ResolveProtectedRootsFromEnv(ctx context.Context) ([]string, error) {
 // return an empty string so remote URLs never become workspace paths.
 //
 //	path := DecodeWorkspaceURI("file:///Users/demo/my%20repo")
+//	fmt.Println(path) // /Users/demo/my repo
 func DecodeWorkspaceURI(raw string) string {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" {
@@ -181,6 +194,7 @@ func DecodeWorkspaceURI(raw string) string {
 // older rows still yield a usable workspace path.
 //
 //	roots := ParseWorkspaceURIsJSON(`["file:///tmp/repo"]`)
+//	fmt.Println(roots[0]) // /tmp/repo
 func ParseWorkspaceURIsJSON(raw string) []string {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" {
@@ -213,7 +227,8 @@ func ParseWorkspaceURIsJSON(raw string) []string {
 //
 // Negative step indices or an empty brain directory return an empty string.
 //
-//	path := StepOutputPath(brainDir, 12)
+//	path := StepOutputPath("/brain/conv-1", 12)
+//	fmt.Println(path) // /brain/conv-1/.system_generated/steps/12/output.txt
 func StepOutputPath(brainDir string, stepIndex int) string {
 	if brainDir == "" || stepIndex < 0 {
 		return ""

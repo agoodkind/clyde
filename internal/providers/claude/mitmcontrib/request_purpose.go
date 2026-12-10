@@ -38,6 +38,9 @@ func classifyRequestPurpose(headers http.Header) mitm.RequestPurpose {
 // Example:
 //
 //	purpose := provider.ClassifyRequestBodyPurpose(request)
+//	if purpose == mitm.RequestPurposeCompaction {
+//		recordCompaction(request)
+//	}
 func (p routeProvider) ClassifyRequestBodyPurpose(
 	request mitm.RequestResponseHookRequest,
 ) mitm.RequestPurpose {
