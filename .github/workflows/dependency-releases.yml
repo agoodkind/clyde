@@ -1,0 +1,67 @@
+# This workflow checks container image, Go toolchain, and pinned binary releases with Renovate and opens auto-merging pull requests when App credentials exist.
+name: Dependency releases
+
+on:
+  schedule:
+    - cron: '0 13 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  # Both jobs use one verified Renovate build, including runs with write access.
+  RENOVATE_IMAGE: ghcr.io/renovatebot/renovate:45.25.3@sha256:46f9ee693b7dddb57e3587998ad9897b0101a494787a0a5d5bfc6e305e91bd18
+
+concurrency:
+  group: clyde-dependency-releases
+  cancel-in-progress: false
+
+jobs:
+  releases:
+    name: Check dependency releases
+    if: github.ref_name == github.event.repository.default_branch && vars.IMAGE_UPDATER_APP_ID == ''
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Look up public releases
+        env:
+          GITHUB_COM_TOKEN: ${{ github.token }}
+        run: >-
+          docker run --rm
+          --mount "type=bind,source=$GITHUB_WORKSPACE,target=/workspace,readonly"
+          --workdir /workspace
+          --env GITHUB_COM_TOKEN
+          "$RENOVATE_IMAGE"
+          --platform=local --dry-run=lookup --report-type=logging
+
+  propose:
+    name: Open dependency update pull requests
+    # GitHub releases this App key only to jobs running on main.
+    environment: image-updates
+    if: github.ref_name == github.event.repository.default_branch && vars.IMAGE_UPDATER_APP_ID != ''
+    runs-on: ubuntu-latest
+    steps:
+      - name: Create a Renovate GitHub App token
+        id: app-token
+        uses: actions/create-github-app-token@v3
+        with:
+          app-id: ${{ vars.IMAGE_UPDATER_APP_ID }}
+          private-key: ${{ secrets.IMAGE_UPDATER_PRIVATE_KEY }}
+          repositories: ${{ github.event.repository.name }}
+          permission-contents: write
+          permission-pull-requests: write
+      - name: Propose dependency updates
+        env:
+          RENOVATE_TOKEN: ${{ steps.app-token.outputs.token }}
+          RENOVATE_REPOSITORIES: ${{ github.repository }}
+          RENOVATE_ONBOARDING: 'false'
+        run: >-
+          docker run --rm
+          --env RENOVATE_TOKEN
+          --env RENOVATE_REPOSITORIES
+          --env RENOVATE_ONBOARDING
+          "$RENOVATE_IMAGE"
+          --require-config=required

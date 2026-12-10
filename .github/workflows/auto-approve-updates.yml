@@ -1,0 +1,45 @@
+# This workflow approves and enables squash auto-merge on automated Renovate pull requests in this repository.
+name: Auto-approve dependency updates
+
+on:
+  pull_request:
+    types:
+      - opened
+      - reopened
+      - synchronize
+      - ready_for_review
+
+permissions:
+  contents: read
+
+jobs:
+  approve:
+    name: Approve and auto-merge Renovate pull request
+    if: >-
+      (github.event.pull_request.user.login == 'configs-image-update-bot[bot]' ||
+      github.event.pull_request.user.login == 'renovate[bot]') &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      startsWith(github.event.pull_request.head.ref, 'renovate/') &&
+      github.event.pull_request.draft == false
+    permissions:
+      contents: write
+      pull-requests: write
+    runs-on: ubuntu-latest
+    steps:
+      - name: Approve pull request
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: gh pr review "$PR_NUMBER" --approve --repo "$GITHUB_REPOSITORY"
+      - name: Enable squash auto-merge
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          state=$(gh pr view "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" --json mergeStateStatus --jq .mergeStateStatus)
+          auto=$(gh pr view "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" --json autoMergeRequest --jq '.autoMergeRequest != null')
+          if [ "$state" = "CLEAN" ]; then
+            gh pr merge "$PR_NUMBER" --squash --repo "$GITHUB_REPOSITORY"
+          elif [ "$auto" != "true" ]; then
+            gh pr merge "$PR_NUMBER" --auto --squash --repo "$GITHUB_REPOSITORY"
+          fi
