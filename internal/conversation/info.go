@@ -35,7 +35,16 @@ const (
 // ConversationInfo loads one artifact and computes metadata that does not
 // require rendering the transcript body.
 func (idx *Index) ConversationInfo(record Record) (Info, error) {
-	messages, err := idx.LoadMessagesWithOptions(
+	messages, err := idx.loadConversationInfoMessages(record)
+	if err != nil {
+		return Info{}, err
+	}
+
+	return buildConversationInfo(record, messages), nil
+}
+
+func (idx *Index) loadConversationInfoMessages(record Record) ([]transcript.Message, error) {
+	return idx.LoadMessagesWithOptions(
 		record,
 		LoadOptions{
 			IncludeSystemPrompts:       false,
@@ -46,18 +55,15 @@ func (idx *Index) ConversationInfo(record Record) (Info, error) {
 			ResolveInjectedTranscripts: false,
 		},
 	)
-	if err != nil {
-		return Info{}, err
-	}
+}
 
-	segments := CompactionSegments(messages)
-
+func buildConversationInfo(record Record, messages []transcript.Message) Info {
 	return Info{
 		Record:          record,
 		Stats:           conversationStats(messages),
 		CompactionCount: len(CompactionCheckpoints(messages)),
-		Segments:        segments,
-	}, nil
+		Segments:        CompactionSegments(messages),
+	}
 }
 
 func conversationStats(messages []transcript.Message) Stats {

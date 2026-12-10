@@ -16,6 +16,57 @@ import (
 // Export renders one raw conversation artifact. It collects every message
 // because the rendered document spans the whole conversation.
 func (idx *Index) Export(record Record, options ExportOptions) ([]byte, error) {
+	return idx.export(record, options, nil)
+}
+
+// ExportSelection counts the messages, tool calls, and compactions selected
+// by the transcript filters before any limit on rendered lines or tokens.
+type ExportSelection struct {
+	Messages    int
+	ToolCalls   int
+	Compactions int
+	LineLimited bool
+}
+
+// ExportSummary identifies an export and records the full and selected counts.
+type ExportSummary struct {
+	Info          Info
+	Selected      ExportSelection
+	LastMessageAt time.Time
+}
+
+// ExportWithSummary renders the export and computes a summary using the same
+// full-conversation metadata and counts as ConversationInfo.
+func (idx *Index) ExportWithSummary(
+	record Record,
+	options ExportOptions,
+) ([]byte, ExportSummary, error) {
+	var summary ExportSummary
+	body, err := idx.export(record, options, &summary.Selected)
+	if err != nil {
+		return nil, summary, err
+	}
+
+	messages, err := idx.loadConversationInfoMessages(record)
+	if err != nil {
+		slog.Warn("conversation.export.summary_failed", "conversation_id", record.ID, "err", err)
+
+		return nil, summary, fmt.Errorf("read conversation summary: %w", err)
+	}
+
+	summary.Info = buildConversationInfo(record, messages)
+	if len(messages) > 0 {
+		summary.LastMessageAt = messages[len(messages)-1].Timestamp
+	}
+
+	return body, summary, nil
+}
+
+func (idx *Index) export(
+	record Record,
+	options ExportOptions,
+	counts *ExportSelection,
+) ([]byte, error) {
 	messages, err := idx.LoadMessagesWithOptions(
 		record,
 		LoadOptions{
@@ -34,13 +85,14 @@ func (idx *Index) Export(record Record, options ExportOptions) ([]byte, error) {
 		return nil, err
 	}
 
-	return exportMessages(record, messages, options)
+	return exportMessages(record, messages, options, counts)
 }
 
 func exportMessages(
 	record Record,
 	messages []transcript.Message,
 	options ExportOptions,
+	counts *ExportSelection,
 ) ([]byte, error) {
 	compactionOptions, err := NormalizeCompactionExportOptions(
 		options.Compaction,
@@ -60,38 +112,8 @@ func exportMessages(
 
 	selection = applyLastNToSegmentSelection(messages, selection, options)
 	if !options.Content.Has(ContentKindRawJSONMetadata) {
-		if summaryUUID, unresolved := unresolvedInjectedTranscriptSummary(selection); unresolved {
-			slog.Warn(
-				"conversation.export.unresolved_injected_transcript",
-				"concern",
-				"conversation.export",
-				"component",
-				"conversation",
-				"conversation_id",
-				record.ID,
-				"summary_uuid",
-				summaryUUID,
-			)
-
-			return nil, fmt.Errorf(unresolvedInjectedTranscriptError, record.ID, summaryUUID)
-		}
-
-		if messageIndex, unresolved := unresolvedLiveTranscriptIndex(
-			selectedCompactionSegmentMessages(messages, selection),
-		); unresolved {
-			slog.Warn(
-				"conversation.export.unresolved_live_transcript",
-				"concern",
-				"conversation.export",
-				"component",
-				"conversation",
-				"conversation_id",
-				record.ID,
-				"message_index",
-				messageIndex,
-			)
-
-			return nil, fmt.Errorf(unresolvedLiveTranscriptError, record.ID, messageIndex)
+		if err := validateExportTranscript(record, messages, selection); err != nil {
+			return nil, err
 		}
 	}
 
@@ -139,13 +161,71 @@ func exportMessages(
 		return nil, err
 	}
 
+	if counts != nil {
+		stats := conversationStats(selectedMessages)
+		counts.Messages = stats.TotalMessages
+		counts.ToolCalls = stats.ToolCallCount
+
+		for _, segment := range selection.Segments {
+			if segment.HasStartingSummary {
+				counts.Compactions++
+			}
+		}
+	}
+
 	body = compressWhitespace(body, options.Format, options.Whitespace)
 	if options.MaxLines > 0 {
-		capped, _, _ := capToLastLines(string(body), options.MaxLines)
+		capped, _, limited := capToLastLines(string(body), options.MaxLines)
+		if counts != nil {
+			counts.LineLimited = limited
+		}
+
 		body = []byte(capped)
 	}
 
 	return body, nil
+}
+
+func validateExportTranscript(
+	record Record,
+	messages []transcript.Message,
+	selection CompactionSegmentSelection,
+) error {
+	if summaryUUID, unresolved := unresolvedInjectedTranscriptSummary(selection); unresolved {
+		slog.Warn(
+			"conversation.export.unresolved_injected_transcript",
+			"concern",
+			"conversation.export",
+			"component",
+			"conversation",
+			"conversation_id",
+			record.ID,
+			"summary_uuid",
+			summaryUUID,
+		)
+
+		return fmt.Errorf(unresolvedInjectedTranscriptError, record.ID, summaryUUID)
+	}
+
+	if messageIndex, unresolved := unresolvedLiveTranscriptIndex(
+		selectedCompactionSegmentMessages(messages, selection),
+	); unresolved {
+		slog.Warn(
+			"conversation.export.unresolved_live_transcript",
+			"concern",
+			"conversation.export",
+			"component",
+			"conversation",
+			"conversation_id",
+			record.ID,
+			"message_index",
+			messageIndex,
+		)
+
+		return fmt.Errorf(unresolvedLiveTranscriptError, record.ID, messageIndex)
+	}
+
+	return nil
 }
 
 // capToLastLines keeps only the last maxLines lines of text. It returns the

@@ -531,9 +531,10 @@ func runExportTranscriptResult(ctx context.Context, p exportPayload) (Result, er
 		}
 	}
 
+	conversation := exportConversationStats(exported.Summary, exported.Truncated)
 	text := ""
 	if path != "" {
-		text = wroteConfirmation(path, body, exportStats(exported, spec, p.Options))
+		text = wroteConfirmation(path, body, exportStats(exported, spec, p.Options, conversation))
 	}
 
 	return artifactResult{
@@ -544,16 +545,17 @@ func runExportTranscriptResult(ctx context.Context, p exportPayload) (Result, er
 			Bytes:          len(body),
 			Pipe:           p.Stdout && path == "",
 		},
-		Body:        body,
-		DefaultPath: path,
-		Pipe:        p.Stdout,
-		Text:        text,
-		InlineText:  string(body),
-		Tokens:      spec,
-		ExactTokens: exported.Tokens,
-		Requested:   requestedParams(p.Options),
-		Truncated:   exported.Truncated,
-		Original:    exported.Original,
+		Body:         body,
+		DefaultPath:  path,
+		Pipe:         p.Stdout,
+		Text:         text,
+		InlineText:   string(body),
+		Tokens:       spec,
+		ExactTokens:  exported.Tokens,
+		Requested:    requestedParams(p.Options),
+		Conversation: conversation,
+		Truncated:    exported.Truncated,
+		Original:     exported.Original,
 	}, nil
 }
 
@@ -767,22 +769,71 @@ func exportStats(
 	exported daemon.ExportResult,
 	spec *tokencount.Spec,
 	options conv.ExportOptions,
+	conversation []statPair,
 ) bodyStats {
 	result := artifactResult{
-		Payload:     nil,
-		Body:        exported.Body,
-		DefaultPath: "",
-		Pipe:        false,
-		Text:        "",
-		InlineText:  "",
-		Tokens:      spec,
-		ExactTokens: exported.Tokens,
-		Requested:   requestedParams(options),
-		Truncated:   exported.Truncated,
-		Original:    exported.Original,
+		Payload:      nil,
+		Body:         exported.Body,
+		DefaultPath:  "",
+		Pipe:         false,
+		Text:         "",
+		InlineText:   "",
+		Tokens:       spec,
+		ExactTokens:  exported.Tokens,
+		Requested:    requestedParams(options),
+		Conversation: conversation,
+		Truncated:    exported.Truncated,
+		Original:     exported.Original,
 	}
 
 	return resultStats(result, exported.Body)
+}
+
+func exportConversationStats(summary *conv.ExportSummary, tokenLimited bool) []statPair {
+	if summary == nil {
+		return nil
+	}
+
+	record := summary.Info.Record
+	pairs := []statPair{
+		{label: "conversation_id", value: record.ID},
+		{label: "provider", value: record.Provider.String()},
+	}
+	if record.NativeID != "" && record.NativeID != record.ID {
+		pairs = append(pairs, statPair{label: "native_id", value: record.NativeID})
+	}
+
+	for _, pair := range []statPair{
+		{label: "title", value: tsvField(record.Title)},
+		{label: "workspace_root", value: record.WorkspaceRoot},
+		{label: "model", value: record.Model},
+		{label: "created_at", value: formatTime(record.CreatedAt)},
+		{label: "updated_at", value: formatTime(record.UpdatedAt)},
+		{label: "last_message_at", value: formatTime(summary.LastMessageAt)},
+	} {
+		if pair.value != "" {
+			pairs = append(pairs, pair)
+		}
+	}
+
+	stats := summary.Info.Stats
+	pairs = append(
+		pairs,
+		statPair{label: "total_messages", value: strconv.Itoa(stats.TotalMessages)},
+		statPair{label: "total_tool_calls", value: strconv.Itoa(stats.ToolCallCount)},
+		statPair{label: "total_compactions", value: strconv.Itoa(summary.Info.CompactionCount)},
+	)
+	selected := summary.Selected
+	if selected.LineLimited || tokenLimited {
+		pairs = append(pairs, statPair{label: "selection", value: "before line and token limits"})
+	}
+
+	return append(
+		pairs,
+		statPair{label: "selected_messages", value: strconv.Itoa(selected.Messages)},
+		statPair{label: "selected_tool_calls", value: strconv.Itoa(selected.ToolCalls)},
+		statPair{label: "selected_compactions", value: strconv.Itoa(selected.Compactions)},
+	)
 }
 
 func requestedParams(options conv.ExportOptions) []statPair {

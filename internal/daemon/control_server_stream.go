@@ -332,13 +332,14 @@ func readExportAPIKey(
 	return value, nil
 }
 
-// ExportResult is an export body and its exact token count.
+// ExportResult contains the rendered body. A local export includes a summary.
 type ExportResult struct {
 	Body      []byte
 	Tokens    *tokencount.Estimate
 	Truncated bool
 	// Original is the size before the token cap, set only when Truncated.
 	Original *ExportSize
+	Summary  *conversation.ExportSummary
 }
 
 // ExportSize is the size of an export body. Tokens is zero without an exact
@@ -406,7 +407,13 @@ func capExportBodyTokens(
 ) (ExportResult, error) {
 	budget, err := parseExportBudget(ctx, maxTokens, record)
 	if err != nil {
-		return ExportResult{Body: nil, Tokens: nil, Truncated: false, Original: nil}, err
+		return ExportResult{
+			Body:      nil,
+			Tokens:    nil,
+			Truncated: false,
+			Original:  nil,
+			Summary:   nil,
+		}, err
 	}
 
 	spec := specForExport(record, tokenModel, cfg.settings)
@@ -468,6 +475,7 @@ func capExportBodyTokens(
 		Tokens:    nil,
 		Truncated: capped.Truncated,
 		Original:  original,
+		Summary:   nil,
 	}
 	if capped.ExactTokens > 0 {
 		result.Tokens = &tokencount.Estimate{

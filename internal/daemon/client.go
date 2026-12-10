@@ -631,7 +631,7 @@ func ExportTranscript(
 	conversationID string,
 	options conversation.ExportOptions,
 ) (ExportResult, error) {
-	empty := ExportResult{Body: nil, Tokens: nil, Truncated: false, Original: nil}
+	empty := ExportResult{Body: nil, Tokens: nil, Truncated: false, Original: nil, Summary: nil}
 	client, err := connectDaemon(ctx)
 	if err != nil {
 		return empty, err
@@ -698,7 +698,7 @@ func reassembleExportChunks(
 	ctx context.Context,
 	stream grpc.ServerStreamingClient[clydev1.ExportChunk],
 ) (ExportResult, error) {
-	result := ExportResult{Body: nil, Tokens: nil, Truncated: false, Original: nil}
+	result := ExportResult{Body: nil, Tokens: nil, Truncated: false, Original: nil, Summary: nil}
 
 	for {
 		chunk, err := stream.Recv()
@@ -723,6 +723,7 @@ func reassembleExportChunks(
 				Tokens:    nil,
 				Truncated: false,
 				Original:  nil,
+				Summary:   nil,
 			}, fmt.Errorf("receive export chunk: %w", err)
 		}
 
