@@ -2,6 +2,8 @@ module goodkind.io/clyde
 
 go 1.27.1
 
+toolchain go1.27.5
+
 require (
 	github.com/Masterminds/squirrel v1.5.4
 	github.com/andybalholm/brotli v1.2.8

@@ -1,20 +1,28 @@
 version: 2
 updates:
-  - package-ecosystem: "gomod"
-    directory: "/"
+  - package-ecosystem: gomod
+    directory: /
     schedule:
-      interval: "cron"
+      interval: cron
       cronjob: "0 6 * * *"
-      timezone: "America/Los_Angeles"
-    open-pull-requests-limit: 10
+      timezone: America/Los_Angeles
+    groups:
+      go-modules:
+        patterns:
+          - "*"
+    open-pull-requests-limit: 5
     reviewers:
-      - "agoodkind"
-  - package-ecosystem: "github-actions"
-    directory: "/"
+      - agoodkind
+  - package-ecosystem: github-actions
+    directory: /
     schedule:
-      interval: "cron"
+      interval: cron
       cronjob: "0 6 * * *"
-      timezone: "America/Los_Angeles"
-    open-pull-requests-limit: 10
+      timezone: America/Los_Angeles
+    groups:
+      actions:
+        patterns:
+          - "*"
+    open-pull-requests-limit: 3
     reviewers:
-      - "agoodkind"
+      - agoodkind
