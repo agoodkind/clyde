@@ -12,7 +12,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"github.com/mark3labs/mcp-go/mcp"
+	"github.com/mark3labs/mcp-go/v2/mcp"
 
 	"goodkind.io/clyde/internal/cli/clipboard"
 	"goodkind.io/clyde/internal/cli/output"

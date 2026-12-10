@@ -11,10 +11,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/openai/openai-go/v3"
-	"github.com/openai/openai-go/v3/option"
-	"github.com/openai/openai-go/v3/packages/respjson"
-	"github.com/openai/openai-go/v3/responses"
+	"github.com/openai/openai-go/v4"
+	"github.com/openai/openai-go/v4/option"
+	"github.com/openai/openai-go/v4/packages/respjson"
+	"github.com/openai/openai-go/v4/responses"
 
 	"goodkind.io/clyde/internal/adapter/anthropic"
 	anthropicbackend "goodkind.io/clyde/internal/adapter/anthropic/backend"
@@ -136,6 +136,7 @@ func newConformanceSDKClient(t *testing.T, baseURL string) openai.Client {
 
 	return openai.NewClient(
 		option.WithBaseURL(baseURL+"/v1/"),
+		option.WithUnsafeAllowHTTP(),
 		option.WithAPIKey("clyde-conformance"),
 		option.WithMaxRetries(0),
 		option.WithHTTPClient(&http.Client{Transport: transport}),
