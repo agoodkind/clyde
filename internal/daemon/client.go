@@ -631,7 +631,7 @@ func ExportTranscript(
 	conversationID string,
 	options conversation.ExportOptions,
 ) (ExportResult, error) {
-	empty := ExportResult{Body: nil, Tokens: nil, Truncated: false, Original: nil}
+	empty := ExportResult{Body: nil, Tokens: nil, Truncated: false, Original: nil, Summary: nil}
 	client, err := connectDaemon(ctx)
 	if err != nil {
 		return empty, err
@@ -698,7 +698,7 @@ func reassembleExportChunks(
 	ctx context.Context,
 	stream grpc.ServerStreamingClient[clydev1.ExportChunk],
 ) (ExportResult, error) {
-	result := ExportResult{Body: nil, Tokens: nil, Truncated: false, Original: nil}
+	result := ExportResult{Body: nil, Tokens: nil, Truncated: false, Original: nil, Summary: nil}
 
 	for {
 		chunk, err := stream.Recv()
@@ -723,11 +723,16 @@ func reassembleExportChunks(
 				Tokens:    nil,
 				Truncated: false,
 				Original:  nil,
+				Summary:   nil,
 			}, fmt.Errorf("receive export chunk: %w", err)
 		}
 
 		result.Body = append(result.Body, chunk.GetBody()...)
 		result.Truncated = result.Truncated || chunk.GetTruncated()
+		if summary := chunk.GetSummary(); summary != nil {
+			result.Summary = exportSummaryFromProto(summary)
+		}
+
 		if chunk.GetExactTokens() > 0 {
 			result.Tokens = &tokencount.Estimate{
 				Tokenizer: chunk.GetTokenizer(),
@@ -743,6 +748,24 @@ func reassembleExportChunks(
 				Tokens: int(chunk.GetOriginalTokens()),
 			}
 		}
+	}
+}
+
+func exportSummaryFromProto(wire *clydev1.ExportSummary) *conversation.ExportSummary {
+	var lastMessageAt time.Time
+	if wire.LastMessageAtUnix != nil {
+		lastMessageAt = time.Unix(wire.GetLastMessageAtUnix(), 0).UTC()
+	}
+
+	return &conversation.ExportSummary{
+		Info: conversationInfoFromProto(wire.GetInfo()),
+		Selected: conversation.ExportSelection{
+			Messages:    int(wire.GetSelectedMessages()),
+			ToolCalls:   int(wire.GetSelectedToolCalls()),
+			Compactions: int(wire.GetSelectedCompactions()),
+			LineLimited: wire.GetLineLimited(),
+		},
+		LastMessageAt: lastMessageAt,
 	}
 }
 

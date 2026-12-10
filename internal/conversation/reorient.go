@@ -185,6 +185,7 @@ func (idx *Index) renderReorientSnapshot(
 			Content:      content,
 			Compaction:   CompactionExportOptions{IncludeSelector: selector, FullHistory: false},
 		},
+		nil,
 	)
 	if err != nil {
 		return reorientSnapshot{}, err

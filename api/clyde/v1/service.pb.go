@@ -2101,8 +2101,10 @@ type ExportChunk struct {
 	OriginalChars  int64                  `protobuf:"varint,6,opt,name=original_chars,json=originalChars,proto3" json:"original_chars,omitempty"`
 	OriginalBytes  int64                  `protobuf:"varint,7,opt,name=original_bytes,json=originalBytes,proto3" json:"original_bytes,omitempty"`
 	OriginalTokens int64                  `protobuf:"varint,8,opt,name=original_tokens,json=originalTokens,proto3" json:"original_tokens,omitempty"`
-	unknownFields  protoimpl.UnknownFields
-	sizeCache      protoimpl.SizeCache
+	// The final chunk includes the summary, even when the body is empty.
+	Summary       *ExportSummary `protobuf:"bytes,9,opt,name=summary,proto3" json:"summary,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *ExportChunk) Reset() {
@@ -2191,6 +2193,97 @@ func (x *ExportChunk) GetOriginalTokens() int64 {
 	return 0
 }
 
+func (x *ExportChunk) GetSummary() *ExportSummary {
+	if x != nil {
+		return x.Summary
+	}
+	return nil
+}
+
+type ExportSummary struct {
+	state               protoimpl.MessageState       `protogen:"open.v1"`
+	Info                *GetConversationInfoResponse `protobuf:"bytes,1,opt,name=info,proto3" json:"info,omitempty"`
+	SelectedMessages    int64                        `protobuf:"varint,2,opt,name=selected_messages,json=selectedMessages,proto3" json:"selected_messages,omitempty"`
+	SelectedToolCalls   int64                        `protobuf:"varint,3,opt,name=selected_tool_calls,json=selectedToolCalls,proto3" json:"selected_tool_calls,omitempty"`
+	SelectedCompactions int64                        `protobuf:"varint,4,opt,name=selected_compactions,json=selectedCompactions,proto3" json:"selected_compactions,omitempty"`
+	LineLimited         bool                         `protobuf:"varint,5,opt,name=line_limited,json=lineLimited,proto3" json:"line_limited,omitempty"`
+	LastMessageAtUnix   *int64                       `protobuf:"varint,6,opt,name=last_message_at_unix,json=lastMessageAtUnix,proto3,oneof" json:"last_message_at_unix,omitempty"`
+	unknownFields       protoimpl.UnknownFields
+	sizeCache           protoimpl.SizeCache
+}
+
+func (x *ExportSummary) Reset() {
+	*x = ExportSummary{}
+	mi := &file_clyde_v1_daemon_service_proto_msgTypes[26]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ExportSummary) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ExportSummary) ProtoMessage() {}
+
+func (x *ExportSummary) ProtoReflect() protoreflect.Message {
+	mi := &file_clyde_v1_daemon_service_proto_msgTypes[26]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ExportSummary.ProtoReflect.Descriptor instead.
+func (*ExportSummary) Descriptor() ([]byte, []int) {
+	return file_clyde_v1_daemon_service_proto_rawDescGZIP(), []int{26}
+}
+
+func (x *ExportSummary) GetInfo() *GetConversationInfoResponse {
+	if x != nil {
+		return x.Info
+	}
+	return nil
+}
+
+func (x *ExportSummary) GetSelectedMessages() int64 {
+	if x != nil {
+		return x.SelectedMessages
+	}
+	return 0
+}
+
+func (x *ExportSummary) GetSelectedToolCalls() int64 {
+	if x != nil {
+		return x.SelectedToolCalls
+	}
+	return 0
+}
+
+func (x *ExportSummary) GetSelectedCompactions() int64 {
+	if x != nil {
+		return x.SelectedCompactions
+	}
+	return 0
+}
+
+func (x *ExportSummary) GetLineLimited() bool {
+	if x != nil {
+		return x.LineLimited
+	}
+	return false
+}
+
+func (x *ExportSummary) GetLastMessageAtUnix() int64 {
+	if x != nil && x.LastMessageAtUnix != nil {
+		return *x.LastMessageAtUnix
+	}
+	return 0
+}
+
 type GetConversationContextRequest struct {
 	state          protoimpl.MessageState `protogen:"open.v1"`
 	ConversationId string                 `protobuf:"bytes,1,opt,name=conversation_id,json=conversationId,proto3" json:"conversation_id,omitempty"`
@@ -2210,7 +2303,7 @@ type GetConversationContextRequest struct {
 
 func (x *GetConversationContextRequest) Reset() {
 	*x = GetConversationContextRequest{}
-	mi := &file_clyde_v1_daemon_service_proto_msgTypes[26]
+	mi := &file_clyde_v1_daemon_service_proto_msgTypes[27]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2222,7 +2315,7 @@ func (x *GetConversationContextRequest) String() string {
 func (*GetConversationContextRequest) ProtoMessage() {}
 
 func (x *GetConversationContextRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_clyde_v1_daemon_service_proto_msgTypes[26]
+	mi := &file_clyde_v1_daemon_service_proto_msgTypes[27]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2235,7 +2328,7 @@ func (x *GetConversationContextRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetConversationContextRequest.ProtoReflect.Descriptor instead.
 func (*GetConversationContextRequest) Descriptor() ([]byte, []int) {
-	return file_clyde_v1_daemon_service_proto_rawDescGZIP(), []int{26}
+	return file_clyde_v1_daemon_service_proto_rawDescGZIP(), []int{27}
 }
 
 func (x *GetConversationContextRequest) GetConversationId() string {
@@ -2316,7 +2409,7 @@ type SearchConversationsRequest struct {
 
 func (x *SearchConversationsRequest) Reset() {
 	*x = SearchConversationsRequest{}
-	mi := &file_clyde_v1_daemon_service_proto_msgTypes[27]
+	mi := &file_clyde_v1_daemon_service_proto_msgTypes[28]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2328,7 +2421,7 @@ func (x *SearchConversationsRequest) String() string {
 func (*SearchConversationsRequest) ProtoMessage() {}
 
 func (x *SearchConversationsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_clyde_v1_daemon_service_proto_msgTypes[27]
+	mi := &file_clyde_v1_daemon_service_proto_msgTypes[28]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2341,7 +2434,7 @@ func (x *SearchConversationsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SearchConversationsRequest.ProtoReflect.Descriptor instead.
 func (*SearchConversationsRequest) Descriptor() ([]byte, []int) {
-	return file_clyde_v1_daemon_service_proto_rawDescGZIP(), []int{27}
+	return file_clyde_v1_daemon_service_proto_rawDescGZIP(), []int{28}
 }
 
 func (x *SearchConversationsRequest) GetQuery() string {
@@ -2475,7 +2568,7 @@ type ConversationSearchMatch struct {
 
 func (x *ConversationSearchMatch) Reset() {
 	*x = ConversationSearchMatch{}
-	mi := &file_clyde_v1_daemon_service_proto_msgTypes[28]
+	mi := &file_clyde_v1_daemon_service_proto_msgTypes[29]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2487,7 +2580,7 @@ func (x *ConversationSearchMatch) String() string {
 func (*ConversationSearchMatch) ProtoMessage() {}
 
 func (x *ConversationSearchMatch) ProtoReflect() protoreflect.Message {
-	mi := &file_clyde_v1_daemon_service_proto_msgTypes[28]
+	mi := &file_clyde_v1_daemon_service_proto_msgTypes[29]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2500,7 +2593,7 @@ func (x *ConversationSearchMatch) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ConversationSearchMatch.ProtoReflect.Descriptor instead.
 func (*ConversationSearchMatch) Descriptor() ([]byte, []int) {
-	return file_clyde_v1_daemon_service_proto_rawDescGZIP(), []int{28}
+	return file_clyde_v1_daemon_service_proto_rawDescGZIP(), []int{29}
 }
 
 func (x *ConversationSearchMatch) GetConversation() *ConversationRecord {
@@ -2585,7 +2678,7 @@ type SearchFacetCount struct {
 
 func (x *SearchFacetCount) Reset() {
 	*x = SearchFacetCount{}
-	mi := &file_clyde_v1_daemon_service_proto_msgTypes[29]
+	mi := &file_clyde_v1_daemon_service_proto_msgTypes[30]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2597,7 +2690,7 @@ func (x *SearchFacetCount) String() string {
 func (*SearchFacetCount) ProtoMessage() {}
 
 func (x *SearchFacetCount) ProtoReflect() protoreflect.Message {
-	mi := &file_clyde_v1_daemon_service_proto_msgTypes[29]
+	mi := &file_clyde_v1_daemon_service_proto_msgTypes[30]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2610,7 +2703,7 @@ func (x *SearchFacetCount) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SearchFacetCount.ProtoReflect.Descriptor instead.
 func (*SearchFacetCount) Descriptor() ([]byte, []int) {
-	return file_clyde_v1_daemon_service_proto_rawDescGZIP(), []int{29}
+	return file_clyde_v1_daemon_service_proto_rawDescGZIP(), []int{30}
 }
 
 func (x *SearchFacetCount) GetValue() string {
@@ -2640,7 +2733,7 @@ type SearchFacets struct {
 
 func (x *SearchFacets) Reset() {
 	*x = SearchFacets{}
-	mi := &file_clyde_v1_daemon_service_proto_msgTypes[30]
+	mi := &file_clyde_v1_daemon_service_proto_msgTypes[31]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2652,7 +2745,7 @@ func (x *SearchFacets) String() string {
 func (*SearchFacets) ProtoMessage() {}
 
 func (x *SearchFacets) ProtoReflect() protoreflect.Message {
-	mi := &file_clyde_v1_daemon_service_proto_msgTypes[30]
+	mi := &file_clyde_v1_daemon_service_proto_msgTypes[31]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2665,7 +2758,7 @@ func (x *SearchFacets) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SearchFacets.ProtoReflect.Descriptor instead.
 func (*SearchFacets) Descriptor() ([]byte, []int) {
-	return file_clyde_v1_daemon_service_proto_rawDescGZIP(), []int{30}
+	return file_clyde_v1_daemon_service_proto_rawDescGZIP(), []int{31}
 }
 
 func (x *SearchFacets) GetWorkspaces() []*SearchFacetCount {
@@ -2704,7 +2797,7 @@ type SemanticSearchFreshness struct {
 
 func (x *SemanticSearchFreshness) Reset() {
 	*x = SemanticSearchFreshness{}
-	mi := &file_clyde_v1_daemon_service_proto_msgTypes[31]
+	mi := &file_clyde_v1_daemon_service_proto_msgTypes[32]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2716,7 +2809,7 @@ func (x *SemanticSearchFreshness) String() string {
 func (*SemanticSearchFreshness) ProtoMessage() {}
 
 func (x *SemanticSearchFreshness) ProtoReflect() protoreflect.Message {
-	mi := &file_clyde_v1_daemon_service_proto_msgTypes[31]
+	mi := &file_clyde_v1_daemon_service_proto_msgTypes[32]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2729,7 +2822,7 @@ func (x *SemanticSearchFreshness) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SemanticSearchFreshness.ProtoReflect.Descriptor instead.
 func (*SemanticSearchFreshness) Descriptor() ([]byte, []int) {
-	return file_clyde_v1_daemon_service_proto_rawDescGZIP(), []int{31}
+	return file_clyde_v1_daemon_service_proto_rawDescGZIP(), []int{32}
 }
 
 func (x *SemanticSearchFreshness) GetManifest() int64 {
@@ -2779,7 +2872,7 @@ type FilterStage struct {
 
 func (x *FilterStage) Reset() {
 	*x = FilterStage{}
-	mi := &file_clyde_v1_daemon_service_proto_msgTypes[32]
+	mi := &file_clyde_v1_daemon_service_proto_msgTypes[33]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2791,7 +2884,7 @@ func (x *FilterStage) String() string {
 func (*FilterStage) ProtoMessage() {}
 
 func (x *FilterStage) ProtoReflect() protoreflect.Message {
-	mi := &file_clyde_v1_daemon_service_proto_msgTypes[32]
+	mi := &file_clyde_v1_daemon_service_proto_msgTypes[33]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2804,7 +2897,7 @@ func (x *FilterStage) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use FilterStage.ProtoReflect.Descriptor instead.
 func (*FilterStage) Descriptor() ([]byte, []int) {
-	return file_clyde_v1_daemon_service_proto_rawDescGZIP(), []int{32}
+	return file_clyde_v1_daemon_service_proto_rawDescGZIP(), []int{33}
 }
 
 func (x *FilterStage) GetName() string {
@@ -2831,7 +2924,7 @@ type FilterAccounting struct {
 
 func (x *FilterAccounting) Reset() {
 	*x = FilterAccounting{}
-	mi := &file_clyde_v1_daemon_service_proto_msgTypes[33]
+	mi := &file_clyde_v1_daemon_service_proto_msgTypes[34]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2843,7 +2936,7 @@ func (x *FilterAccounting) String() string {
 func (*FilterAccounting) ProtoMessage() {}
 
 func (x *FilterAccounting) ProtoReflect() protoreflect.Message {
-	mi := &file_clyde_v1_daemon_service_proto_msgTypes[33]
+	mi := &file_clyde_v1_daemon_service_proto_msgTypes[34]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2856,7 +2949,7 @@ func (x *FilterAccounting) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use FilterAccounting.ProtoReflect.Descriptor instead.
 func (*FilterAccounting) Descriptor() ([]byte, []int) {
-	return file_clyde_v1_daemon_service_proto_rawDescGZIP(), []int{33}
+	return file_clyde_v1_daemon_service_proto_rawDescGZIP(), []int{34}
 }
 
 func (x *FilterAccounting) GetStages() []*FilterStage {
@@ -2888,7 +2981,7 @@ type SearchConversationsResponse struct {
 
 func (x *SearchConversationsResponse) Reset() {
 	*x = SearchConversationsResponse{}
-	mi := &file_clyde_v1_daemon_service_proto_msgTypes[34]
+	mi := &file_clyde_v1_daemon_service_proto_msgTypes[35]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2900,7 +2993,7 @@ func (x *SearchConversationsResponse) String() string {
 func (*SearchConversationsResponse) ProtoMessage() {}
 
 func (x *SearchConversationsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_clyde_v1_daemon_service_proto_msgTypes[34]
+	mi := &file_clyde_v1_daemon_service_proto_msgTypes[35]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2913,7 +3006,7 @@ func (x *SearchConversationsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SearchConversationsResponse.ProtoReflect.Descriptor instead.
 func (*SearchConversationsResponse) Descriptor() ([]byte, []int) {
-	return file_clyde_v1_daemon_service_proto_rawDescGZIP(), []int{34}
+	return file_clyde_v1_daemon_service_proto_rawDescGZIP(), []int{35}
 }
 
 func (x *SearchConversationsResponse) GetMatches() []*ConversationSearchMatch {
@@ -3015,7 +3108,7 @@ type ConversationInfoStats struct {
 
 func (x *ConversationInfoStats) Reset() {
 	*x = ConversationInfoStats{}
-	mi := &file_clyde_v1_daemon_service_proto_msgTypes[35]
+	mi := &file_clyde_v1_daemon_service_proto_msgTypes[36]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3027,7 +3120,7 @@ func (x *ConversationInfoStats) String() string {
 func (*ConversationInfoStats) ProtoMessage() {}
 
 func (x *ConversationInfoStats) ProtoReflect() protoreflect.Message {
-	mi := &file_clyde_v1_daemon_service_proto_msgTypes[35]
+	mi := &file_clyde_v1_daemon_service_proto_msgTypes[36]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3040,7 +3133,7 @@ func (x *ConversationInfoStats) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ConversationInfoStats.ProtoReflect.Descriptor instead.
 func (*ConversationInfoStats) Descriptor() ([]byte, []int) {
-	return file_clyde_v1_daemon_service_proto_rawDescGZIP(), []int{35}
+	return file_clyde_v1_daemon_service_proto_rawDescGZIP(), []int{36}
 }
 
 func (x *ConversationInfoStats) GetTotalMessages() int64 {
@@ -3110,7 +3203,7 @@ type ConversationCompactionSegment struct {
 
 func (x *ConversationCompactionSegment) Reset() {
 	*x = ConversationCompactionSegment{}
-	mi := &file_clyde_v1_daemon_service_proto_msgTypes[36]
+	mi := &file_clyde_v1_daemon_service_proto_msgTypes[37]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3122,7 +3215,7 @@ func (x *ConversationCompactionSegment) String() string {
 func (*ConversationCompactionSegment) ProtoMessage() {}
 
 func (x *ConversationCompactionSegment) ProtoReflect() protoreflect.Message {
-	mi := &file_clyde_v1_daemon_service_proto_msgTypes[36]
+	mi := &file_clyde_v1_daemon_service_proto_msgTypes[37]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3135,7 +3228,7 @@ func (x *ConversationCompactionSegment) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ConversationCompactionSegment.ProtoReflect.Descriptor instead.
 func (*ConversationCompactionSegment) Descriptor() ([]byte, []int) {
-	return file_clyde_v1_daemon_service_proto_rawDescGZIP(), []int{36}
+	return file_clyde_v1_daemon_service_proto_rawDescGZIP(), []int{37}
 }
 
 func (x *ConversationCompactionSegment) GetIndex() int64 {
@@ -3220,7 +3313,7 @@ type GetConversationInfoResponse struct {
 
 func (x *GetConversationInfoResponse) Reset() {
 	*x = GetConversationInfoResponse{}
-	mi := &file_clyde_v1_daemon_service_proto_msgTypes[37]
+	mi := &file_clyde_v1_daemon_service_proto_msgTypes[38]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3232,7 +3325,7 @@ func (x *GetConversationInfoResponse) String() string {
 func (*GetConversationInfoResponse) ProtoMessage() {}
 
 func (x *GetConversationInfoResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_clyde_v1_daemon_service_proto_msgTypes[37]
+	mi := &file_clyde_v1_daemon_service_proto_msgTypes[38]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3245,7 +3338,7 @@ func (x *GetConversationInfoResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetConversationInfoResponse.ProtoReflect.Descriptor instead.
 func (*GetConversationInfoResponse) Descriptor() ([]byte, []int) {
-	return file_clyde_v1_daemon_service_proto_rawDescGZIP(), []int{37}
+	return file_clyde_v1_daemon_service_proto_rawDescGZIP(), []int{38}
 }
 
 func (x *GetConversationInfoResponse) GetConversation() *ConversationRecord {
@@ -3289,7 +3382,7 @@ type ResolveConversationRequestRequest struct {
 
 func (x *ResolveConversationRequestRequest) Reset() {
 	*x = ResolveConversationRequestRequest{}
-	mi := &file_clyde_v1_daemon_service_proto_msgTypes[38]
+	mi := &file_clyde_v1_daemon_service_proto_msgTypes[39]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3301,7 +3394,7 @@ func (x *ResolveConversationRequestRequest) String() string {
 func (*ResolveConversationRequestRequest) ProtoMessage() {}
 
 func (x *ResolveConversationRequestRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_clyde_v1_daemon_service_proto_msgTypes[38]
+	mi := &file_clyde_v1_daemon_service_proto_msgTypes[39]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3314,7 +3407,7 @@ func (x *ResolveConversationRequestRequest) ProtoReflect() protoreflect.Message 
 
 // Deprecated: Use ResolveConversationRequestRequest.ProtoReflect.Descriptor instead.
 func (*ResolveConversationRequestRequest) Descriptor() ([]byte, []int) {
-	return file_clyde_v1_daemon_service_proto_rawDescGZIP(), []int{38}
+	return file_clyde_v1_daemon_service_proto_rawDescGZIP(), []int{39}
 }
 
 func (x *ResolveConversationRequestRequest) GetRequestId() string {
@@ -3345,7 +3438,7 @@ type ResolveConversationRequestResponse struct {
 
 func (x *ResolveConversationRequestResponse) Reset() {
 	*x = ResolveConversationRequestResponse{}
-	mi := &file_clyde_v1_daemon_service_proto_msgTypes[39]
+	mi := &file_clyde_v1_daemon_service_proto_msgTypes[40]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3357,7 +3450,7 @@ func (x *ResolveConversationRequestResponse) String() string {
 func (*ResolveConversationRequestResponse) ProtoMessage() {}
 
 func (x *ResolveConversationRequestResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_clyde_v1_daemon_service_proto_msgTypes[39]
+	mi := &file_clyde_v1_daemon_service_proto_msgTypes[40]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3370,7 +3463,7 @@ func (x *ResolveConversationRequestResponse) ProtoReflect() protoreflect.Message
 
 // Deprecated: Use ResolveConversationRequestResponse.ProtoReflect.Descriptor instead.
 func (*ResolveConversationRequestResponse) Descriptor() ([]byte, []int) {
-	return file_clyde_v1_daemon_service_proto_rawDescGZIP(), []int{39}
+	return file_clyde_v1_daemon_service_proto_rawDescGZIP(), []int{40}
 }
 
 func (x *ResolveConversationRequestResponse) GetRequestId() string {
@@ -3435,7 +3528,7 @@ type ReorientConversationRequest struct {
 
 func (x *ReorientConversationRequest) Reset() {
 	*x = ReorientConversationRequest{}
-	mi := &file_clyde_v1_daemon_service_proto_msgTypes[40]
+	mi := &file_clyde_v1_daemon_service_proto_msgTypes[41]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3447,7 +3540,7 @@ func (x *ReorientConversationRequest) String() string {
 func (*ReorientConversationRequest) ProtoMessage() {}
 
 func (x *ReorientConversationRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_clyde_v1_daemon_service_proto_msgTypes[40]
+	mi := &file_clyde_v1_daemon_service_proto_msgTypes[41]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3460,7 +3553,7 @@ func (x *ReorientConversationRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ReorientConversationRequest.ProtoReflect.Descriptor instead.
 func (*ReorientConversationRequest) Descriptor() ([]byte, []int) {
-	return file_clyde_v1_daemon_service_proto_rawDescGZIP(), []int{40}
+	return file_clyde_v1_daemon_service_proto_rawDescGZIP(), []int{41}
 }
 
 func (x *ReorientConversationRequest) GetConversationId() string {
@@ -3524,7 +3617,7 @@ type ReorientConversationRef struct {
 
 func (x *ReorientConversationRef) Reset() {
 	*x = ReorientConversationRef{}
-	mi := &file_clyde_v1_daemon_service_proto_msgTypes[41]
+	mi := &file_clyde_v1_daemon_service_proto_msgTypes[42]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3536,7 +3629,7 @@ func (x *ReorientConversationRef) String() string {
 func (*ReorientConversationRef) ProtoMessage() {}
 
 func (x *ReorientConversationRef) ProtoReflect() protoreflect.Message {
-	mi := &file_clyde_v1_daemon_service_proto_msgTypes[41]
+	mi := &file_clyde_v1_daemon_service_proto_msgTypes[42]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3549,7 +3642,7 @@ func (x *ReorientConversationRef) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ReorientConversationRef.ProtoReflect.Descriptor instead.
 func (*ReorientConversationRef) Descriptor() ([]byte, []int) {
-	return file_clyde_v1_daemon_service_proto_rawDescGZIP(), []int{41}
+	return file_clyde_v1_daemon_service_proto_rawDescGZIP(), []int{42}
 }
 
 func (x *ReorientConversationRef) GetId() string {
@@ -3608,7 +3701,7 @@ type ReorientConversationResponse struct {
 
 func (x *ReorientConversationResponse) Reset() {
 	*x = ReorientConversationResponse{}
-	mi := &file_clyde_v1_daemon_service_proto_msgTypes[42]
+	mi := &file_clyde_v1_daemon_service_proto_msgTypes[43]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3620,7 +3713,7 @@ func (x *ReorientConversationResponse) String() string {
 func (*ReorientConversationResponse) ProtoMessage() {}
 
 func (x *ReorientConversationResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_clyde_v1_daemon_service_proto_msgTypes[42]
+	mi := &file_clyde_v1_daemon_service_proto_msgTypes[43]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3633,7 +3726,7 @@ func (x *ReorientConversationResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ReorientConversationResponse.ProtoReflect.Descriptor instead.
 func (*ReorientConversationResponse) Descriptor() ([]byte, []int) {
-	return file_clyde_v1_daemon_service_proto_rawDescGZIP(), []int{42}
+	return file_clyde_v1_daemon_service_proto_rawDescGZIP(), []int{43}
 }
 
 func (x *ReorientConversationResponse) GetCurrentConversation() *ReorientConversationRef {
@@ -3743,7 +3836,7 @@ type ExportTranscriptRequest struct {
 
 func (x *ExportTranscriptRequest) Reset() {
 	*x = ExportTranscriptRequest{}
-	mi := &file_clyde_v1_daemon_service_proto_msgTypes[43]
+	mi := &file_clyde_v1_daemon_service_proto_msgTypes[44]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3755,7 +3848,7 @@ func (x *ExportTranscriptRequest) String() string {
 func (*ExportTranscriptRequest) ProtoMessage() {}
 
 func (x *ExportTranscriptRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_clyde_v1_daemon_service_proto_msgTypes[43]
+	mi := &file_clyde_v1_daemon_service_proto_msgTypes[44]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3768,7 +3861,7 @@ func (x *ExportTranscriptRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ExportTranscriptRequest.ProtoReflect.Descriptor instead.
 func (*ExportTranscriptRequest) Descriptor() ([]byte, []int) {
-	return file_clyde_v1_daemon_service_proto_rawDescGZIP(), []int{43}
+	return file_clyde_v1_daemon_service_proto_rawDescGZIP(), []int{44}
 }
 
 func (x *ExportTranscriptRequest) GetConversationId() string {
@@ -3916,7 +4009,7 @@ type ConversationLineage struct {
 
 func (x *ConversationLineage) Reset() {
 	*x = ConversationLineage{}
-	mi := &file_clyde_v1_daemon_service_proto_msgTypes[44]
+	mi := &file_clyde_v1_daemon_service_proto_msgTypes[45]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3928,7 +4021,7 @@ func (x *ConversationLineage) String() string {
 func (*ConversationLineage) ProtoMessage() {}
 
 func (x *ConversationLineage) ProtoReflect() protoreflect.Message {
-	mi := &file_clyde_v1_daemon_service_proto_msgTypes[44]
+	mi := &file_clyde_v1_daemon_service_proto_msgTypes[45]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3941,7 +4034,7 @@ func (x *ConversationLineage) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ConversationLineage.ProtoReflect.Descriptor instead.
 func (*ConversationLineage) Descriptor() ([]byte, []int) {
-	return file_clyde_v1_daemon_service_proto_rawDescGZIP(), []int{44}
+	return file_clyde_v1_daemon_service_proto_rawDescGZIP(), []int{45}
 }
 
 func (x *ConversationLineage) GetKind() string {
@@ -4001,7 +4094,7 @@ type ConversationRecord struct {
 
 func (x *ConversationRecord) Reset() {
 	*x = ConversationRecord{}
-	mi := &file_clyde_v1_daemon_service_proto_msgTypes[45]
+	mi := &file_clyde_v1_daemon_service_proto_msgTypes[46]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4013,7 +4106,7 @@ func (x *ConversationRecord) String() string {
 func (*ConversationRecord) ProtoMessage() {}
 
 func (x *ConversationRecord) ProtoReflect() protoreflect.Message {
-	mi := &file_clyde_v1_daemon_service_proto_msgTypes[45]
+	mi := &file_clyde_v1_daemon_service_proto_msgTypes[46]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4026,7 +4119,7 @@ func (x *ConversationRecord) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ConversationRecord.ProtoReflect.Descriptor instead.
 func (*ConversationRecord) Descriptor() ([]byte, []int) {
-	return file_clyde_v1_daemon_service_proto_rawDescGZIP(), []int{45}
+	return file_clyde_v1_daemon_service_proto_rawDescGZIP(), []int{46}
 }
 
 func (x *ConversationRecord) GetId() string {
@@ -4156,7 +4249,7 @@ type ListConversationsResponse struct {
 
 func (x *ListConversationsResponse) Reset() {
 	*x = ListConversationsResponse{}
-	mi := &file_clyde_v1_daemon_service_proto_msgTypes[46]
+	mi := &file_clyde_v1_daemon_service_proto_msgTypes[47]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4168,7 +4261,7 @@ func (x *ListConversationsResponse) String() string {
 func (*ListConversationsResponse) ProtoMessage() {}
 
 func (x *ListConversationsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_clyde_v1_daemon_service_proto_msgTypes[46]
+	mi := &file_clyde_v1_daemon_service_proto_msgTypes[47]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4181,7 +4274,7 @@ func (x *ListConversationsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListConversationsResponse.ProtoReflect.Descriptor instead.
 func (*ListConversationsResponse) Descriptor() ([]byte, []int) {
-	return file_clyde_v1_daemon_service_proto_rawDescGZIP(), []int{46}
+	return file_clyde_v1_daemon_service_proto_rawDescGZIP(), []int{47}
 }
 
 func (x *ListConversationsResponse) GetConversations() []*ConversationRecord {
@@ -4248,7 +4341,7 @@ type SemanticStatus struct {
 
 func (x *SemanticStatus) Reset() {
 	*x = SemanticStatus{}
-	mi := &file_clyde_v1_daemon_service_proto_msgTypes[47]
+	mi := &file_clyde_v1_daemon_service_proto_msgTypes[48]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4260,7 +4353,7 @@ func (x *SemanticStatus) String() string {
 func (*SemanticStatus) ProtoMessage() {}
 
 func (x *SemanticStatus) ProtoReflect() protoreflect.Message {
-	mi := &file_clyde_v1_daemon_service_proto_msgTypes[47]
+	mi := &file_clyde_v1_daemon_service_proto_msgTypes[48]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4273,7 +4366,7 @@ func (x *SemanticStatus) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SemanticStatus.ProtoReflect.Descriptor instead.
 func (*SemanticStatus) Descriptor() ([]byte, []int) {
-	return file_clyde_v1_daemon_service_proto_rawDescGZIP(), []int{47}
+	return file_clyde_v1_daemon_service_proto_rawDescGZIP(), []int{48}
 }
 
 func (x *SemanticStatus) GetIngestionEnabled() bool {
@@ -4336,7 +4429,7 @@ type BoundListenerStatus struct {
 
 func (x *BoundListenerStatus) Reset() {
 	*x = BoundListenerStatus{}
-	mi := &file_clyde_v1_daemon_service_proto_msgTypes[48]
+	mi := &file_clyde_v1_daemon_service_proto_msgTypes[49]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4348,7 +4441,7 @@ func (x *BoundListenerStatus) String() string {
 func (*BoundListenerStatus) ProtoMessage() {}
 
 func (x *BoundListenerStatus) ProtoReflect() protoreflect.Message {
-	mi := &file_clyde_v1_daemon_service_proto_msgTypes[48]
+	mi := &file_clyde_v1_daemon_service_proto_msgTypes[49]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4361,7 +4454,7 @@ func (x *BoundListenerStatus) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use BoundListenerStatus.ProtoReflect.Descriptor instead.
 func (*BoundListenerStatus) Descriptor() ([]byte, []int) {
-	return file_clyde_v1_daemon_service_proto_rawDescGZIP(), []int{48}
+	return file_clyde_v1_daemon_service_proto_rawDescGZIP(), []int{49}
 }
 
 func (x *BoundListenerStatus) GetName() string {
@@ -4399,7 +4492,7 @@ type GetDaemonStatusResponse struct {
 
 func (x *GetDaemonStatusResponse) Reset() {
 	*x = GetDaemonStatusResponse{}
-	mi := &file_clyde_v1_daemon_service_proto_msgTypes[49]
+	mi := &file_clyde_v1_daemon_service_proto_msgTypes[50]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4411,7 +4504,7 @@ func (x *GetDaemonStatusResponse) String() string {
 func (*GetDaemonStatusResponse) ProtoMessage() {}
 
 func (x *GetDaemonStatusResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_clyde_v1_daemon_service_proto_msgTypes[49]
+	mi := &file_clyde_v1_daemon_service_proto_msgTypes[50]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4424,7 +4517,7 @@ func (x *GetDaemonStatusResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetDaemonStatusResponse.ProtoReflect.Descriptor instead.
 func (*GetDaemonStatusResponse) Descriptor() ([]byte, []int) {
-	return file_clyde_v1_daemon_service_proto_rawDescGZIP(), []int{49}
+	return file_clyde_v1_daemon_service_proto_rawDescGZIP(), []int{50}
 }
 
 func (x *GetDaemonStatusResponse) GetSemantic() *SemanticStatus {
@@ -4481,7 +4574,7 @@ type StatusMetric struct {
 
 func (x *StatusMetric) Reset() {
 	*x = StatusMetric{}
-	mi := &file_clyde_v1_daemon_service_proto_msgTypes[50]
+	mi := &file_clyde_v1_daemon_service_proto_msgTypes[51]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4493,7 +4586,7 @@ func (x *StatusMetric) String() string {
 func (*StatusMetric) ProtoMessage() {}
 
 func (x *StatusMetric) ProtoReflect() protoreflect.Message {
-	mi := &file_clyde_v1_daemon_service_proto_msgTypes[50]
+	mi := &file_clyde_v1_daemon_service_proto_msgTypes[51]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4506,7 +4599,7 @@ func (x *StatusMetric) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use StatusMetric.ProtoReflect.Descriptor instead.
 func (*StatusMetric) Descriptor() ([]byte, []int) {
-	return file_clyde_v1_daemon_service_proto_rawDescGZIP(), []int{50}
+	return file_clyde_v1_daemon_service_proto_rawDescGZIP(), []int{51}
 }
 
 func (x *StatusMetric) GetName() string {
@@ -4753,7 +4846,7 @@ const file_clyde_v1_daemon_service_proto_rawDesc = "" +
 	"\x1aGetConversationInfoRequest\x12'\n" +
 	"\x0fconversation_id\x18\x01 \x01(\tR\x0econversationId\"'\n" +
 	"\x11ConversationChunk\x12\x12\n" +
-	"\x04text\x18\x01 \x01(\fR\x04text\"\x9e\x02\n" +
+	"\x04text\x18\x01 \x01(\fR\x04text\"\xd1\x02\n" +
 	"\vExportChunk\x12\x12\n" +
 	"\x04body\x18\x01 \x01(\fR\x04body\x12!\n" +
 	"\fexact_tokens\x18\x02 \x01(\x03R\vexactTokens\x12\x1c\n" +
@@ -4762,7 +4855,16 @@ const file_clyde_v1_daemon_service_proto_rawDesc = "" +
 	"\x0eoriginal_lines\x18\x05 \x01(\x03R\roriginalLines\x12%\n" +
 	"\x0eoriginal_chars\x18\x06 \x01(\x03R\roriginalChars\x12%\n" +
 	"\x0eoriginal_bytes\x18\a \x01(\x03R\roriginalBytes\x12'\n" +
-	"\x0foriginal_tokens\x18\b \x01(\x03R\x0eoriginalTokens\"\xd8\x01\n" +
+	"\x0foriginal_tokens\x18\b \x01(\x03R\x0eoriginalTokens\x121\n" +
+	"\asummary\x18\t \x01(\v2\x17.clyde.v1.ExportSummaryR\asummary\"\xcc\x02\n" +
+	"\rExportSummary\x129\n" +
+	"\x04info\x18\x01 \x01(\v2%.clyde.v1.GetConversationInfoResponseR\x04info\x12+\n" +
+	"\x11selected_messages\x18\x02 \x01(\x03R\x10selectedMessages\x12.\n" +
+	"\x13selected_tool_calls\x18\x03 \x01(\x03R\x11selectedToolCalls\x121\n" +
+	"\x14selected_compactions\x18\x04 \x01(\x03R\x13selectedCompactions\x12!\n" +
+	"\fline_limited\x18\x05 \x01(\bR\vlineLimited\x124\n" +
+	"\x14last_message_at_unix\x18\x06 \x01(\x03H\x00R\x11lastMessageAtUnix\x88\x01\x01B\x17\n" +
+	"\x15_last_message_at_unix\"\xd8\x01\n" +
 	"\x1dGetConversationContextRequest\x12'\n" +
 	"\x0fconversation_id\x18\x01 \x01(\tR\x0econversationId\x12\x1c\n" +
 	"\ttimestamp\x18\x02 \x01(\tR\ttimestamp\x12#\n" +
@@ -5066,7 +5168,7 @@ func file_clyde_v1_daemon_service_proto_rawDescGZIP() []byte {
 }
 
 var file_clyde_v1_daemon_service_proto_enumTypes = make([]protoimpl.EnumInfo, 6)
-var file_clyde_v1_daemon_service_proto_msgTypes = make([]protoimpl.MessageInfo, 51)
+var file_clyde_v1_daemon_service_proto_msgTypes = make([]protoimpl.MessageInfo, 52)
 var file_clyde_v1_daemon_service_proto_goTypes = []any{
 	(SearchContextState)(0),                    // 0: clyde.v1.SearchContextState
 	(SearchSource)(0),                          // 1: clyde.v1.SearchSource
@@ -5100,42 +5202,43 @@ var file_clyde_v1_daemon_service_proto_goTypes = []any{
 	(*GetConversationInfoRequest)(nil),         // 29: clyde.v1.GetConversationInfoRequest
 	(*ConversationChunk)(nil),                  // 30: clyde.v1.ConversationChunk
 	(*ExportChunk)(nil),                        // 31: clyde.v1.ExportChunk
-	(*GetConversationContextRequest)(nil),      // 32: clyde.v1.GetConversationContextRequest
-	(*SearchConversationsRequest)(nil),         // 33: clyde.v1.SearchConversationsRequest
-	(*ConversationSearchMatch)(nil),            // 34: clyde.v1.ConversationSearchMatch
-	(*SearchFacetCount)(nil),                   // 35: clyde.v1.SearchFacetCount
-	(*SearchFacets)(nil),                       // 36: clyde.v1.SearchFacets
-	(*SemanticSearchFreshness)(nil),            // 37: clyde.v1.SemanticSearchFreshness
-	(*FilterStage)(nil),                        // 38: clyde.v1.FilterStage
-	(*FilterAccounting)(nil),                   // 39: clyde.v1.FilterAccounting
-	(*SearchConversationsResponse)(nil),        // 40: clyde.v1.SearchConversationsResponse
-	(*ConversationInfoStats)(nil),              // 41: clyde.v1.ConversationInfoStats
-	(*ConversationCompactionSegment)(nil),      // 42: clyde.v1.ConversationCompactionSegment
-	(*GetConversationInfoResponse)(nil),        // 43: clyde.v1.GetConversationInfoResponse
-	(*ResolveConversationRequestRequest)(nil),  // 44: clyde.v1.ResolveConversationRequestRequest
-	(*ResolveConversationRequestResponse)(nil), // 45: clyde.v1.ResolveConversationRequestResponse
-	(*ReorientConversationRequest)(nil),        // 46: clyde.v1.ReorientConversationRequest
-	(*ReorientConversationRef)(nil),            // 47: clyde.v1.ReorientConversationRef
-	(*ReorientConversationResponse)(nil),       // 48: clyde.v1.ReorientConversationResponse
-	(*ExportTranscriptRequest)(nil),            // 49: clyde.v1.ExportTranscriptRequest
-	(*ConversationLineage)(nil),                // 50: clyde.v1.ConversationLineage
-	(*ConversationRecord)(nil),                 // 51: clyde.v1.ConversationRecord
-	(*ListConversationsResponse)(nil),          // 52: clyde.v1.ListConversationsResponse
-	(*SemanticStatus)(nil),                     // 53: clyde.v1.SemanticStatus
-	(*BoundListenerStatus)(nil),                // 54: clyde.v1.BoundListenerStatus
-	(*GetDaemonStatusResponse)(nil),            // 55: clyde.v1.GetDaemonStatusResponse
-	(*StatusMetric)(nil),                       // 56: clyde.v1.StatusMetric
-	(Provider)(0),                              // 57: clyde.v1.Provider
-	(*emptypb.Empty)(nil),                      // 58: google.protobuf.Empty
-	(*ReloadDaemonRequest)(nil),                // 59: clyde.v1.ReloadDaemonRequest
-	(*GetProviderStatsRequest)(nil),            // 60: clyde.v1.GetProviderStatsRequest
-	(*SubscribeProviderStatsRequest)(nil),      // 61: clyde.v1.SubscribeProviderStatsRequest
-	(*ReloadDaemonResponse)(nil),               // 62: clyde.v1.ReloadDaemonResponse
-	(*GetProviderStatsResponse)(nil),           // 63: clyde.v1.GetProviderStatsResponse
-	(*ProviderStatsEvent)(nil),                 // 64: clyde.v1.ProviderStatsEvent
+	(*ExportSummary)(nil),                      // 32: clyde.v1.ExportSummary
+	(*GetConversationContextRequest)(nil),      // 33: clyde.v1.GetConversationContextRequest
+	(*SearchConversationsRequest)(nil),         // 34: clyde.v1.SearchConversationsRequest
+	(*ConversationSearchMatch)(nil),            // 35: clyde.v1.ConversationSearchMatch
+	(*SearchFacetCount)(nil),                   // 36: clyde.v1.SearchFacetCount
+	(*SearchFacets)(nil),                       // 37: clyde.v1.SearchFacets
+	(*SemanticSearchFreshness)(nil),            // 38: clyde.v1.SemanticSearchFreshness
+	(*FilterStage)(nil),                        // 39: clyde.v1.FilterStage
+	(*FilterAccounting)(nil),                   // 40: clyde.v1.FilterAccounting
+	(*SearchConversationsResponse)(nil),        // 41: clyde.v1.SearchConversationsResponse
+	(*ConversationInfoStats)(nil),              // 42: clyde.v1.ConversationInfoStats
+	(*ConversationCompactionSegment)(nil),      // 43: clyde.v1.ConversationCompactionSegment
+	(*GetConversationInfoResponse)(nil),        // 44: clyde.v1.GetConversationInfoResponse
+	(*ResolveConversationRequestRequest)(nil),  // 45: clyde.v1.ResolveConversationRequestRequest
+	(*ResolveConversationRequestResponse)(nil), // 46: clyde.v1.ResolveConversationRequestResponse
+	(*ReorientConversationRequest)(nil),        // 47: clyde.v1.ReorientConversationRequest
+	(*ReorientConversationRef)(nil),            // 48: clyde.v1.ReorientConversationRef
+	(*ReorientConversationResponse)(nil),       // 49: clyde.v1.ReorientConversationResponse
+	(*ExportTranscriptRequest)(nil),            // 50: clyde.v1.ExportTranscriptRequest
+	(*ConversationLineage)(nil),                // 51: clyde.v1.ConversationLineage
+	(*ConversationRecord)(nil),                 // 52: clyde.v1.ConversationRecord
+	(*ListConversationsResponse)(nil),          // 53: clyde.v1.ListConversationsResponse
+	(*SemanticStatus)(nil),                     // 54: clyde.v1.SemanticStatus
+	(*BoundListenerStatus)(nil),                // 55: clyde.v1.BoundListenerStatus
+	(*GetDaemonStatusResponse)(nil),            // 56: clyde.v1.GetDaemonStatusResponse
+	(*StatusMetric)(nil),                       // 57: clyde.v1.StatusMetric
+	(Provider)(0),                              // 58: clyde.v1.Provider
+	(*emptypb.Empty)(nil),                      // 59: google.protobuf.Empty
+	(*ReloadDaemonRequest)(nil),                // 60: clyde.v1.ReloadDaemonRequest
+	(*GetProviderStatsRequest)(nil),            // 61: clyde.v1.GetProviderStatsRequest
+	(*SubscribeProviderStatsRequest)(nil),      // 62: clyde.v1.SubscribeProviderStatsRequest
+	(*ReloadDaemonResponse)(nil),               // 63: clyde.v1.ReloadDaemonResponse
+	(*GetProviderStatsResponse)(nil),           // 64: clyde.v1.GetProviderStatsResponse
+	(*ProviderStatsEvent)(nil),                 // 65: clyde.v1.ProviderStatsEvent
 }
 var file_clyde_v1_daemon_service_proto_depIdxs = []int32{
-	37, // 0: clyde.v1.GetSemanticSearchFreshnessResponse.semantic_freshness:type_name -> clyde.v1.SemanticSearchFreshness
+	38, // 0: clyde.v1.GetSemanticSearchFreshnessResponse.semantic_freshness:type_name -> clyde.v1.SemanticSearchFreshness
 	9,  // 1: clyde.v1.LogsInventoryCategory.rotation:type_name -> clyde.v1.LogsInventoryRotation
 	10, // 2: clyde.v1.LogsInventoryCategory.cleanup:type_name -> clyde.v1.LogsInventoryCleanup
 	11, // 3: clyde.v1.LogsInventoryCategory.largest_files:type_name -> clyde.v1.LogsInventoryFileSummary
@@ -5148,80 +5251,82 @@ var file_clyde_v1_daemon_service_proto_depIdxs = []int32{
 	21, // 10: clyde.v1.ShowCaptureResponse.correlation:type_name -> clyde.v1.ShowCaptureCorrelation
 	22, // 11: clyde.v1.ShowCaptureResponse.passes:type_name -> clyde.v1.ShowCapturePass
 	25, // 12: clyde.v1.GetMITMStatusResponse.listeners:type_name -> clyde.v1.MITMListenerStatus
-	57, // 13: clyde.v1.ListConversationsRequest.provider:type_name -> clyde.v1.Provider
-	57, // 14: clyde.v1.SearchConversationsRequest.provider:type_name -> clyde.v1.Provider
-	51, // 15: clyde.v1.ConversationSearchMatch.conversation:type_name -> clyde.v1.ConversationRecord
-	0,  // 16: clyde.v1.ConversationSearchMatch.context_state:type_name -> clyde.v1.SearchContextState
-	5,  // 17: clyde.v1.ConversationSearchMatch.backend:type_name -> clyde.v1.SemanticBackend
-	35, // 18: clyde.v1.SearchFacets.workspaces:type_name -> clyde.v1.SearchFacetCount
-	35, // 19: clyde.v1.SearchFacets.providers:type_name -> clyde.v1.SearchFacetCount
-	35, // 20: clyde.v1.SearchFacets.models:type_name -> clyde.v1.SearchFacetCount
-	38, // 21: clyde.v1.FilterAccounting.stages:type_name -> clyde.v1.FilterStage
-	34, // 22: clyde.v1.SearchConversationsResponse.matches:type_name -> clyde.v1.ConversationSearchMatch
-	1,  // 23: clyde.v1.SearchConversationsResponse.source:type_name -> clyde.v1.SearchSource
-	36, // 24: clyde.v1.SearchConversationsResponse.facets:type_name -> clyde.v1.SearchFacets
-	37, // 25: clyde.v1.SearchConversationsResponse.semantic_freshness:type_name -> clyde.v1.SemanticSearchFreshness
-	39, // 26: clyde.v1.SearchConversationsResponse.filter_accounting:type_name -> clyde.v1.FilterAccounting
-	51, // 27: clyde.v1.GetConversationInfoResponse.conversation:type_name -> clyde.v1.ConversationRecord
-	41, // 28: clyde.v1.GetConversationInfoResponse.stats:type_name -> clyde.v1.ConversationInfoStats
-	42, // 29: clyde.v1.GetConversationInfoResponse.segments:type_name -> clyde.v1.ConversationCompactionSegment
-	2,  // 30: clyde.v1.ResolveConversationRequestResponse.origin:type_name -> clyde.v1.RequestResolutionOrigin
-	3,  // 31: clyde.v1.ResolveConversationRequestResponse.not_found_reason:type_name -> clyde.v1.RequestResolutionNotFoundReason
-	51, // 32: clyde.v1.ResolveConversationRequestResponse.conversation:type_name -> clyde.v1.ConversationRecord
-	57, // 33: clyde.v1.ReorientConversationRef.provider:type_name -> clyde.v1.Provider
-	47, // 34: clyde.v1.ReorientConversationResponse.current_conversation:type_name -> clyde.v1.ReorientConversationRef
-	57, // 35: clyde.v1.ConversationLineage.parent_provider:type_name -> clyde.v1.Provider
-	57, // 36: clyde.v1.ConversationRecord.provider:type_name -> clyde.v1.Provider
-	50, // 37: clyde.v1.ConversationRecord.lineage:type_name -> clyde.v1.ConversationLineage
-	51, // 38: clyde.v1.ListConversationsResponse.conversations:type_name -> clyde.v1.ConversationRecord
-	4,  // 39: clyde.v1.SemanticStatus.connection:type_name -> clyde.v1.SemanticConnectionState
-	5,  // 40: clyde.v1.SemanticStatus.backend:type_name -> clyde.v1.SemanticBackend
-	56, // 41: clyde.v1.SemanticStatus.detail:type_name -> clyde.v1.StatusMetric
-	53, // 42: clyde.v1.GetDaemonStatusResponse.semantic:type_name -> clyde.v1.SemanticStatus
-	54, // 43: clyde.v1.GetDaemonStatusResponse.listeners:type_name -> clyde.v1.BoundListenerStatus
-	54, // 44: clyde.v1.GetDaemonStatusResponse.profiling:type_name -> clyde.v1.BoundListenerStatus
-	56, // 45: clyde.v1.GetDaemonStatusResponse.process:type_name -> clyde.v1.StatusMetric
-	58, // 46: clyde.v1.ClydeService.GetDaemonStatus:input_type -> google.protobuf.Empty
-	59, // 47: clyde.v1.ClydeService.ReloadDaemon:input_type -> clyde.v1.ReloadDaemonRequest
-	59, // 48: clyde.v1.ClydeService.RebindDaemon:input_type -> clyde.v1.ReloadDaemonRequest
-	60, // 49: clyde.v1.ClydeService.GetProviderStats:input_type -> clyde.v1.GetProviderStatsRequest
-	61, // 50: clyde.v1.ClydeService.SubscribeProviderStats:input_type -> clyde.v1.SubscribeProviderStatsRequest
-	27, // 51: clyde.v1.ClydeService.ListConversations:input_type -> clyde.v1.ListConversationsRequest
-	29, // 52: clyde.v1.ClydeService.GetConversationInfo:input_type -> clyde.v1.GetConversationInfoRequest
-	33, // 53: clyde.v1.ClydeService.SearchConversations:input_type -> clyde.v1.SearchConversationsRequest
-	44, // 54: clyde.v1.ClydeService.ResolveConversationRequest:input_type -> clyde.v1.ResolveConversationRequestRequest
-	46, // 55: clyde.v1.ClydeService.ReorientConversation:input_type -> clyde.v1.ReorientConversationRequest
-	28, // 56: clyde.v1.ClydeService.StreamConversation:input_type -> clyde.v1.GetConversationRequest
-	32, // 57: clyde.v1.ClydeService.StreamConversationContext:input_type -> clyde.v1.GetConversationContextRequest
-	49, // 58: clyde.v1.ClydeService.StreamExportTranscript:input_type -> clyde.v1.ExportTranscriptRequest
-	24, // 59: clyde.v1.ClydeService.GetMITMStatus:input_type -> clyde.v1.GetMITMStatusRequest
-	17, // 60: clyde.v1.ClydeService.ShowCapture:input_type -> clyde.v1.ShowCaptureRequest
-	15, // 61: clyde.v1.ClydeService.SeedBaseline:input_type -> clyde.v1.SeedBaselineRequest
-	8,  // 62: clyde.v1.ClydeService.LogsInventory:input_type -> clyde.v1.LogsInventoryRequest
-	6,  // 63: clyde.v1.ClydeService.GetSemanticSearchFreshness:input_type -> clyde.v1.GetSemanticSearchFreshnessRequest
-	55, // 64: clyde.v1.ClydeService.GetDaemonStatus:output_type -> clyde.v1.GetDaemonStatusResponse
-	62, // 65: clyde.v1.ClydeService.ReloadDaemon:output_type -> clyde.v1.ReloadDaemonResponse
-	62, // 66: clyde.v1.ClydeService.RebindDaemon:output_type -> clyde.v1.ReloadDaemonResponse
-	63, // 67: clyde.v1.ClydeService.GetProviderStats:output_type -> clyde.v1.GetProviderStatsResponse
-	64, // 68: clyde.v1.ClydeService.SubscribeProviderStats:output_type -> clyde.v1.ProviderStatsEvent
-	52, // 69: clyde.v1.ClydeService.ListConversations:output_type -> clyde.v1.ListConversationsResponse
-	43, // 70: clyde.v1.ClydeService.GetConversationInfo:output_type -> clyde.v1.GetConversationInfoResponse
-	40, // 71: clyde.v1.ClydeService.SearchConversations:output_type -> clyde.v1.SearchConversationsResponse
-	45, // 72: clyde.v1.ClydeService.ResolveConversationRequest:output_type -> clyde.v1.ResolveConversationRequestResponse
-	48, // 73: clyde.v1.ClydeService.ReorientConversation:output_type -> clyde.v1.ReorientConversationResponse
-	30, // 74: clyde.v1.ClydeService.StreamConversation:output_type -> clyde.v1.ConversationChunk
-	30, // 75: clyde.v1.ClydeService.StreamConversationContext:output_type -> clyde.v1.ConversationChunk
-	31, // 76: clyde.v1.ClydeService.StreamExportTranscript:output_type -> clyde.v1.ExportChunk
-	26, // 77: clyde.v1.ClydeService.GetMITMStatus:output_type -> clyde.v1.GetMITMStatusResponse
-	23, // 78: clyde.v1.ClydeService.ShowCapture:output_type -> clyde.v1.ShowCaptureResponse
-	16, // 79: clyde.v1.ClydeService.SeedBaseline:output_type -> clyde.v1.SeedBaselineResponse
-	14, // 80: clyde.v1.ClydeService.LogsInventory:output_type -> clyde.v1.LogsInventoryResponse
-	7,  // 81: clyde.v1.ClydeService.GetSemanticSearchFreshness:output_type -> clyde.v1.GetSemanticSearchFreshnessResponse
-	64, // [64:82] is the sub-list for method output_type
-	46, // [46:64] is the sub-list for method input_type
-	46, // [46:46] is the sub-list for extension type_name
-	46, // [46:46] is the sub-list for extension extendee
-	0,  // [0:46] is the sub-list for field type_name
+	58, // 13: clyde.v1.ListConversationsRequest.provider:type_name -> clyde.v1.Provider
+	32, // 14: clyde.v1.ExportChunk.summary:type_name -> clyde.v1.ExportSummary
+	44, // 15: clyde.v1.ExportSummary.info:type_name -> clyde.v1.GetConversationInfoResponse
+	58, // 16: clyde.v1.SearchConversationsRequest.provider:type_name -> clyde.v1.Provider
+	52, // 17: clyde.v1.ConversationSearchMatch.conversation:type_name -> clyde.v1.ConversationRecord
+	0,  // 18: clyde.v1.ConversationSearchMatch.context_state:type_name -> clyde.v1.SearchContextState
+	5,  // 19: clyde.v1.ConversationSearchMatch.backend:type_name -> clyde.v1.SemanticBackend
+	36, // 20: clyde.v1.SearchFacets.workspaces:type_name -> clyde.v1.SearchFacetCount
+	36, // 21: clyde.v1.SearchFacets.providers:type_name -> clyde.v1.SearchFacetCount
+	36, // 22: clyde.v1.SearchFacets.models:type_name -> clyde.v1.SearchFacetCount
+	39, // 23: clyde.v1.FilterAccounting.stages:type_name -> clyde.v1.FilterStage
+	35, // 24: clyde.v1.SearchConversationsResponse.matches:type_name -> clyde.v1.ConversationSearchMatch
+	1,  // 25: clyde.v1.SearchConversationsResponse.source:type_name -> clyde.v1.SearchSource
+	37, // 26: clyde.v1.SearchConversationsResponse.facets:type_name -> clyde.v1.SearchFacets
+	38, // 27: clyde.v1.SearchConversationsResponse.semantic_freshness:type_name -> clyde.v1.SemanticSearchFreshness
+	40, // 28: clyde.v1.SearchConversationsResponse.filter_accounting:type_name -> clyde.v1.FilterAccounting
+	52, // 29: clyde.v1.GetConversationInfoResponse.conversation:type_name -> clyde.v1.ConversationRecord
+	42, // 30: clyde.v1.GetConversationInfoResponse.stats:type_name -> clyde.v1.ConversationInfoStats
+	43, // 31: clyde.v1.GetConversationInfoResponse.segments:type_name -> clyde.v1.ConversationCompactionSegment
+	2,  // 32: clyde.v1.ResolveConversationRequestResponse.origin:type_name -> clyde.v1.RequestResolutionOrigin
+	3,  // 33: clyde.v1.ResolveConversationRequestResponse.not_found_reason:type_name -> clyde.v1.RequestResolutionNotFoundReason
+	52, // 34: clyde.v1.ResolveConversationRequestResponse.conversation:type_name -> clyde.v1.ConversationRecord
+	58, // 35: clyde.v1.ReorientConversationRef.provider:type_name -> clyde.v1.Provider
+	48, // 36: clyde.v1.ReorientConversationResponse.current_conversation:type_name -> clyde.v1.ReorientConversationRef
+	58, // 37: clyde.v1.ConversationLineage.parent_provider:type_name -> clyde.v1.Provider
+	58, // 38: clyde.v1.ConversationRecord.provider:type_name -> clyde.v1.Provider
+	51, // 39: clyde.v1.ConversationRecord.lineage:type_name -> clyde.v1.ConversationLineage
+	52, // 40: clyde.v1.ListConversationsResponse.conversations:type_name -> clyde.v1.ConversationRecord
+	4,  // 41: clyde.v1.SemanticStatus.connection:type_name -> clyde.v1.SemanticConnectionState
+	5,  // 42: clyde.v1.SemanticStatus.backend:type_name -> clyde.v1.SemanticBackend
+	57, // 43: clyde.v1.SemanticStatus.detail:type_name -> clyde.v1.StatusMetric
+	54, // 44: clyde.v1.GetDaemonStatusResponse.semantic:type_name -> clyde.v1.SemanticStatus
+	55, // 45: clyde.v1.GetDaemonStatusResponse.listeners:type_name -> clyde.v1.BoundListenerStatus
+	55, // 46: clyde.v1.GetDaemonStatusResponse.profiling:type_name -> clyde.v1.BoundListenerStatus
+	57, // 47: clyde.v1.GetDaemonStatusResponse.process:type_name -> clyde.v1.StatusMetric
+	59, // 48: clyde.v1.ClydeService.GetDaemonStatus:input_type -> google.protobuf.Empty
+	60, // 49: clyde.v1.ClydeService.ReloadDaemon:input_type -> clyde.v1.ReloadDaemonRequest
+	60, // 50: clyde.v1.ClydeService.RebindDaemon:input_type -> clyde.v1.ReloadDaemonRequest
+	61, // 51: clyde.v1.ClydeService.GetProviderStats:input_type -> clyde.v1.GetProviderStatsRequest
+	62, // 52: clyde.v1.ClydeService.SubscribeProviderStats:input_type -> clyde.v1.SubscribeProviderStatsRequest
+	27, // 53: clyde.v1.ClydeService.ListConversations:input_type -> clyde.v1.ListConversationsRequest
+	29, // 54: clyde.v1.ClydeService.GetConversationInfo:input_type -> clyde.v1.GetConversationInfoRequest
+	34, // 55: clyde.v1.ClydeService.SearchConversations:input_type -> clyde.v1.SearchConversationsRequest
+	45, // 56: clyde.v1.ClydeService.ResolveConversationRequest:input_type -> clyde.v1.ResolveConversationRequestRequest
+	47, // 57: clyde.v1.ClydeService.ReorientConversation:input_type -> clyde.v1.ReorientConversationRequest
+	28, // 58: clyde.v1.ClydeService.StreamConversation:input_type -> clyde.v1.GetConversationRequest
+	33, // 59: clyde.v1.ClydeService.StreamConversationContext:input_type -> clyde.v1.GetConversationContextRequest
+	50, // 60: clyde.v1.ClydeService.StreamExportTranscript:input_type -> clyde.v1.ExportTranscriptRequest
+	24, // 61: clyde.v1.ClydeService.GetMITMStatus:input_type -> clyde.v1.GetMITMStatusRequest
+	17, // 62: clyde.v1.ClydeService.ShowCapture:input_type -> clyde.v1.ShowCaptureRequest
+	15, // 63: clyde.v1.ClydeService.SeedBaseline:input_type -> clyde.v1.SeedBaselineRequest
+	8,  // 64: clyde.v1.ClydeService.LogsInventory:input_type -> clyde.v1.LogsInventoryRequest
+	6,  // 65: clyde.v1.ClydeService.GetSemanticSearchFreshness:input_type -> clyde.v1.GetSemanticSearchFreshnessRequest
+	56, // 66: clyde.v1.ClydeService.GetDaemonStatus:output_type -> clyde.v1.GetDaemonStatusResponse
+	63, // 67: clyde.v1.ClydeService.ReloadDaemon:output_type -> clyde.v1.ReloadDaemonResponse
+	63, // 68: clyde.v1.ClydeService.RebindDaemon:output_type -> clyde.v1.ReloadDaemonResponse
+	64, // 69: clyde.v1.ClydeService.GetProviderStats:output_type -> clyde.v1.GetProviderStatsResponse
+	65, // 70: clyde.v1.ClydeService.SubscribeProviderStats:output_type -> clyde.v1.ProviderStatsEvent
+	53, // 71: clyde.v1.ClydeService.ListConversations:output_type -> clyde.v1.ListConversationsResponse
+	44, // 72: clyde.v1.ClydeService.GetConversationInfo:output_type -> clyde.v1.GetConversationInfoResponse
+	41, // 73: clyde.v1.ClydeService.SearchConversations:output_type -> clyde.v1.SearchConversationsResponse
+	46, // 74: clyde.v1.ClydeService.ResolveConversationRequest:output_type -> clyde.v1.ResolveConversationRequestResponse
+	49, // 75: clyde.v1.ClydeService.ReorientConversation:output_type -> clyde.v1.ReorientConversationResponse
+	30, // 76: clyde.v1.ClydeService.StreamConversation:output_type -> clyde.v1.ConversationChunk
+	30, // 77: clyde.v1.ClydeService.StreamConversationContext:output_type -> clyde.v1.ConversationChunk
+	31, // 78: clyde.v1.ClydeService.StreamExportTranscript:output_type -> clyde.v1.ExportChunk
+	26, // 79: clyde.v1.ClydeService.GetMITMStatus:output_type -> clyde.v1.GetMITMStatusResponse
+	23, // 80: clyde.v1.ClydeService.ShowCapture:output_type -> clyde.v1.ShowCaptureResponse
+	16, // 81: clyde.v1.ClydeService.SeedBaseline:output_type -> clyde.v1.SeedBaselineResponse
+	14, // 82: clyde.v1.ClydeService.LogsInventory:output_type -> clyde.v1.LogsInventoryResponse
+	7,  // 83: clyde.v1.ClydeService.GetSemanticSearchFreshness:output_type -> clyde.v1.GetSemanticSearchFreshnessResponse
+	66, // [66:84] is the sub-list for method output_type
+	48, // [48:66] is the sub-list for method input_type
+	48, // [48:48] is the sub-list for extension type_name
+	48, // [48:48] is the sub-list for extension extendee
+	0,  // [0:48] is the sub-list for field type_name
 }
 
 func init() { file_clyde_v1_daemon_service_proto_init() }
@@ -5233,10 +5338,11 @@ func file_clyde_v1_daemon_service_proto_init() {
 	file_clyde_v1_daemon_service_proto_msgTypes[3].OneofWrappers = []any{}
 	file_clyde_v1_daemon_service_proto_msgTypes[4].OneofWrappers = []any{}
 	file_clyde_v1_daemon_service_proto_msgTypes[7].OneofWrappers = []any{}
-	file_clyde_v1_daemon_service_proto_msgTypes[27].OneofWrappers = []any{}
-	file_clyde_v1_daemon_service_proto_msgTypes[47].OneofWrappers = []any{}
-	file_clyde_v1_daemon_service_proto_msgTypes[49].OneofWrappers = []any{}
-	file_clyde_v1_daemon_service_proto_msgTypes[50].OneofWrappers = []any{
+	file_clyde_v1_daemon_service_proto_msgTypes[26].OneofWrappers = []any{}
+	file_clyde_v1_daemon_service_proto_msgTypes[28].OneofWrappers = []any{}
+	file_clyde_v1_daemon_service_proto_msgTypes[48].OneofWrappers = []any{}
+	file_clyde_v1_daemon_service_proto_msgTypes[50].OneofWrappers = []any{}
+	file_clyde_v1_daemon_service_proto_msgTypes[51].OneofWrappers = []any{
 		(*StatusMetric_IntValue)(nil),
 		(*StatusMetric_FloatValue)(nil),
 		(*StatusMetric_BoolValue)(nil),
@@ -5248,7 +5354,7 @@ func file_clyde_v1_daemon_service_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_clyde_v1_daemon_service_proto_rawDesc), len(file_clyde_v1_daemon_service_proto_rawDesc)),
 			NumEnums:      6,
-			NumMessages:   51,
+			NumMessages:   52,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

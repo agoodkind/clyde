@@ -57,17 +57,18 @@ type valueResult struct {
 }
 
 type artifactResult struct {
-	Payload     StructuredPayload
-	Body        []byte
-	DefaultPath string
-	Pipe        bool
-	Text        string
-	InlineText  string
-	Tokens      *tokencount.Spec
-	ExactTokens *tokencount.Estimate
-	Requested   []statPair
-	Truncated   bool
-	Original    *daemon.ExportSize
+	Payload      StructuredPayload
+	Body         []byte
+	DefaultPath  string
+	Pipe         bool
+	Text         string
+	InlineText   string
+	Tokens       *tokencount.Spec
+	ExactTokens  *tokencount.Estimate
+	Requested    []statPair
+	Conversation []statPair
+	Truncated    bool
+	Original     *daemon.ExportSize
 }
 
 func (valueResult) isClispecResult()    {}
@@ -290,12 +291,13 @@ type statPair struct {
 }
 
 type bodyStats struct {
-	exact     *tokencount.Estimate
-	estimate  tokencount.Estimate
-	model     string
-	requested []statPair
-	truncated bool
-	original  *daemon.ExportSize
+	exact        *tokencount.Estimate
+	estimate     tokencount.Estimate
+	model        string
+	requested    []statPair
+	conversation []statPair
+	truncated    bool
+	original     *daemon.ExportSize
 }
 
 func copyConfirmation(body []byte, stats bodyStats) string {
@@ -336,7 +338,7 @@ func statsLines(body []byte, stats bodyStats) string {
 
 	finalPairs := append(sizePairs(final, tokenizer, ""), estimatePairs(stats.estimate)...)
 	truncated := stats.truncated && stats.original != nil
-	if len(stats.requested) == 0 && !truncated {
+	if len(stats.requested) == 0 && len(stats.conversation) == 0 && !truncated {
 		untitled := statSection{title: "", pairs: append(header, finalPairs...)}
 
 		return renderSections([]statSection{untitled})
@@ -345,6 +347,7 @@ func statsLines(body []byte, stats bodyStats) string {
 	sections := []statSection{
 		{title: "", pairs: header},
 		{title: "requested", pairs: stats.requested},
+		{title: "conversation", pairs: stats.conversation},
 	}
 	if truncated {
 		original := *stats.original
@@ -430,12 +433,13 @@ func formatEstimate(estimate tokencount.Estimate) string {
 
 func resultStats(result Result, body []byte) bodyStats {
 	stats := bodyStats{
-		exact:     nil,
-		estimate:  tokencount.Estimate{Tokenizer: "", Tokens: 0},
-		model:     "",
-		requested: nil,
-		truncated: false,
-		original:  nil,
+		exact:        nil,
+		estimate:     tokencount.Estimate{Tokenizer: "", Tokens: 0},
+		model:        "",
+		requested:    nil,
+		conversation: nil,
+		truncated:    false,
+		original:     nil,
 	}
 
 	typed, ok := result.(artifactResult)
@@ -448,6 +452,7 @@ func resultStats(result Result, body []byte) bodyStats {
 		stats.model = typed.Tokens.Model
 	}
 
+	stats.conversation = typed.Conversation
 	if bytes.Equal(body, typed.Body) {
 		stats.exact = typed.ExactTokens
 		stats.requested = typed.Requested

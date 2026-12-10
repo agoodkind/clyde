@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/mark3labs/mcp-go/mcp"
 	"github.com/spf13/cobra"
@@ -1725,4 +1726,94 @@ func textOf(t *testing.T, result *mcp.CallToolResult) string {
 	}
 
 	return text.Text
+}
+
+func TestExportCopyIdentifiesConversationAndSelection(t *testing.T) {
+	body := []byte("resumed reply\n")
+	stamp := time.Date(2026, 12, 9, 10, 0, 0, 0, time.FixedZone("PST", -8*60*60))
+	stubExportTranscriptLocal(
+		t,
+		daemon.ExportResult{
+			Body: body,
+			Summary: &conv.ExportSummary{
+				Info: conv.Info{
+					Record: conv.Record{
+						ID:            "cursor:fixture",
+						NativeID:      "fixture",
+						Provider:      conv.ProviderCursor,
+						Title:         "Resume export",
+						WorkspaceRoot: "/workspace",
+						Model:         "grok",
+						CreatedAt:     stamp,
+						UpdatedAt:     stamp.Add(time.Minute),
+					},
+					Stats:           conv.Stats{TotalMessages: 4, ToolCallCount: 2},
+					CompactionCount: 1,
+				},
+				Selected:      conv.ExportSelection{Messages: 1},
+				LastMessageAt: stamp.Add(30 * time.Second),
+			},
+		},
+	)
+	stubExportTokenSpec(t, nil)
+	var copied []byte
+	originalClipboardCopy := clipboardCopy
+	clipboardCopy = func(_ context.Context, value []byte) error {
+		copied = append([]byte(nil), value...)
+		return nil
+	}
+	t.Cleanup(func() { clipboardCopy = originalClipboardCopy })
+
+	ctx := withCopy(withSurface(context.Background(), SurfaceCLI), true)
+	result, err := runExportTranscriptResult(
+		ctx,
+		exportPayload{
+			ConversationID: "Resume export",
+			Options:        conv.ExportOptions{Format: conv.ExportFormatPlainText, LastN: 1},
+		},
+	)
+	if err != nil {
+		t.Fatalf("export by title: %v", err)
+	}
+
+	var out, diagnostic bytes.Buffer
+	if err := renderCLIResult(
+		ctx,
+		&out,
+		&diagnostic,
+		output.FormatText,
+		resultKindArtifact,
+		result,
+	); err != nil {
+		t.Fatalf("render export confirmation: %v", err)
+	}
+
+	if !bytes.Equal(copied, body) {
+		t.Fatalf("clipboard contains %q, want export body %q", copied, body)
+	}
+
+	confirmation := strings.Join(strings.Fields(diagnostic.String()), " ")
+
+	for _, expected := range []string{
+		"conversation conversation_id: cursor:fixture",
+		"provider: cursor",
+		"native_id: fixture",
+		"title: Resume export",
+		"workspace_root: /workspace",
+		"model: grok",
+		"created_at: 2026-12-09T18:00:00Z",
+		"updated_at: 2026-12-09T18:01:00Z",
+		"last_message_at: 2026-12-09T18:00:30Z",
+		"total_messages: 4",
+		"total_tool_calls: 2",
+		"total_compactions: 1",
+		"selected_messages: 1",
+		"selected_tool_calls: 0",
+		"selected_compactions: 0",
+		"final lines: 1 chars: 14 size: 14 B",
+	} {
+		if !strings.Contains(confirmation, expected) {
+			t.Errorf("confirmation missing %q:\n%s", expected, diagnostic.String())
+		}
+	}
 }

@@ -39,7 +39,8 @@ func (p *Parser) discoverCachedSQLite(
 	candidates := make([]conversation.ScanCandidate, 0, len(prior))
 	for _, record := range prior {
 		if record.Provider != providerid.ProviderCursor || record.ArtifactPath == "" ||
-			record.ArtifactKind == artifactKindCursorAgent || seenConversationIDs[record.NativeID] {
+			record.ArtifactKind == artifactKindCursorAgent || record.ArtifactKind == artifactKindGrok ||
+			seenConversationIDs[record.NativeID] {
 			continue
 		}
 
@@ -204,8 +205,18 @@ func (p *Parser) finishDiscovery(
 ) ([]conversation.ScanCandidate, error) {
 	for i := range candidates {
 		artifact := discovered[candidates[i].Path]
-		previous, ok := prior[candidates[i].Path]
-		if !ok || artifact.Kind != discoveredKindJSONL {
+		previous, foundPrior := prior[candidates[i].Path]
+		if foundPrior && artifact.Kind == discoveredKindGrok {
+			previousParent := ""
+			if previous.Lineage != nil {
+				previousParent = previous.Lineage.ParentNativeID
+			}
+
+			candidates[i].MetadataChanged = artifact.Origin != previous.Origin ||
+				artifact.ParentConversationID != previousParent
+		}
+
+		if !foundPrior || artifact.Kind != discoveredKindJSONL {
 			continue
 		}
 

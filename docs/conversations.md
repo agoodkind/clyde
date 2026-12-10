@@ -151,9 +151,13 @@ thinking. `chat,tools` also counts tool call messages. When a kept segment has a
 starting summary, the export includes that summary. The summary does not count
 toward `last_n`.
 
-Use `--copy` on macOS to send the raw export body to `pbcopy`. On other
-operating systems, the command returns a clear error instead of silently doing
-nothing.
+Use `--copy` on macOS to send the export body to `pbcopy`. Clipboard copy
+requires macOS. The terminal
+prints the resolved conversation ID and available metadata under
+`conversation`. It lists counts for the full conversation and for the content
+and segments selected for export. When a line or token limit trims the
+rendered text, the selected counts reflect the selection before trimming.
+The `final` section reports the size of the copied output.
 
 Use `clyde conversation export tail CONVERSATION_ID --last-n N` to write dense
 Markdown to stdout. Tail selects segment `0` and includes `chat,tools`. The

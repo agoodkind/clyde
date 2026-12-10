@@ -195,7 +195,7 @@ func ExportTranscriptLocal(
 	conversationID string,
 	options conversation.ExportOptions,
 ) (ExportResult, error) {
-	empty := ExportResult{Body: nil, Tokens: nil, Truncated: false, Original: nil}
+	empty := ExportResult{Body: nil, Tokens: nil, Truncated: false, Original: nil, Summary: nil}
 	index := newLocalConversationIndex()
 	record, err := index.ResolveForExport(ctx, conversationID)
 	if err != nil {
@@ -215,7 +215,7 @@ func ExportTranscriptLocal(
 		return empty, fmt.Errorf("resolve conversation: %w", err)
 	}
 
-	body, err := index.Export(record, options)
+	body, summary, err := index.ExportWithSummary(record, options)
 	if err != nil {
 		slog.WarnContext(
 			ctx,
@@ -239,13 +239,21 @@ func ExportTranscriptLocal(
 			return empty, fmt.Errorf("load export token config: %w", err)
 		}
 
-		return ExportResult{Body: body, Tokens: nil, Truncated: false, Original: nil}, nil
+		return ExportResult{
+			Body:      body,
+			Tokens:    nil,
+			Truncated: false,
+			Original:  nil,
+			Summary:   &summary,
+		}, nil
 	}
 
 	result, err := finalizeExportBody(ctx, body, options, record, exportTokens)
 	if err != nil {
 		return empty, fmt.Errorf("cap export transcript: %w", err)
 	}
+
+	result.Summary = &summary
 
 	return result, nil
 }

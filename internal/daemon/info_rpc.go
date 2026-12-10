@@ -100,6 +100,27 @@ func protoConversationInfo(
 	}
 }
 
+func protoExportSummary(
+	ctx context.Context,
+	index *conversation.Index,
+	summary conversation.ExportSummary,
+) *clydev1.ExportSummary {
+	var lastMessageAt *int64
+	if !summary.LastMessageAt.IsZero() {
+		timestamp := summary.LastMessageAt.Unix()
+		lastMessageAt = &timestamp
+	}
+
+	return &clydev1.ExportSummary{
+		Info:                protoConversationInfo(ctx, index, summary.Info),
+		SelectedMessages:    int64(summary.Selected.Messages),
+		SelectedToolCalls:   int64(summary.Selected.ToolCalls),
+		SelectedCompactions: int64(summary.Selected.Compactions),
+		LineLimited:         summary.Selected.LineLimited,
+		LastMessageAtUnix:   lastMessageAt,
+	}
+}
+
 func protoConversationStats(stats conversation.Stats) *clydev1.ConversationInfoStats {
 	return &clydev1.ConversationInfoStats{
 		TotalMessages:     int64(stats.TotalMessages),
