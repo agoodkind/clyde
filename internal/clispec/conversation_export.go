@@ -493,7 +493,8 @@ func exportWorkingDirectory(ctx context.Context) (string, error) {
 func runExportTranscriptResult(ctx context.Context, p exportPayload) (Result, error) {
 	var exported daemon.ExportResult
 	var err error
-	if surfaceFromContext(ctx) == SurfaceCLI {
+	surface := surfaceFromContext(ctx)
+	if surface == SurfaceCLI {
 		exported, err = exportTranscriptLocal(ctx, p.ConversationID, p.Options)
 	} else {
 		exported, err = daemon.ExportTranscript(ctx, p.ConversationID, p.Options)
@@ -524,14 +525,18 @@ func runExportTranscriptResult(ctx context.Context, p exportPayload) (Result, er
 		return nil, fmt.Errorf("select export destination: %w", err)
 	}
 
-	if surfaceFromContext(ctx) == SurfaceMCP && path == "" && len(body) > maxInlineMCPExportBytes {
+	if surface == SurfaceMCP && path == "" && len(body) > maxInlineMCPExportBytes {
 		path, err = temporaryMCPExportPath(ctx, p)
 		if err != nil {
 			return nil, err
 		}
 	}
 
-	conversation := exportConversationStats(exported.Summary, exported.Truncated)
+	var conversation []statPair
+	if surface == SurfaceCLI {
+		conversation = exportConversationStats(exported.Summary, exported.Truncated)
+	}
+
 	text := ""
 	if path != "" {
 		text = wroteConfirmation(path, body, exportStats(exported, spec, p.Options, conversation))
