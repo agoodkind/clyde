@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"iter"
 	"log/slog"
+	"maps"
 	"os"
 	"slices"
 	"strings"
@@ -68,6 +69,8 @@ type discoveredArtifact struct {
 	WorkspaceRoot    string
 	TranscriptHeader *cursorjsonl.TranscriptHeader
 	LatestRequestID  string
+	GrokSession      grokSessionMetadata
+	GrokProject      bool
 }
 
 func (artifact discoveredArtifact) readTranscriptHeader() (cursorjsonl.TranscriptHeader, error) {
@@ -175,7 +178,14 @@ func (p *Parser) discover(
 
 	candidates = append(candidates, jsonlCandidates...)
 
-	if priorStamps != nil {
+	grokCandidates, grokArtifacts, err := discoverGrokSessions(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	maps.Copy(discovered, grokArtifacts)
+
+	if priorStamps != nil && !grokSessionRequiresFullDiscovery(prior, grokArtifacts) {
 		if cachedCandidates, sourceCandidates, ok := p.discoverCachedSQLite(
 			ctx,
 			prior,
@@ -185,6 +195,8 @@ func (p *Parser) discover(
 		); ok {
 			candidates = append(candidates, cachedCandidates...)
 			candidates = append(candidates, sourceCandidates...)
+
+			candidates = keepLatestGrokSessions(candidates, grokCandidates, discovered, prior)
 
 			return p.finishDiscovery(candidates, prior, discovered)
 		}
@@ -213,6 +225,8 @@ func (p *Parser) discover(
 	if useCheckpoints && !sqliteGlobalReadFailed {
 		candidates = append(candidates, p.sourceCheckpointCandidates(ctx)...)
 	}
+
+	candidates = keepLatestGrokSessions(candidates, grokCandidates, discovered, prior)
 
 	return p.finishDiscovery(candidates, prior, discovered)
 }
@@ -261,69 +275,12 @@ func (p *Parser) ScanRecord(path string, stamp conversation.FileStamp) (conversa
 	}
 
 	switch discovered.Kind {
+	case discoveredKindGrok:
+		return grokBuildRecord(discovered, stamp), true
 	case discoveredKindCheckpoint:
 		return emptyRecord(), false
 	case discoveredKindJSONL:
-		header, err := discovered.readTranscriptHeader()
-		if err != nil {
-			slog.Warn(
-				"providers.cursor.parser.scan_header_failed",
-				"concern",
-				concern,
-				"path",
-				path,
-				"err",
-				err,
-			)
-
-			return emptyRecord(), false
-		}
-
-		if header.FirstUserTextUncertain {
-			// The scan skipped a record it could not decode before settling on this
-			// text. The title is the earliest user message Clyde could read, not the
-			// conversation's first. The record stores that flag, but the daemon's wire
-			// record has no such field, and the CLI and MCP listings do not show it.
-			// The flag is visible inside the daemon and in this warning.
-			slog.Warn(
-				"providers.cursor.parser.title_from_incomplete_header",
-				"concern",
-				concern,
-				"path",
-				path,
-				"conversation_id",
-				discovered.ConversationID,
-			)
-		}
-
-		return conversation.Record{
-			ID: conversation.DerivedID(
-				providerid.ProviderCursor,
-				discovered.ConversationID,
-				path,
-			),
-			Provider: providerid.ProviderCursor,
-			NativeID: discovered.ConversationID,
-			Selector: "",
-			Lineage:  cursorSpawnLineage(discovered.ParentConversationID),
-			Origin:   discovered.Origin,
-			Title: firstNonEmptyString(
-				truncateTitle(header.FirstUserText),
-				untitledCursorConversationText,
-			),
-			TitleUncertain: header.FirstUserTextUncertain,
-			WorkspaceRoot:  cursorjsonl.WorkspacePathFromProjectKey(discovered.ProjectKey),
-			ArtifactPath:   path,
-			ArtifactKind:   artifactKindCursorAgent,
-			Model:          "",
-			CreatedAt:      stamp.Mtime,
-			UpdatedAt:      stamp.Mtime,
-			SizeBytes:      stamp.Size,
-			Archived:       false,
-			// Agent transcripts do not store request ids in JSONL, so discovery copies
-			// latestChatGenerationUUID from the matching global composer header.
-			LatestRequestID: discovered.LatestRequestID,
-		}, true
+		return scanCursorJSONLRecord(discovered, path, stamp)
 	case discoveredKindComposer:
 		if !discovered.MetadataComplete && discovered.HasPriorRecord {
 			// A store that could not be read established nothing, and the record
@@ -415,6 +372,73 @@ func (p *Parser) ScanRecord(path string, stamp conversation.FileStamp) (conversa
 	}
 }
 
+func scanCursorJSONLRecord(
+	discovered discoveredArtifact,
+	path string,
+	stamp conversation.FileStamp,
+) (conversation.Record, bool) {
+	header, err := discovered.readTranscriptHeader()
+	if err != nil {
+		slog.Warn(
+			"providers.cursor.parser.scan_header_failed",
+			"concern",
+			concern,
+			"path",
+			path,
+			"err",
+			err,
+		)
+
+		return emptyRecord(), false
+	}
+
+	if header.FirstUserTextUncertain {
+		// The scan skipped a record it could not decode before settling on this
+		// text. The title is the earliest user message Clyde could read, not the
+		// conversation's first. The record stores that flag, but the daemon's wire
+		// record has no such field, and the CLI and MCP listings do not show it.
+		// The flag is visible inside the daemon and in this warning.
+		slog.Warn(
+			"providers.cursor.parser.title_from_incomplete_header",
+			"concern",
+			concern,
+			"path",
+			path,
+			"conversation_id",
+			discovered.ConversationID,
+		)
+	}
+
+	return conversation.Record{
+		ID: conversation.DerivedID(
+			providerid.ProviderCursor,
+			discovered.ConversationID,
+			path,
+		),
+		Provider: providerid.ProviderCursor,
+		NativeID: discovered.ConversationID,
+		Selector: "",
+		Lineage:  cursorSpawnLineage(discovered.ParentConversationID),
+		Origin:   discovered.Origin,
+		Title: firstNonEmptyString(
+			truncateTitle(header.FirstUserText),
+			untitledCursorConversationText,
+		),
+		TitleUncertain: header.FirstUserTextUncertain,
+		WorkspaceRoot:  cursorjsonl.WorkspacePathFromProjectKey(discovered.ProjectKey),
+		ArtifactPath:   path,
+		ArtifactKind:   artifactKindCursorAgent,
+		Model:          "",
+		CreatedAt:      stamp.Mtime,
+		UpdatedAt:      stamp.Mtime,
+		SizeBytes:      stamp.Size,
+		Archived:       false,
+		// Agent transcripts do not store request ids in JSONL, so discovery copies
+		// latestChatGenerationUUID from the matching global composer header.
+		LatestRequestID: discovered.LatestRequestID,
+	}, true
+}
+
 // Stream lazily yields transcript-shaped messages for one discovered Cursor
 // artifact.
 func (p *Parser) Stream(
@@ -429,6 +453,8 @@ func (p *Parser) Stream(
 		}
 
 		switch discovered.Kind {
+		case discoveredKindGrok:
+			streamGrokSession(path, yield)
 		case discoveredKindJSONL:
 			streamTranscript(discovered, opts, yield)
 		case discoveredKindComposer:
@@ -585,6 +611,7 @@ func (p *Parser) buildJSONLDiscoveredArtifact(
 	artifact.Path = file.Path
 	artifact.ConversationID = file.ConversationID
 	artifact.ProjectKey = file.ProjectKey
+	artifact.GrokProject = file.GrokProject
 	artifact.Origin = origin
 	artifact.ParentConversationID = parentConversationID
 	p.mu.Lock()

@@ -18,6 +18,7 @@ const (
 
 	cursorProjectsDirsEnvVar = "CLYDE_CURSOR_PROJECTS_DIRS"
 	cursorProjectsSubdir     = ".cursor/projects"
+	grokProjectsSubdir       = ".grok/agent-host-daemon/projects"
 	agentTranscriptsDirName  = "agent-transcripts"
 	subagentsDirName         = "subagents"
 	jsonlExtension           = ".jsonl"
@@ -33,6 +34,7 @@ type TranscriptFile struct {
 	Path           string
 	ConversationID string
 	ProjectKey     string
+	GrokProject    bool
 	// ParentConversationID names the conversation that owns this transcript, set
 	// only for a subagent transcript, where the containing directory is literally
 	// the parent conversation's id. It is empty for a conversation's own
@@ -50,7 +52,7 @@ type TranscriptFile struct {
 }
 
 // ResolveProjectRoots resolves the Cursor modern transcript roots from
-// CLYDE_CURSOR_PROJECTS_DIRS or the default ~/.cursor/projects directory.
+// CLYDE_CURSOR_PROJECTS_DIRS or the default Cursor and Grok Build directories.
 func ResolveProjectRoots() ([]ProjectRoot, error) {
 	configuredRoots := strings.TrimSpace(os.Getenv(cursorProjectsDirsEnvVar))
 	if configuredRoots == "" {
@@ -67,7 +69,13 @@ func ResolveProjectRoots() ([]ProjectRoot, error) {
 			return nil, fmt.Errorf("resolve cursor projects home: %w", err)
 		}
 
-		configuredRoots = filepath.Join(userHome, cursorProjectsSubdir)
+		configuredRoots = strings.Join(
+			[]string{
+				filepath.Join(userHome, cursorProjectsSubdir),
+				filepath.Join(userHome, grokProjectsSubdir),
+			},
+			string(os.PathListSeparator),
+		)
 	}
 
 	seen := make(map[string]bool)
@@ -310,6 +318,7 @@ func transcriptFileFromPath(rootPath string, path string) (TranscriptFile, bool)
 		return emptyFile, false
 	}
 
+	grokProject := strings.HasSuffix(filepath.ToSlash(rootPath), "/"+grokProjectsSubdir)
 	projectKey := parts[0]
 	conversationDirName := parts[2]
 	if conversationDirName == "" {
@@ -327,6 +336,7 @@ func transcriptFileFromPath(rootPath string, path string) (TranscriptFile, bool)
 			Path:                 path,
 			ConversationID:       conversationDirName,
 			ProjectKey:           projectKey,
+			GrokProject:          grokProject,
 			ParentConversationID: "",
 			// The twin check needs the sibling files, so DiscoverTranscriptFiles and
 			// MatchTranscriptFile fill this after the path is matched.
@@ -352,6 +362,7 @@ func transcriptFileFromPath(rootPath string, path string) (TranscriptFile, bool)
 		Path:                 path,
 		ConversationID:       subagentID,
 		ProjectKey:           projectKey,
+		GrokProject:          grokProject,
 		ParentConversationID: conversationDirName,
 		// A subagent transcript is its own marker; the twin field is only ever
 		// set on a top-level transcript.

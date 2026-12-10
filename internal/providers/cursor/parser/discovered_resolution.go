@@ -42,7 +42,9 @@ func (p *Parser) resolveDiscovered(path string) (discoveredArtifact, error) {
 
 	var resolved discoveredArtifact
 	var err error
-	if !strings.HasPrefix(path, virtualPathPrefix) {
+	if grok, matched, grokErr := resolveGrokSession(path); matched || grokErr != nil {
+		resolved, err = grok, grokErr
+	} else if !strings.HasPrefix(path, virtualPathPrefix) {
 		resolved, err = resolveJSONLDiscovered(ctx, path)
 	} else {
 		resolved, err = resolveVirtualDiscovered(ctx, path)

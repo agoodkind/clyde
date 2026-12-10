@@ -1,14 +1,13 @@
 # Cursor stores
 
-Cursor keeps conversations in three places, and Clyde reads all three. Which
-store holds a conversation determines its native id, its artifact kind, and how
-Clyde reads its messages.
+Clyde reads conversations from Cursor and Grok Build stores. Each store determines
+the native ID, artifact kind, and how Clyde reads the transcript.
 
 This page covers conversation reading. For proxy capture see
 [Cursor capture](capture.md), and for the OpenAI-compatible ingress and model
 routing see [Cursor](../cursor.md).
 
-## The three stores
+## Conversation stores
 
 **Agent transcripts** are JSONL files, one per conversation, under the Cursor
 projects directory. Clyde indexes a file whose name matches its containing
@@ -29,6 +28,14 @@ The native id is the composer id.
 every chat tab. The artifact kind is `cursor_legacy_chat` and the native id
 joins the workspace hash and the tab id, because a tab id is unique only inside
 its workspace.
+
+**Grok Build sessions** use `meta.json` for the session ID, title, workspace,
+and timestamps. Clyde reads the ordered prompt list and message blobs from
+`~/.grok/agent-host-daemon/sessions/<id>/session.sqlite` with the artifact
+kind `grok_build_session`. Clyde also checks
+`~/.grok/agent-host-daemon/projects` for JSONL transcripts. When a Grok Build
+and Cursor copy share a native session ID, Clyde indexes the newer copy
+under the same `cursor:<id>` conversation ID.
 
 ## Reading a composer
 
