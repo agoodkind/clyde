@@ -15,6 +15,7 @@ permissions:
 jobs:
   approve:
     name: Approve and auto-merge automated dependency pull request
+    # Goodkind Dependency Updater (goodkind-dependency-updater[bot]) is GitHub user ID 367233941.
     if: >-
       (github.event.pull_request.user.id == 367233941 ||
       github.event.pull_request.user.login == 'configs-image-update-bot[bot]' ||
