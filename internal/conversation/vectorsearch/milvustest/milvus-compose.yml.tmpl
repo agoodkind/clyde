@@ -33,7 +33,7 @@ services:
 
   standalone:
     container_name: {{.Project}}-milvus
-    image: milvusdb/milvus:v2.6.18
+    image: milvusdb/milvus:v3.0.7
     command: ["milvus", "run", "standalone"]
     mem_limit: 4g
     security_opt:
