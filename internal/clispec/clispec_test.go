@@ -351,7 +351,11 @@ func TestStatsLinesCountsBody(t *testing.T) {
 		{name: "one line no newline", body: "value text", want: sizeStats(1, 10, "10 B")},
 		{name: "empty", body: "", want: sizeStats(0, 0, "0 B")},
 		{name: "unicode runes differ from bytes", body: "é\n", want: sizeStats(1, 2, "3 B")},
-		{name: "kibibyte", body: strings.Repeat("x", 1024), want: sizeStats(1, 1024, "1.0 KB")},
+		{
+			name: "kibibyte groups digits",
+			body: strings.Repeat("x", 1024),
+			want: "  lines: 1\n  chars: 1,024\n  size:  1.0 KB\n",
+		},
 	}
 	for _, tc := range cases {
 		t.Run(

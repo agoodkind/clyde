@@ -15,6 +15,7 @@ import (
 	"goodkind.io/clyde/internal/conversation/exportargs"
 	"goodkind.io/clyde/internal/daemon"
 	"goodkind.io/clyde/internal/tokencount"
+	"goodkind.io/clyde/internal/util"
 )
 
 type exportInput struct {
@@ -824,9 +825,12 @@ func exportConversationStats(summary *conv.ExportSummary, tokenLimited bool) []s
 	stats := summary.Info.Stats
 	pairs = append(
 		pairs,
-		statPair{label: "total_messages", value: strconv.Itoa(stats.TotalMessages)},
-		statPair{label: "total_tool_calls", value: strconv.Itoa(stats.ToolCallCount)},
-		statPair{label: "total_compactions", value: strconv.Itoa(summary.Info.CompactionCount)},
+		statPair{label: "total_messages", value: util.FormatGroupedInt(stats.TotalMessages)},
+		statPair{label: "total_tool_calls", value: util.FormatGroupedInt(stats.ToolCallCount)},
+		statPair{
+			label: "total_compactions",
+			value: util.FormatGroupedInt(summary.Info.CompactionCount),
+		},
 	)
 	selected := summary.Selected
 	if selected.LineLimited || tokenLimited {
@@ -835,9 +839,12 @@ func exportConversationStats(summary *conv.ExportSummary, tokenLimited bool) []s
 
 	return append(
 		pairs,
-		statPair{label: "selected_messages", value: strconv.Itoa(selected.Messages)},
-		statPair{label: "selected_tool_calls", value: strconv.Itoa(selected.ToolCalls)},
-		statPair{label: "selected_compactions", value: strconv.Itoa(selected.Compactions)},
+		statPair{label: "selected_messages", value: util.FormatGroupedInt(selected.Messages)},
+		statPair{label: "selected_tool_calls", value: util.FormatGroupedInt(selected.ToolCalls)},
+		statPair{
+			label: "selected_compactions",
+			value: util.FormatGroupedInt(selected.Compactions),
+		},
 	)
 }
 

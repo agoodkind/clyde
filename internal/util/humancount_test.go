@@ -33,6 +33,27 @@ func TestParseHumanCountAccepts(t *testing.T) {
 	}
 }
 
+func TestFormatGroupedInt(t *testing.T) {
+	cases := []struct {
+		in   int
+		want string
+	}{
+		{0, "0"},
+		{999, "999"},
+		{1_000, "1,000"},
+		{48_213, "48,213"},
+		{1_234_567, "1,234,567"},
+		{-1_234, "-1,234"},
+		{-999, "-999"},
+	}
+	for _, tc := range cases {
+		got := FormatGroupedInt(tc.in)
+		if got != tc.want {
+			t.Errorf("FormatGroupedInt(%d) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+}
+
 func TestParseHumanCountRejects(t *testing.T) {
 	cases := []string{
 		"bogus",
