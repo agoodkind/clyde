@@ -14,7 +14,40 @@ const (
 	// wholeNumberEpsilon bounds the rounding tolerance when a decimal mantissa
 	// combines with a suffix, so "1.5k" is accepted and "0.0001k" is rejected.
 	wholeNumberEpsilon = 1e-9
+	// digitGroupSize is the number of digits between thousands separators.
+	digitGroupSize = 3
 )
+
+// FormatGroupedInt formats value with a comma between each group of three
+// digits, such as "1,234,567". ParseHumanCount reads the result back.
+func FormatGroupedInt(value int) string {
+	digits := strconv.Itoa(value)
+	sign := ""
+	if strings.HasPrefix(digits, "-") {
+		sign = "-"
+		digits = digits[1:]
+	}
+
+	if len(digits) <= digitGroupSize {
+		return sign + digits
+	}
+
+	var grouped strings.Builder
+	grouped.WriteString(sign)
+	leading := len(digits) % digitGroupSize
+	if leading == 0 {
+		leading = digitGroupSize
+	}
+
+	grouped.WriteString(digits[:leading])
+
+	for start := leading; start < len(digits); start += digitGroupSize {
+		grouped.WriteString(",")
+		grouped.WriteString(digits[start : start+digitGroupSize])
+	}
+
+	return grouped.String()
+}
 
 // ParseHumanCount parses a human-friendly token-size string into a count.
 //

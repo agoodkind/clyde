@@ -8,7 +8,6 @@ import (
 	"io"
 	"log/slog"
 	"os"
-	"strconv"
 	"strings"
 	"unicode/utf8"
 
@@ -375,8 +374,8 @@ func statsLines(body []byte, stats bodyStats) string {
 
 func sizePairs(size daemon.ExportSize, tokenizer string, sign string) []statPair {
 	pairs := []statPair{
-		{label: "lines", value: sign + strconv.Itoa(size.Lines)},
-		{label: "chars", value: sign + strconv.Itoa(size.Chars)},
+		{label: "lines", value: sign + util.FormatGroupedInt(size.Lines)},
+		{label: "chars", value: sign + util.FormatGroupedInt(size.Chars)},
 		{label: "size", value: sign + util.FormatHumanBytes(int64(size.Bytes))},
 	}
 	if size.Tokens > 0 {
@@ -428,7 +427,7 @@ func renderSections(sections []statSection) string {
 }
 
 func formatEstimate(estimate tokencount.Estimate) string {
-	return fmt.Sprintf("%d (%s)", estimate.Tokens, estimate.Tokenizer)
+	return fmt.Sprintf("%s (%s)", util.FormatGroupedInt(estimate.Tokens), estimate.Tokenizer)
 }
 
 func resultStats(result Result, body []byte) bodyStats {
