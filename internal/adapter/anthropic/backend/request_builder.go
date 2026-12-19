@@ -147,7 +147,7 @@ func BuildRequest(
 	// Note: claude-cli does NOT send fine-grained-tool-streaming-2025-05-14
 	// (verified against the local Claude Code MITM baseline). The flavor's
 	// beta header is the canonical set; do not append it here.
-	if effort != "" {
+	if effort != "" && effort != adapterresolver.EffortNone.String() {
 		out.OutputConfig = &anthropic.OutputConfig{Effort: effort}
 	}
 

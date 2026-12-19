@@ -2,12 +2,39 @@ package adapter
 
 import (
 	"encoding/json"
+	"io"
 	"net/http"
+	"slices"
 	"testing"
 
 	adaptercodex "goodkind.io/clyde/internal/adapter/codex"
 	adapteropenai "goodkind.io/clyde/internal/adapter/openai"
 )
+
+func TestResponsesPassthroughPreservesNamespaceAndCacheOnBothListeners(t *testing.T) {
+	const body = `{"model":"local-model","input":"hi","prompt_cache_key":"same-chat","tools":[{"type":"namespace","name":"files","tools":[{"type":"function","name":"read","parameters":{"type":"object"}}]}]}`
+	upstream := newLoopbackHTTPServer(
+		t,
+		http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			got, err := io.ReadAll(r.Body)
+			if err != nil || string(got) != body {
+				t.Errorf("upstream request = %s, error %v", got, err)
+			}
+
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, `{"object":"response","status":"completed","output":[]}`)
+		}),
+	)
+	server := newPassthroughOverrideTestServer(t, upstream.URL+"/v1")
+
+	openAI, cursor := startRoutingListeners(t, server)
+	for _, listener := range []string{openAI, cursor} {
+		reply := postConformance(t, listener+"/v1/responses", body)
+		if reply.status != http.StatusOK {
+			t.Fatalf("passthrough returned %d: %s", reply.status, reply.body)
+		}
+	}
+}
 
 func TestOpenAIConformanceResponsesRejectsFieldsBeforeProviderRequest(t *testing.T) {
 	tests := []struct {
@@ -343,27 +370,28 @@ func TestOpenAIConformanceResponsesStreamEventsAndEcho(t *testing.T) {
 		t.Fatalf("completed usage = %s, want reasoning_tokens 7", completed["usage"])
 	}
 
-	// The Cursor stream omits reasoning_summary_part events, logprobs, and
-	// the request echo fields.
 	cursor := postConformance(t, listeners.cursor+"/v1/responses", body)
 	drainConformanceRequest(t, upstream)
 	cursorNames, cursorPayloads := responsesStreamEvents(t, cursor.body)
-	if indexOfEvent(cursorNames, "response.reasoning_summary_part.added") >= 0 {
-		t.Fatalf("cursor stream gained reasoning_summary_part events: %v", cursorNames)
+	if !slices.Equal(cursorNames, names) {
+		t.Fatalf("Cursor events %v differ from OpenAI events %v", cursorNames, names)
 	}
 
-	if _, present := cursorPayloads[indexOfEvent(
-		cursorNames,
-		"response.output_text.delta",
-	)]["logprobs"]; present {
-		t.Fatal("cursor output_text.delta gained logprobs")
+	for index, payload := range payloads {
+		for key := range payload {
+			requireMember(t, cursorPayloads[index], key)
+		}
 	}
 
 	cursorCompleted := decodeJSONObject(
 		t,
 		cursorPayloads[indexOfEvent(cursorNames, "response.completed")]["response"],
 	)
-	if _, present := cursorCompleted["parallel_tool_calls"]; present {
-		t.Fatal("cursor response object gained request echo fields")
+
+	for key, value := range completed {
+		got := requireMember(t, cursorCompleted, key)
+		if key != "id" && key != "created_at" && key != "output" && string(value) != string(got) {
+			t.Errorf("Cursor response.%s = %s, expected %s", key, got, value)
+		}
 	}
 }

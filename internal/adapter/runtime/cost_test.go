@@ -80,7 +80,7 @@ func TestEstimateCostPricesRecordedTokens(t *testing.T) {
 	in := CostInputs{
 		ModelID:             "claude-sonnet-4",
 		TTL:                 "",
-		InputTokens:         1000,
+		InputTokens:         2000,
 		OutputTokens:        500,
 		CacheCreationTokens: 200,
 		CacheReadTokens:     800,
@@ -105,7 +105,7 @@ func TestEstimateCostSavingsVsNoCache(t *testing.T) {
 	in := CostInputs{
 		ModelID:             "claude-sonnet-4",
 		TTL:                 "",
-		InputTokens:         100,
+		InputTokens:         10_100,
 		OutputTokens:        10,
 		CacheCreationTokens: 0,
 		CacheReadTokens:     10_000,
@@ -195,12 +195,12 @@ func TestEstimateCostCodexModelPricesNonzero(t *testing.T) {
 		t.Fatalf("codex model must price to a nonzero cost, got %d", b.TotalMicrocents)
 	}
 
-	// Input: 10_000 * 125 = 1_250_000
+	// Uncached input: 5_000 * 125 = 625_000
 	// Output: 2_000 * 1000 = 2_000_000
 	// Cache read: 5_000 * 12.5 -> 5_000 * 13 (rounded) = 65_000
 	// $1.25/MTok -> round(125) = 125; $0.125/MTok -> round(12.5) = 13.
-	if b.InputMicrocents != 1_250_000 {
-		t.Errorf("input microcents=%d want 1_250_000", b.InputMicrocents)
+	if b.InputMicrocents != 625_000 {
+		t.Errorf("input microcents=%d want 625_000", b.InputMicrocents)
 	}
 
 	if b.OutputMicrocents != 2_000_000 {

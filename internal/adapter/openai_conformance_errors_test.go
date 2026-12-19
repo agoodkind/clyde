@@ -6,6 +6,63 @@ import (
 	"testing"
 )
 
+func TestOpenAIListenersRejectInvalidAuthentication(t *testing.T) {
+	srv := newPassthroughOverrideTestServer(t, "https://example.invalid/v1")
+	srv.token = "required"
+
+	openAI, cursor := startRoutingListeners(t, srv)
+	for _, tc := range []struct {
+		base   string
+		status int
+		kind   string
+	}{
+		{openAI, http.StatusUnauthorized, "authentication_error"},
+		{cursor, http.StatusBadRequest, "invalid_request_error"},
+	} {
+		response := sendConformance(t, http.MethodGet, tc.base+"/v1/models", "")
+		failure := decodeErrorEnvelope(t, response.body)
+		if response.status != tc.status || failure.Type != tc.kind ||
+			failure.Code != "unauthorized" {
+			t.Fatalf("authentication error = %d %+v", response.status, failure)
+		}
+	}
+}
+
+func TestResponsesPassthroughErrorByListener(t *testing.T) {
+	upstream := newLoopbackHTTPServer(
+		t,
+		http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Retry-After", "5")
+			w.WriteHeader(http.StatusTooManyRequests)
+			_, _ = w.Write(
+				[]byte(
+					`{"error":{"code":"rate_limit_exceeded","message":"quota exceeded","param":"model","type":"rate_limit_error"}}`,
+				),
+			)
+		}),
+	)
+	server := newPassthroughOverrideTestServer(t, upstream.URL+"/v1")
+	openAI, cursor := startRoutingListeners(t, server)
+	const body = `{"model":"local-model","input":"hello"}`
+	standard := postConformance(t, openAI+"/v1/responses", body)
+	failure := decodeErrorEnvelope(t, standard.body)
+	if standard.status != http.StatusTooManyRequests || standard.header.Get("Retry-After") != "5" ||
+		failure.Type != "rate_limit_error" || failure.Code != "rate_limit_exceeded" ||
+		failure.Param != "model" || failure.Message != "quota exceeded" {
+		t.Fatalf("unexpected OpenAI error %d %s", standard.status, standard.body)
+	}
+
+	client := postConformance(t, cursor+"/v1/responses", body)
+	failure = decodeErrorEnvelope(t, client.body)
+	if client.status != http.StatusBadRequest || failure.Type != "invalid_request_error" ||
+		failure.Code != "upstream_rate_limited" || !strings.Contains(
+		failure.Message,
+		"quota exceeded",
+	) {
+		t.Fatalf("unexpected Cursor error %d %s", client.status, client.body)
+	}
+}
+
 func TestOpenAIConformanceUpstreamFailureStatusByListener(t *testing.T) {
 	tests := []struct {
 		name           string
@@ -18,6 +75,12 @@ func TestOpenAIConformanceUpstreamFailureStatusByListener(t *testing.T) {
 			upstreamStatus: http.StatusTooManyRequests,
 			wantOpenAI:     http.StatusTooManyRequests,
 			wantOpenAIType: "rate_limit_error",
+		},
+		{
+			name:           "upstream capacity",
+			upstreamStatus: 529,
+			wantOpenAI:     529,
+			wantOpenAIType: "server_error",
 		},
 		{
 			name:           "server error",
@@ -40,6 +103,11 @@ func TestOpenAIConformanceUpstreamFailureStatusByListener(t *testing.T) {
 					test.upstreamStatus,
 					`{"error":{"message":"upstream said no"}}`,
 				)
+				reply := upstream.reply
+				upstream.reply = func(w http.ResponseWriter) {
+					w.Header().Set("Retry-After", "30")
+					reply(w)
+				}
 				cfg := baseConfig()
 				disableCodexTestRetries(&cfg)
 				listeners := startConformanceServerWithConfig(t, upstream, cfg)
@@ -59,7 +127,12 @@ func TestOpenAIConformanceUpstreamFailureStatusByListener(t *testing.T) {
 					)
 				}
 
-				if !strings.Contains(openAIError.Message, "upstream said no") {
+				if openAI.header.Get("X-Clyde-Listener") != "openai" ||
+					openAI.header.Get("Retry-After") != "30" {
+					t.Fatalf("unexpected OpenAI response headers: %v", openAI.header)
+				}
+
+				if openAIError.Message != "upstream said no" {
 					t.Fatalf(
 						"OpenAI listener message = %q, want upstream diagnostic",
 						openAIError.Message,
@@ -76,6 +149,15 @@ func TestOpenAIConformanceUpstreamFailureStatusByListener(t *testing.T) {
 						cursor.status,
 						cursorError.Type,
 						cursor.body,
+					)
+				}
+
+				if cursor.header.Get("X-Clyde-Listener") != "cursor" ||
+					!strings.HasPrefix(cursorError.Code, "upstream_") {
+					t.Fatalf(
+						"unexpected Cursor listener or code: %q %q",
+						cursor.header.Get("X-Clyde-Listener"),
+						cursorError.Code,
 					)
 				}
 

@@ -33,8 +33,20 @@ capture_ingress = false
 # The default is an exact configured alias. Exact aliases take precedence over
 # wildcard routes.
 default_model = "clyde-fable-5-high-thinking"
-# Set a second adapter port for Cursor BYOK. Omit it to bind only the primary
-# port (default 11434) for generic OpenAI-compatible clients.
+# Generic OpenAI listener binds to `port` (default 11434) for Codex and other OpenAI-compatible clients:
+# - Uses the standard OpenAI contract: docs/adapter/openai-conformance.md
+# - Routes OpenAI-format requests to Codex, Claude, Gemini, or other configured providers.
+# - Native Anthropic routes (/v1/messages, /v1/messages/count_tokens) share `port` with a separate Anthropic envelope.
+# - Keeps the HTTP status code and error message from each provider (for example, HTTP 429 stays HTTP 429).
+#
+# Cursor BYOK listener binds to `cursor_ingress_port` (omit this setting to disable it):
+# - Uses the Cursor BYOK contract: docs/cursor.md
+# - Includes all shared OpenAI fields plus Cursor reasoning, replay, tool, and usage behavior.
+# - Converts every error before HTTP headers to HTTP 400 with invalid_request_error so Cursor displays the real error message.
+#
+# WARNING: Do not mix up `port` and `cursor_ingress_port`.
+# - Point Cursor BYOK's public HTTPS tunnel only to `cursor_ingress_port`. If Cursor sends requests to `port`, HTTP 429 and 5xx errors cause Cursor to hide real error messages behind a generic rate-limit notice.
+# - Point Codex and other OpenAI-compatible clients only to `port`. If those clients send requests to `cursor_ingress_port`, they receive HTTP 400 instead of real HTTP status codes like 401 or 429.
 cursor_ingress_port = 11435
 # Choose blockquote, details, or off for synthetic thinking in Cursor BYOK.
 # Clyde still sends reasoning_content in chat streams. This setting takes

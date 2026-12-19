@@ -294,11 +294,13 @@ func postFailedError(
 	)
 
 	return &UpstreamError{
-		Classification: Classify(nil, err),
-		Status:         0,
-		Message:        fmt.Sprintf("post /v1/messages: %v", err),
-		Cause:          err,
-		ErrorType:      ErrorKindNone,
+		Classification:  Classify(nil, err),
+		OriginalMessage: "",
+		RetryAfter:      "",
+		Status:          0,
+		Message:         fmt.Sprintf("post /v1/messages: %v", err),
+		Cause:           err,
+		ErrorType:       ErrorKindNone,
 	}
 }
 
@@ -318,11 +320,13 @@ func (c *Client) upstreamStatusError(
 	c.recordEgress(ctx, ex, resp.StatusCode, resp.Header, errBody)
 
 	return &UpstreamError{
-		Classification: Classify(resp, nil),
-		Status:         resp.StatusCode,
-		Message:        truncate(string(errBody), 600),
-		Cause:          nil,
-		ErrorType:      ErrorKindNone,
+		Classification:  Classify(resp, nil),
+		OriginalMessage: truncate(string(errBody), 600),
+		RetryAfter:      resp.Header.Get("Retry-After"),
+		Status:          resp.StatusCode,
+		Message:         truncate(string(errBody), 600),
+		Cause:           nil,
+		ErrorType:       ErrorKindNone,
 	}
 }
 
@@ -378,11 +382,13 @@ func (c *Client) handle429Response(
 	}
 
 	return &UpstreamError{
-		Classification: class,
-		Status:         resp.StatusCode,
-		Message:        message,
-		Cause:          nil,
-		ErrorType:      ErrorKindNone,
+		Classification:  class,
+		OriginalMessage: truncate(string(errBody), 600),
+		RetryAfter:      ev.RetryAfter,
+		Status:          resp.StatusCode,
+		Message:         message,
+		Cause:           nil,
+		ErrorType:       ErrorKindNone,
 	}
 }
 

@@ -75,6 +75,16 @@ func (s *Server) forwardPassthroughModel(
 	}
 
 	defer func() { _ = response.Body.Close() }()
+
+	return s.writeModelLookup(ctx, w, requestedModel, response)
+}
+
+func (s *Server) writeModelLookup(
+	ctx context.Context,
+	writer http.ResponseWriter,
+	requestedModel string,
+	response *http.Response,
+) error {
 	body, err := io.ReadAll(io.LimitReader(response.Body, passthroughModelLookupLimit+1))
 	if err != nil {
 		s.log.WarnContext(
@@ -112,20 +122,30 @@ func (s *Server) forwardPassthroughModel(
 		)
 	}
 
-	switch {
-	case response.StatusCode == http.StatusNotFound:
-		return adapterErrModelNotFound("The model '" + requestedModel + "' does not exist")
-	case response.StatusCode < http.StatusOK || response.StatusCode >= http.StatusMultipleChoices:
-		return adapterErrUpstreamFailed(
-			"passthrough_override",
-			"fallback model lookup returned HTTP "+strconv.Itoa(response.StatusCode),
-			nil,
-		)
+	if response.StatusCode < http.StatusOK || response.StatusCode >= http.StatusMultipleChoices {
+		var failure *adapterError
+		if response.StatusCode == http.StatusNotFound {
+			failure = adapterErrModelNotFound("The model '" + requestedModel + "' does not exist")
+		} else {
+			failure = mapUpstreamForFamily(
+				adapterRouteOpenAI,
+				"passthrough_override",
+				response.StatusCode,
+				anthropicCodeClassForStatus(response.StatusCode),
+				"",
+				passthroughOverrideUpstreamErrorMessage(response.StatusCode, body),
+			)
+		}
+
+		failure.UpstreamStatus = response.StatusCode
+		failure.preserveUpstream(body, response.Header.Get("Retry-After"))
+
+		return failure
 	}
 
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(response.StatusCode)
-	if _, err := w.Write(body); err != nil {
+	writer.Header().Set("Content-Type", "application/json")
+	writer.WriteHeader(response.StatusCode)
+	if _, err := writer.Write(body); err != nil {
 		s.log.WarnContext(
 			ctx,
 			"adapter.models.fallback_lookup_write_failed",

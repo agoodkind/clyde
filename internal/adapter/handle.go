@@ -93,6 +93,10 @@ func (s *Server) handle(family adapterRouteFamily, fn adapterHandler) http.Handl
 
 		clydeingress.SetHTTPHeaders(corr, r.Header)
 		clydeingress.SetHTTPHeaders(corr, w.Header())
+		if listener := ingressLabelFromContext(r.Context()); listener != "" {
+			w.Header().Set("X-Clyde-Listener", listener)
+		}
+
 		ctx := adapterruntime.WithExecutionID(
 			correlation.WithContext(r.Context(), corr),
 			newExecutionID(),
@@ -130,6 +134,8 @@ func (s *Server) handle(family adapterRouteFamily, fn adapterHandler) http.Handl
 		s.adapterChatDispatchLog().InfoContext(
 			ctx,
 			"adapter.request.io",
+			"listener",
+			ingressLabelFromContext(ctx),
 			"request_id",
 			reqID,
 			"execution_id",

@@ -125,6 +125,52 @@ func TestResponsesPassthroughRewritesOnlyConfiguredModel(t *testing.T) {
 	}
 }
 
+func TestResponsesPassthroughEffortAndCache(t *testing.T) {
+	type request struct {
+		Model     string                   `json:"model"`
+		Reasoning *adapteropenai.Reasoning `json:"reasoning"`
+		Key       string                   `json:"prompt_cache_key"`
+	}
+	requests := make(chan request, 1)
+	upstream := httptest.NewServer(
+		http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var got request
+			if err := json.NewDecoder(r.Body).Decode(&got); err != nil {
+				t.Errorf("decode request: %v", err)
+			}
+
+			requests <- got
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, `{"id":"resp_1","object":"response","status":"completed"}`)
+		}),
+	)
+	t.Cleanup(upstream.Close)
+	srv := newNamedPassthroughResponsesServer(t, upstream.URL+"/v1", "wire-model")
+
+	for _, effort := range []string{"", "none", "minimal", "low", "medium", "high", "xhigh", "max"} {
+		body := `{"model":"responses-alias","prompt_cache_key":"session","input":"hi"`
+		if effort != "" {
+			body += `,"reasoning":{"effort":"` + effort + `"}`
+		}
+
+		rec := httptest.NewRecorder()
+		srv.mux.ServeHTTP(
+			rec,
+			httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(body+"}")),
+		)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("effort %q failed: %s", effort, rec.Body)
+		}
+
+		got := <-requests
+		if got.Key != "session" || got.Model != "wire-model" ||
+			(effort == "" && got.Reasoning != nil) ||
+			(effort != "" && (got.Reasoning == nil || got.Reasoning.Effort != effort)) {
+			t.Fatalf("incorrect upstream request for %q: %+v", effort, got)
+		}
+	}
+}
+
 func TestResponsesPassthroughPreservesZstdWireEncoding(t *testing.T) {
 	requestBody := []byte(`{"model":"snapshot-alias","input":"compressed"}`)
 	compressedRequest := zstdEncodeNativeResponseBody(t, requestBody)
@@ -520,6 +566,32 @@ func TestResponsesPassthroughRejectsFailedStreamBeforeStreamOpened(t *testing.T)
 				}
 			},
 		)
+	}
+}
+
+func TestPassthroughUsageReportsReasoningAndCacheDetails(t *testing.T) {
+	const usage = `{"input_tokens":11,"output_tokens":7,"total_tokens":18,"input_tokens_details":{"cache_write_tokens":2,"cached_tokens":4},"output_tokens_details":{"reasoning_tokens":5}}`
+	const object = `{"usage":` + usage + `}`
+	const event = "event: response.completed\ndata: " + `{"type":"response.completed","response":` + object + `}` + "\n\n"
+	const chat = `{"usage":{"prompt_tokens":11,"completion_tokens":7,"total_tokens":18,"prompt_tokens_details":{"cached_tokens":4,"cache_write_tokens":2},"completion_tokens_details":{"reasoning_tokens":5}}}`
+	parser := newPassthroughSSEUsageParser()
+
+	for i := range len(event) {
+		parser.Write([]byte{event[i]})
+	}
+
+	for name, got := range map[string]Usage{
+		"object":         passthroughOverrideUsageFromBody([]byte(object)),
+		"buffered event": passthroughOverrideUsageFromBody([]byte(event)),
+		"stream":         parser.Usage(),
+		"chat":           passthroughOverrideUsageFromBody([]byte(chat)),
+	} {
+		reasoning := got.ReportedReasoningTokens()
+		if reasoning == nil || *reasoning != 5 || got.CachedTokens() != 4 ||
+			got.WrittenTokens() != 2 ||
+			got.TotalTokens != 18 {
+			t.Errorf("%s usage=%+v", name, got)
+		}
 	}
 }
 

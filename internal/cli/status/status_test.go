@@ -29,6 +29,12 @@ func testSnapshot() statusSnapshot {
 			SupervisorFingerprint:  "development",
 			WorkerPIDs:             []int{654},
 			WorkerError:            "",
+			Runtime: &daemonsvc.RuntimeStatus{
+				Listeners: []daemonsvc.BoundListenerStatus{
+					{Name: "adapter", Network: "tcp", Address: "[::1]:21434"},
+					{Name: "adapter.cursor", Network: "tcp", Address: "[::1]:21435"},
+				},
+			},
 		},
 		freshness: conversation.SearchFreshness{
 			Manifest:     2900,
@@ -66,6 +72,8 @@ func TestRenderLinesEmitsOneRawFactPerLine(t *testing.T) {
 		"daemon.responding true",
 		"supervisor.pid 321",
 		"worker.pids 654",
+		"adapter.openai.address [::1]:21434",
+		"adapter.cursor.address [::1]:21435",
 		"semantic_freshness.manifest 2900 conversations",
 		"semantic_freshness.needed 3 conversations",
 		"semantic_freshness.pending 3 conversations",

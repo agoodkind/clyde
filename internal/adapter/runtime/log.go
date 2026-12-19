@@ -63,6 +63,9 @@ type RequestEvent struct {
 	FinishReason               string
 	TokensIn                   int
 	TokensOut                  int
+	ReasoningTokens            *int
+	CacheReadReported          bool
+	CacheCreationReported      bool
 	CacheReadTokens            int
 	CacheCreationTokens        int
 	DerivedCacheCreationTokens int
@@ -114,7 +117,7 @@ func LogCompleted(log *slog.Logger, ctx context.Context, attrs CompletedAttrs) {
 	}
 
 	hitRatio := 0.0
-	if denom := attrs.TokensIn + attrs.CacheReadTokens; denom > 0 {
+	if denom := attrs.TokensIn; denom > 0 {
 		hitRatio = float64(attrs.CacheReadTokens) / float64(denom)
 	}
 
@@ -173,85 +176,29 @@ type StartedAttrs struct {
 
 // LogStarted is part of Clyde's typed adapter surface.
 func LogStarted(log *slog.Logger, ctx context.Context, sink RequestEventSink, attrs StartedAttrs) {
-	if log == nil {
-		return
-	}
-
-	corr := attrs.Correlation
-	if corr.TraceID == "" {
-		corr = correlation.FromContext(ctx)
-	}
-
-	logAttrs := []slog.Attr{
-		slog.String("provider", attrs.Provider),
-		slog.String("backend", attrs.Backend),
-		slog.String("request_id", attrs.RequestID),
-		slog.String("execution_id", executionID(attrs.ExecutionID, ctx)),
-		slog.String("alias", attrs.Alias),
-		slog.String("model", attrs.ModelID),
-		slog.Bool("stream", attrs.Stream),
-		slog.String("ingress", attrs.Ingress),
-	}
-	logAttrs = append(logAttrs, corr.Attrs()...)
-	log.LogAttrs(
-		ctx,
-		slog.LevelInfo,
-		"adapter.request.started",
-		append([]slog.Attr{slog.String("concern", "adapter.chat.dispatch")}, logAttrs...)...,
-	)
-	if sink != nil {
-		sink(
-			ctx,
-			RequestEvent{
-				Stage:       RequestStageStarted,
-				Provider:    attrs.Provider,
-				Backend:     attrs.Backend,
-				RequestID:   attrs.RequestID,
-				ExecutionID: executionID(attrs.ExecutionID, ctx),
-				Alias:       attrs.Alias,
-				ModelID:     attrs.ModelID,
-				Stream:      attrs.Stream,
-				Correlation: corr,
-				FinishReason:
-
-				// StreamOpenedAttrs is part of Clyde's typed adapter surface.
-				"",
-				TokensIn:                   0,
-				TokensOut:                  0,
-				CacheReadTokens:            0,
-				CacheCreationTokens:        0,
-				DerivedCacheCreationTokens: 0,
-				ToolCallCount:              0,
-				ToolCallNames:              nil,
-				HasSubagentToolCall:        false,
-				DurationMs:                 0,
-				Err:                        "",
-			},
-		)
-	}
+	logStage(log, ctx, sink, attrs, RequestStageStarted, "adapter.request.started")
 }
 
-// StreamOpenedAttrs is part of Clyde's typed adapter surface.
-type StreamOpenedAttrs struct {
-	Provider    string
-	Backend     string
-	RequestID   string
-	ExecutionID string
-	Alias       string
-	ModelID     string
-	Stream      bool
-	// Ingress names the adapter listener the request arrived on
-	// ("openai" or "cursor"); empty when the split is not configured.
-	Ingress     string
-	Correlation correlation.Context
-}
+// StreamOpenedAttrs records the request that opened the stream.
+type StreamOpenedAttrs = StartedAttrs
 
-// LogStreamOpened is part of Clyde's typed adapter surface.
+// LogStreamOpened reports when the provider opens a stream.
 func LogStreamOpened(
 	log *slog.Logger,
 	ctx context.Context,
 	sink RequestEventSink,
 	attrs StreamOpenedAttrs,
+) {
+	logStage(log, ctx, sink, attrs, RequestStageStreamOpened, "adapter.request.stream_opened")
+}
+
+func logStage(
+	log *slog.Logger,
+	ctx context.Context,
+	sink RequestEventSink,
+	attrs StartedAttrs,
+	stage RequestStage,
+	message string,
 ) {
 	if log == nil {
 		return
@@ -276,30 +223,30 @@ func LogStreamOpened(
 	log.LogAttrs(
 		ctx,
 		slog.LevelInfo,
-		"adapter.request.stream_opened",
+		message,
 		append([]slog.Attr{slog.String("concern", "adapter.chat.dispatch")}, logAttrs...)...,
 	)
 	if sink != nil {
 		sink(
 			ctx,
 			RequestEvent{
-				Stage:       RequestStageStreamOpened,
-				Provider:    attrs.Provider,
-				Backend:     attrs.Backend,
-				RequestID:   attrs.RequestID,
-				ExecutionID: executionID(attrs.ExecutionID, ctx),
-				Alias:       attrs.Alias,
-				ModelID:     attrs.ModelID,
-				Stream:      attrs.Stream,
-				Correlation: corr,
-				FinishReason:
-
-				// LogTerminal is part of Clyde's typed adapter surface.
-				"",
+				Stage:                      stage,
+				Provider:                   attrs.Provider,
+				Backend:                    attrs.Backend,
+				RequestID:                  attrs.RequestID,
+				ExecutionID:                executionID(attrs.ExecutionID, ctx),
+				Alias:                      attrs.Alias,
+				ModelID:                    attrs.ModelID,
+				Stream:                     attrs.Stream,
+				Correlation:                corr,
+				FinishReason:               "",
 				TokensIn:                   0,
 				TokensOut:                  0,
 				CacheReadTokens:            0,
 				CacheCreationTokens:        0,
+				ReasoningTokens:            nil,
+				CacheReadReported:          false,
+				CacheCreationReported:      false,
 				DerivedCacheCreationTokens: 0,
 				ToolCallCount:              0,
 				ToolCallNames:              nil,
@@ -348,6 +295,8 @@ func LogTerminal(log *slog.Logger, ctx context.Context, sink RequestEventSink, e
 		slog.Int("completion_tokens", ev.TokensOut),
 		slog.Int("cache_read_tokens", ev.CacheReadTokens),
 		slog.Int("cache_creation_tokens", ev.CacheCreationTokens),
+		slog.Bool("cache_read_reported", ev.CacheReadReported),
+		slog.Bool("cache_creation_reported", ev.CacheCreationReported),
 		slog.Int("derived_cache_creation_tokens", ev.DerivedCacheCreationTokens),
 		slog.Int("tool_call_count", ev.ToolCallCount),
 		slog.Any("tool_call_names", ev.ToolCallNames),
@@ -355,6 +304,17 @@ func LogTerminal(log *slog.Logger, ctx context.Context, sink RequestEventSink, e
 		slog.Int64("duration_ms", ev.DurationMs),
 		slog.String("error", ev.Err),
 	}
+	if ev.ReasoningTokens != nil {
+		logAttrs = append(logAttrs, slog.Int("reasoning_tokens", *ev.ReasoningTokens))
+	}
+
+	if ev.CacheReadReported && ev.TokensIn > 0 {
+		logAttrs = append(
+			logAttrs,
+			slog.Float64("cache_hit_ratio", float64(ev.CacheReadTokens)/float64(ev.TokensIn)),
+		)
+	}
+
 	logAttrs = append(logAttrs, corr.Attrs()...)
 	log.LogAttrs(ctx, level, msg, logAttrs...)
 	if sink != nil {
