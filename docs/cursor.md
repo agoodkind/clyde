@@ -1,83 +1,44 @@
 # Cursor BYOK contract
 
-Clyde must implement the OpenAI API once for both listeners. Every shared
-API change must work on both in the same release. Cursor adds client behavior
-to the shared contract. Only Cursor requires the error handling below.
+Clyde runs two separate local HTTP listeners that accept OpenAI-format API requests:
+
+- Generic OpenAI listener (`port`, default `11434`) serves Codex, Claude, Gemini, and other OpenAI clients. It returns the HTTP status code and error message from each provider.
+- Cursor BYOK listener (`cursor_ingress_port`, default `11435`) serves Cursor's bring-your-own-key feature. It exists separately because Cursor requires client-specific behavior and hides real provider error messages behind a generic rate-limit notice when it receives HTTP 429 or a 5xx status.
+
+Both listeners share one implementation of OpenAI API fields. Every shared API change applies to both listeners in the same release. Only Cursor BYOK uses the HTTP 400 error rule.
 
 ## Listener selection
 
-Clyde must select the contract from the local port that accepted the connection.
-Request headers and body fields must never change that choice.
+Clyde chooses a contract based only on which local port accepted a connection. Request headers and body fields do not change that choice.
+
+Listener ports and example local endpoints:
 
 | Client | Adapter setting | Example local endpoint |
 | --- | --- | --- |
-| Codex and other OpenAI clients | `port` | `http://localhost:11434/v1` |
+| Codex, Claude, Gemini, and other OpenAI clients | `port` | `http://localhost:11434/v1` |
 | Cursor BYOK (bring your own key) | `cursor_ingress_port` | `http://localhost:11435/v1` |
 
-Cursor’s servers call the public HTTPS endpoint. Its tunnel must point to
-the Cursor listener. The optional MITM proxy observes connections from the
-desktop app and does not select the BYOK contract.
+Each listener serves a different caller:
 
-## Required OpenAI fields
+- Cursor servers send BYOK requests across the internet to a public HTTPS tunnel targeting `cursor_ingress_port`.
+- Codex, Claude, Gemini, and other OpenAI clients send requests directly to `port`.
+- An optional MITM proxy observes traffic from the desktop app and does not select a BYOK contract.
 
-Both listeners must populate every applicable OpenAI field for model discovery,
-Chat Completions, Responses and legacy Completions. Preserve model creation
-times, reasoning items, tool calls and usage in ordinary and streaming replies.
-Never replace a reported count with zero or invent a missing measurement.
+Run `clyde status` to check both bound listener addresses. The `X-Clyde-Listener` response header returns `openai` for the generic OpenAI listener or `cursor` for the Cursor BYOK listener.
 
-For example, both listeners must report the same token counts under `usage`
-when the provider returns the following measurements.
-
-| Measurement | Chat Completions | Responses | Example tokens |
-| --- | --- | --- | ---: |
-| Reasoning | `completion_tokens_details.reasoning_tokens` | `output_tokens_details.reasoning_tokens` | 7 |
-| Cache reads | `prompt_tokens_details.cached_tokens` | `input_tokens_details.cached_tokens` | 3 |
-| Cache writes | `prompt_tokens_details.cache_write_tokens` | `input_tokens_details.cache_write_tokens` | 2 |
-
-Include [reasoning tokens](https://developers.openai.com/api/docs/guides/reasoning)
-in output tokens and [cache reads and writes](https://developers.openai.com/api/docs/guides/prompt-caching)
-in input tokens. Do not add these details to the totals again.
-
-## Required Cursor additions
-
-| Behavior | What Cursor must retain |
-| --- | --- |
-| Reasoning input | Accept both `{"reasoning":"high"}` and `{"reasoning":{"effort":"high"}}` in Chat Completions. Reject conflicting efforts. |
-| Thinking display | Preserve structured reasoning even when Markdown thinking blocks are off. |
-| Streaming | Send the final Chat usage chunk even without an explicit request. Keep compatibility warnings for omitted fields and tools. |
-| Identity | Preserve workspace, conversation, branch and generation IDs across turns. |
-| Replay and tools | Preserve reply metadata, tool call and result pairing, and the patch formats below. |
-
-## Model routing
-
-Clyde resolves Cursor model requests through the declarative adapter catalog.
-An exact catalog ID or alias wins before any wildcard route.
-
-The reference configuration claims `gpt-*` for Codex and `claude-*` for
-Anthropic on the Cursor ingress surface. These claims come from ordered
-`[[adapter.model_routes]]` rules, not compiled prefix checks. A wildcard match
-preserves the requested model for the selected provider.
-
-Wildcard matches route immediately but never appear in `/v1/models`. Cursor
-sees the exact catalog IDs and aliases that the configuration advertises, plus
-the Claude account models that Clyde reads from the Anthropic Models API.
-
-Clyde rejects routes to disabled providers before publishing the catalog.
-Once a route matches, Clyde must not retry with another provider. If resolution
-fails, the Cursor listener must return a model error under the Cursor error
-contract. See [adapter model routing](adapter/overview.md) for resolution order.
+If Cursor sends requests to `port`, HTTP 429 and 5xx errors cause Cursor to hide real error messages behind a generic rate-limit notice. If Codex, Claude, Gemini, or other OpenAI clients send requests to `cursor_ingress_port`, those clients receive HTTP 400 instead of real HTTP status codes like 401 or 429.
 
 ## Combined request lifecycle
 
-With the optional proxy enabled, a Cursor chat uses both connections.
+With the optional MITM proxy enabled, a single Cursor BYOK chat turn uses both Clyde surfaces in sequence:
 
 ```mermaid
 flowchart LR
   app["Cursor app"] --> mitm["Clyde MITM proxy (localhost)"]
   mitm --> servers["Cursor servers"]
-  servers --> cf["Cloudflare"]
-  cf --> ingress["Clyde Cursor BYOK listener"]
-  ingress --> provider["Model provider"]
+  servers --> cf["Cloudflare HTTPS tunnel"]
+  cf --> ingress["Cursor BYOK listener (cursor_ingress_port)"]
+  ingress --> provider["Model provider (Codex, Claude, Gemini)"]
   provider --> ingress
   ingress --> cf
   cf --> servers
@@ -85,55 +46,91 @@ flowchart LR
   mitm --> app
 ```
 
-## Cursor BYOK tool bridge
+- The MITM proxy runs on `localhost` and captures traffic between the Cursor app and Cursor servers.
+- Cursor servers send the BYOK API request through Cloudflare to `cursor_ingress_port`.
 
-The resolved Cursor model selects the `apply_patch` representation. This keeps
-the native GPT and `clyde-codex-*` contracts separate while ordinary function
-calls remain on the existing argument path.
+## Required OpenAI fields
 
-`clyde-codex-*` routes preserve the established JSON contract. Clyde streams a
-single JSON object with an `input` field and JSON-escapes each patch fragment.
+Both listeners populate every applicable OpenAI field for these endpoints:
 
-Native GPT routes preserve the exact freeform patch text that Codex returns.
-Clyde rejects an invalid freeform translation instead of replacing it with an
-empty object or repairing the patch.
+- Model discovery (`GET /v1/models` and `GET /v1/models/{model}`)
+- Chat Completions (`POST /v1/chat/completions`)
+- Responses (`POST /v1/responses`)
+- Legacy Completions (`POST /v1/completions`)
 
-Cursor-visible tool call IDs remain unchanged. Clyde creates a bounded,
-deterministic ID only for Codex egress when Cursor supplies an ID longer than
-Codex accepts. The paired Codex tool output uses that same projected ID.
+Both listeners keep model creation times, reasoning items, tool calls, and token counts in ordinary and streaming replies. Neither listener replaces a reported token count with zero or invents a missing measurement.
 
-The capture store preserves raw `BidiAppend` transport bytes as the forensic
-record. Linked decoded rows retain the protobuf field tree, recognized hex
-envelope, semantic tool fields, ordering, correlation identifiers, and an
-explicit decode error when the body cannot be decoded. The decoded record does
-not replace the raw body.
+Example token field mapping when a provider reports `7` reasoning tokens, `3` cache read tokens, and `2` cache write tokens:
 
-## Reply metadata
+| Measurement | Chat Completions field | Responses field | Example tokens |
+| --- | --- | --- | ---: |
+| Reasoning | `completion_tokens_details.reasoning_tokens` | `output_tokens_details.reasoning_tokens` | 7 |
+| Cache reads | `prompt_tokens_details.cached_tokens` | `input_tokens_details.cached_tokens` | 3 |
+| Cache writes | `prompt_tokens_details.cache_write_tokens` | `input_tokens_details.cache_write_tokens` | 2 |
 
-Clyde stores Cursor BYOK reply metadata in the private SQLite database
-`adapter/cursor/replay.db` under its state directory. Each reply includes one
-HTML comment with the conversation ID and reply ID. Cursor displays warnings
-and any thinking blockquotes Clyde sends as Markdown.
+Totals follow OpenAI accounting rules:
 
-When Cursor sends a reply back, Clyde checks its text and tool calls before
-restoring provider metadata. Clyde uses the readable history if the saved
-record is missing or the reply changed. When Cursor returns only tool calls,
-Clyde looks up the reply by an exact, unique match on those calls. When an
-older reply still contains provider metadata in HTML comments, Clyde imports
-that metadata when Cursor resends the reply.
+- Total output tokens include [reasoning tokens](https://developers.openai.com/api/docs/guides/reasoning).
+- Total input tokens include [cache reads and writes](https://developers.openai.com/api/docs/guides/prompt-caching).
+- Detail counts do not add to those totals a second time.
+
+## Required Cursor additions
+
+Cursor BYOK keeps these behaviors on top of shared OpenAI fields:
+
+| Behavior | Contract |
+| --- | --- |
+| Reasoning input | Accepts `{"reasoning":"high"}` and `{"reasoning":{"effort":"high"}}` in Chat Completions. Rejects requests where both disagree on effort. |
+| Thinking display | Keeps structured reasoning even when Markdown thinking blocks are off. |
+| Streaming | Sends a final Chat Completions usage chunk even when a request omits `include_usage`. Keeps compatibility warnings for omitted fields and tools. |
+| Identity | Keeps workspace, conversation, branch, and generation IDs across turns. |
+| Replay and tools | Keeps reply metadata, tool call and result pairing, and patch tool formats. |
+
+## Custom formatting and hidden fields
+
+Clyde inserts hidden HTML comments into Cursor BYOK replies to preserve thinking boundaries, provider origin, and replay metadata across turns. Cursor hides HTML comments from the rendered chat view while returning the full message text on subsequent turns.
+
+Example assistant reply containing synthetic thinking markers:
+
+```markdown
+<!--clyde-thinking data-ref="rs_phase5_42" data-origin="codex"-->
+> **💭 Thinking...**
+> Checking existing route definitions before editing.
+
+<!--/clyde-thinking-->
+
+I checked the route definitions and updated the handler.
+```
+
+How Clyde stores and restores reply metadata:
+
+- Clyde stores full Cursor BYOK reply metadata in the SQLite database `adapter/cursor/replay.db` under Clyde's state directory.
+- Each reply carries an HTML comment with its conversation ID and reply ID.
+- When Cursor sends a reply back, Clyde checks its text and tool calls before restoring provider metadata.
+- If a saved record is missing or the reply text changed, Clyde uses the readable message history.
+- When Cursor returns only tool calls, Clyde matches the reply by an exact, unique match on those calls.
+- When an older reply still contains inline provider metadata in HTML comments, Clyde imports that metadata when Cursor resends the reply.
+
+## Model routing
+
+Clyde rejects routes to disabled providers before publishing a model catalog. After a route matches, Clyde does not retry with another provider. When model resolution fails, Cursor BYOK returns an error under the Cursor error contract. See [adapter model routing](adapter/overview.md) for the shared resolution order.
 
 ## Error boundary
 
-Cursor can hide a provider’s message behind a generic rate-limit notice
-when it receives HTTP 429 or a server error. Before sending headers, Clyde
-must return **HTTP 400 for every Cursor BYOK error**, including local errors
-and direct forwarding failures. Use `invalid_request_error` and a specific
-code. Upstream failures require a typed `upstream_*` code.
+Cursor can hide a real provider error message behind a generic rate-limit notice when it receives HTTP 429 or a 5xx status.
 
-The standard OpenAI listener must preserve the upstream status, message and
-retry guidance. These examples show the required HTTP status on each listener.
+Before sending HTTP headers on `cursor_ingress_port`, Clyde guarantees these fields:
 
-| Failure | Standard OpenAI | Cursor BYOK |
+- HTTP status is 400 for every error, including upstream failures, local errors, and native Codex forwarding failures.
+- `error.type` equals `invalid_request_error`.
+- `error.code` uses a specific error code.
+- Upstream failures use a typed `upstream_*` code.
+
+On `port`, a generic OpenAI listener keeps the HTTP status code, error message, and retry guidance from the provider.
+
+Required HTTP status on each listener for example failures:
+
+| Example failure | Generic OpenAI listener (`port`) | Cursor BYOK listener (`cursor_ingress_port`) |
 | --- | ---: | ---: |
 | Invalid credentials | 401 | 400 |
 | Permission denied | 403 | 400 |
@@ -142,8 +139,7 @@ retry guidance. These examples show the required HTTP status on each listener.
 | Server unavailable | 503 | 400 |
 | Anthropic capacity limit | 529 | 400 |
 
-For example, if the provider requests a 30-second delay, Cursor must receive
-a readable explanation.
+Example Cursor BYOK JSON response when a provider asks the client to wait 30 seconds:
 
 ```json
 {
@@ -155,17 +151,22 @@ a readable explanation.
 }
 ```
 
-Cursor also checks the message text. When Anthropic returned
-`overloaded_error: Overloaded`, Cursor displayed “User Provided API Key Rate
-Limit Exceeded” even with HTTP 400. For a capacity error, explain that
-Anthropic’s servers are temporarily busy and ask the user to retry shortly.
-Use the same wording if the failure occurs during a stream.
+Cursor also inspects error message text:
 
-Once Clyde starts a stream, it cannot change the HTTP status. Clyde must
-end the stream with the endpoint’s error event and include the listener’s
-error details. It must never report success after a failure.
+- Real failure example: when Anthropic returned `overloaded_error: Overloaded`, Cursor displayed `User Provided API Key Rate Limit Exceeded` even with HTTP 400.
+- For an Anthropic capacity error, Clyde states that Anthropic servers are temporarily busy and suggests retrying shortly.
+- Streaming capacity failures use that same wording.
+
+After Clyde sends HTTP headers for a stream, it cannot change the HTTP status:
+
+- Clyde ends a failed stream with the error event for that endpoint.
+- That error event includes the listener error details.
+- A failed stream never reports success or completion.
 
 ## Related documentation
 
+Additional documentation for Cursor BYOK and the generic OpenAI listener:
+
+- [OpenAI conformance matrix](adapter/openai-conformance.md)
+- [Cursor compatibility warnings](adapter/compatibility.md)
 - [Cursor MITM setup](cursor-mitm-setup.md)
-- [Desktop proxy configuration](https://github.com/agoodkind/desktop-via-clyde)
