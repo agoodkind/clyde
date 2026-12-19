@@ -170,3 +170,8 @@ Additional documentation for Cursor BYOK and the generic OpenAI listener:
 - [OpenAI conformance matrix](adapter/openai-conformance.md)
 - [Cursor compatibility warnings](adapter/compatibility.md)
 - [Cursor MITM setup](cursor-mitm-setup.md)
+- [OpenAI Chat Completions reference](https://developers.openai.com/api/reference/resources/chat)
+- [OpenAI Responses create reference](https://developers.openai.com/api/reference/resources/responses/methods/create)
+- [OpenAI Models reference](https://developers.openai.com/api/reference/resources/models)
+- [OpenAI Completions reference](https://developers.openai.com/api/reference/resources/completions)
+- [OpenAI error code guide](https://developers.openai.com/api/docs/guides/error-codes)
