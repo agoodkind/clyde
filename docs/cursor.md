@@ -155,15 +155,15 @@ a readable explanation.
 }
 ```
 
-Cursor also classifies message text. During the Anthropic Opus incident,
-`overloaded_error: Overloaded` triggered “User Provided API Key Rate Limit
-Exceeded” even with HTTP 400. Preserve the tested wording in
-[anthropicOverloadedClientMessage](../internal/adapter/anthropic_provider_dispatch.go)
-for capacity errors, including streaming failures.
+Cursor also checks the message text. When Anthropic returned
+`overloaded_error: Overloaded`, Cursor displayed “User Provided API Key Rate
+Limit Exceeded” even with HTTP 400. For a capacity error, explain that
+Anthropic’s servers are temporarily busy and ask the user to retry shortly.
+Use the same wording if the failure occurs during a stream.
 
-Once a stream starts, HTTP cannot change its status. Emit the endpoint’s
-terminal error event with the listener’s error details. Never report success
-after a failure.
+Once Clyde starts a stream, it cannot change the HTTP status. Clyde must
+end the stream with the endpoint’s error event and include the listener’s
+error details. It must never report success after a failure.
 
 ## Related documentation
 
