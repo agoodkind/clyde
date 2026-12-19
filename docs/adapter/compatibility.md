@@ -11,17 +11,24 @@ records that contract.
 
 ## Native Codex boundary
 
-Clyde uses authenticated native forwarding when a request meets both conditions:
+Normally, when Clyde receives a `/v1/responses` request, Clyde parses the JSON body into an internal format, checks each field against the target provider's capabilities, and either warns on or rejects unsupported fields.
 
-- It includes a valid `X-Codex-Turn-Metadata` header.
-- Its top-level model resolves to Codex.
+When the Codex CLI sends a `/v1/responses` request to a Codex model, it relies on Codex-specific fields, tools, and identifiers that normal field projection would drop or reject. To preserve those Codex features while still managing authentication and logging, Clyde skips field projection and forwards the raw request body directly to ChatGPT's Codex backend using Clyde's configured ChatGPT Codex OAuth token and account identity.
 
-During native forwarding, Clyde handles requests and responses as follows:
+Clyde uses this native forwarding path only when a request meets both conditions:
 
-- It does not rewrite fields or emit compatibility warnings.
-- It keeps unknown fields, tools, and identifiers unchanged.
-- It replaces inbound credentials with Clyde's configured Codex OAuth token and account identity.
-- Generic OpenAI listener keeps upstream errors unchanged.
+- A valid `X-Codex-Turn-Metadata` header is present on the request.
+- The top-level `model` field resolves to Codex.
+
+How Clyde handles forwarded requests:
+
+- Clyde forwards request fields, unknown fields, tools, and identifiers unchanged.
+- Clyde does not emit compatibility warnings.
+- Clyde replaces inbound credentials with Clyde's configured ChatGPT Codex OAuth token and account identity.
+
+How Clyde handles forwarded responses:
+
+- Generic OpenAI listener keeps upstream error statuses and bodies unchanged.
 - Cursor BYOK listener ([error boundary](../cursor.md#error-boundary)) converts failed responses to HTTP 400 before HTTP headers.
 - Successful response bytes stay unchanged except when Clyde's opt-in `reorient_summary_injection` updates the final assistant summary during v1 compaction. See [reorient delivery overview](../reorient/overview.md) for Clyde's optional reorient behavior on Claude and Codex.
 
