@@ -386,13 +386,16 @@ func TestSanitizeHeaderToken(t *testing.T) {
 	}
 
 	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
+		t.Run(
+			tc.name,
+			func(t *testing.T) {
+				t.Parallel()
 
-			if got := sanitizeHeaderToken(tc.input); got != tc.want {
-				t.Fatalf("sanitizeHeaderToken(%q) = %q, want %q", tc.input, got, tc.want)
-			}
-		})
+				if got := sanitizeHeaderToken(tc.input); got != tc.want {
+					t.Fatalf("sanitizeHeaderToken(%q) = %q, want %q", tc.input, got, tc.want)
+				}
+			},
+		)
 	}
 }
 
