@@ -99,7 +99,7 @@ An exact model entry defines a capability profile covering context window size, 
 - Passing `none` explicitly requests disabled reasoning.
 - Omitting reasoning effort lets a model alias or target model supply its default effort.
 - On OpenAI-compatible passthrough routes, an upstream provider validates standard reasoning levels even when a local model profile lists only a subset.
-- A fixed-effort alias rejects a request that specifies a conflicting reasoning effort. For example, if `clyde-fable-5-high-thinking` is pinned to `high` and a request sends `"reasoning_effort": "low"`, Clyde rejects that request. If the request omits `"reasoning_effort"` or sends `"high"`, Clyde accepts it and uses `"high"`.
+- A fixed-effort alias rejects a request that specifies a conflicting reasoning effort. This strict rejection is Clyde-specific behavior. For example, if `clyde-fable-5-high-thinking` is pinned to `high` and a request sends `"reasoning_effort": "low"`, Clyde rejects that request. If the request omits `"reasoning_effort"` or sends `"high"`, Clyde accepts it and uses `"high"`.
 The profile may map a public reasoning effort to a provider wire value without
 changing the caller-facing capability name.
 Transport-specific context limits report the same transport Clyde uses for the
