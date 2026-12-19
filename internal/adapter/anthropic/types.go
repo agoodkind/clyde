@@ -401,7 +401,7 @@ func (r Request) MarshalJSON() ([]byte, error) {
 		return nil, fmt.Errorf("anthropic: marshaled request is not a JSON object: %q", encoded)
 	}
 
-	out := make([]byte, 0, len(encoded)+len(insertion))
+	out := make([]byte, 0, len(encoded))
 	out = append(out, '{')
 	out = append(out, insertion...)
 	out = append(out, encoded[1:]...)

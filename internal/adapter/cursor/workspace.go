@@ -10,7 +10,7 @@ import (
 var workspacePathRE = regexp.MustCompile(`(?m)\bWorkspace Path:\s*([^\n<]+)`)
 
 func workspacePath(req adapteropenai.ChatRequest) string {
-	sources := make([]string, 0, len(req.Messages)+1)
+	sources := make([]string, 0, len(req.Messages))
 	for _, msg := range req.Messages {
 		if text := adapteropenai.FlattenContent(msg.Content); text != "" {
 			sources = append(sources, text)

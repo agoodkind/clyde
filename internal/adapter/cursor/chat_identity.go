@@ -334,7 +334,7 @@ func DeriveLineage(req adapteropenai.ChatRequest) []string {
 }
 
 func lineageEntry(msg adapteropenai.ChatMessage) string {
-	parts := make([]string, 0, 6+len(msg.ToolCalls)*2)
+	parts := make([]string, 0, 6)
 	appendLineagePart(&parts, "role", msg.Role)
 	appendLineagePart(&parts, "name", msg.Name)
 	appendLineagePart(&parts, "tool_call_id", msg.ToolCallID)
