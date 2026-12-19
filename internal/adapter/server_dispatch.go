@@ -667,7 +667,7 @@ func (s *Server) logMessagesRequired(
 
 // chatToolNames flattens tool and legacy function names from a chat request.
 func chatToolNames(req ChatRequest) []string {
-	toolNames := make([]string, 0, len(req.Tools)+len(req.Functions))
+	toolNames := make([]string, 0, len(req.Tools))
 	for _, t := range req.Tools {
 		toolNames = append(toolNames, t.Function.Name)
 	}

@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"log/slog"
 	"net/http"
+	"strings"
 	"testing"
 
 	"goodkind.io/clyde/internal/mitm"
@@ -356,6 +357,45 @@ func TestParseProtobufFieldsBoundsTopLevelFields(t *testing.T) {
 
 	if len(fields) > 4096 {
 		t.Fatalf("top-level fields = %d, want at most 4096", len(fields))
+	}
+}
+
+func TestSanitizeHeaderToken(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name  string
+		input string
+		want  string
+	}{
+		{
+			name:  "valid uuid",
+			input: "550e8400-e29b-41d4-a716-446655440000",
+			want:  "550e8400-e29b-41d4-a716-446655440000",
+		},
+		{name: "trimmed id", input: "  orig_123.4  ", want: "orig_123.4"},
+		{name: "empty", input: "   ", want: ""},
+		{name: "bearer header rejected", input: "Bearer secret-token", want: ""},
+		{name: "cookie header rejected", input: "session=abc; secret=xyz", want: ""},
+		{name: "newline rejected", input: "id-1\nforged", want: ""},
+		{
+			name:  "over length rejected",
+			input: strings.Repeat("a", maxDiagnosticHeaderIDLen+1),
+			want:  "",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(
+			tc.name,
+			func(t *testing.T) {
+				t.Parallel()
+
+				if got := sanitizeHeaderToken(tc.input); got != tc.want {
+					t.Fatalf("sanitizeHeaderToken(%q) = %q, want %q", tc.input, got, tc.want)
+				}
+			},
+		)
 	}
 }
 

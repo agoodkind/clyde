@@ -291,9 +291,9 @@ func RequestInclude(requested []string, includeEncryptedReasoning bool) []string
 		return nil
 	}
 
-	seen := make(map[string]struct{}, len(requested)+1)
+	seen := make(map[string]struct{}, len(requested))
 
-	out := make([]string, 0, len(requested)+1)
+	out := make([]string, 0, len(requested))
 	for _, item := range requested {
 		item = strings.TrimSpace(item)
 		if item == "" {

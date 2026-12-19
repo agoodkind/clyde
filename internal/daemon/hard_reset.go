@@ -537,8 +537,8 @@ func printResetPlan(
 				"process.daemon.lifecycle",
 				"component",
 				"daemon",
-				"path",
-				path,
+				"section",
+				"removals",
 				"err",
 				err,
 			)
@@ -571,8 +571,8 @@ func printResetPlan(
 				"process.daemon.lifecycle",
 				"component",
 				"daemon",
-				"path",
-				root,
+				"section",
+				"preserved_roots",
 				"err",
 				err,
 			)

@@ -242,7 +242,16 @@ func decodeRecord(payload []byte, columns []collection.ScalarColumn) (rowRecord,
 		return record, reader.err
 	}
 
-	record.cells = make([]storedCell, 0, cellCount)
+	if cellCount < 0 || cellCount > len(columns) {
+		return record, errMalformedRecord
+	}
+
+	if cellCount > 0 {
+		record.cells = make([]storedCell, 0, len(columns))
+	} else {
+		record.cells = []storedCell{}
+	}
+
 	for range cellCount {
 		column := reader.count(int64(len(columns) - 1))
 		if reader.err != nil {

@@ -232,7 +232,7 @@ func metadataHasAny(m map[string]json.RawMessage, keys ...string) bool {
 }
 
 func rawToolNames(req adapteropenai.ChatRequest) []string {
-	names := make([]string, 0, len(req.Tools)+len(req.Functions))
+	names := make([]string, 0, len(req.Tools))
 	for _, tool := range req.Tools {
 		if name := strings.TrimSpace(tool.Function.Name); name != "" {
 			names = append(names, name)

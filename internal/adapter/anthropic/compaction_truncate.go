@@ -87,7 +87,7 @@ func TruncateCompactionRequest(
 		)
 	}
 
-	kept := make([]json.RawMessage, 0, cut.MessageIndex+len(messages)-instructionStart+2)
+	kept := make([]json.RawMessage, 0, len(messages))
 	kept = append(kept, messages[:cut.MessageIndex]...)
 
 	boundary, err := truncateMessage(messages[cut.MessageIndex], cut.SegmentIndex, cut.HeadRunes)

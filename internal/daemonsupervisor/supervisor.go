@@ -491,7 +491,7 @@ func EnvWithOverrides(base []string, overrides ...string) []string {
 		remove[key] = true
 	}
 
-	out := make([]string, 0, len(base)+len(overrides))
+	out := make([]string, 0, len(base))
 	for _, entry := range base {
 		key, ok := envKey(entry)
 		if !ok {
