@@ -101,9 +101,41 @@ still warns.
 
 Both listeners accept function tools organized in namespaces. Providers such as Anthropic Messages API and Chat Completions endpoints accept only one flat `name` string per tool and do not support nested namespace objects. When projecting to those providers, Clyde translates names automatically:
 
-- Clyde combines each namespace and function pair into one stable flat name (for example, namespace `github` and function `list_issues` become `ns_<hash>_list_issues`).
+- Clyde combines each namespace and function pair into one stable flat name.
+- Clyde prepends any namespace `description` to the function `description`.
 - Clyde restores the original namespace and function name in the response.
-- Clyde pairs each tool result with its original call ID.
+- Clyde pairs each tool result with its original `call_id`.
+
+Example `/v1/responses` tool sent by a client:
+
+```json
+{
+  "type": "namespace",
+  "name": "github",
+  "description": "GitHub tools",
+  "tools": [
+    {
+      "type": "function",
+      "name": "list_issues",
+      "description": "List repository issues"
+    }
+  ]
+}
+```
+
+Example flattened tool Clyde sends to Anthropic or a Chat Completions provider:
+
+```json
+{
+  "type": "function",
+  "function": {
+    "name": "ns_<hash>_list_issues",
+    "description": "GitHub tools List repository issues"
+  }
+}
+```
+
+When the provider calls `ns_<hash>_list_issues`, Clyde restores `"namespace": "github"` and `"name": "list_issues"` in the response returned to the client.
 
 On the Cursor listener, a `/v1/responses` request with non-function tools in
 its `tools` array sends the function tools, drops the rest, and warns with code
