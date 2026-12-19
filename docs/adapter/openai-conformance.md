@@ -1,10 +1,10 @@
 # OpenAI conformance matrix
 
-This reference records the OpenAI contract for every route the generic OpenAI listener advertises, and the Clyde behavior verified against it. The generic OpenAI listener is the adapter `port`. The Cursor BYOK listener is `cursor_ingress_port`. Clyde selects the contract from the label the accepted connection receives, never from request headers or body.
+The [two listeners](overview.md#select-the-listener) share a single OpenAI implementation. The accepting socket determines which client-specific rules apply. Request headers, model names and request bodies cannot change the listener.
 
 ## Reference snapshot
 
-The contract comes from these sources, read on 2026-09-27. The `access_programs` request field was checked against the Responses create reference on 2026-09-29.
+The public OpenAI SDK defines the shared request, response and streaming fields for both listeners. Clients do not need private Codex metadata.
 
 - [Chat Completions reference](https://developers.openai.com/api/reference/resources/chat)
 - [Responses create reference](https://developers.openai.com/api/reference/resources/responses/methods/create)
@@ -12,9 +12,9 @@ The contract comes from these sources, read on 2026-09-27. The `access_programs`
 - [Completions reference](https://developers.openai.com/api/reference/resources/completions)
 - [Error code guide](https://developers.openai.com/api/docs/guides/error-codes)
 - The `openai` Python SDK 3.19.2 Pydantic models, which mark each required response field
-- The official OpenAI Go SDK `github.com/openai/openai-go/v3` v3.88.0, which marks each required response field with an `api:"required"` tag
+- The official OpenAI Go SDK `github.com/openai/openai-go/v4` v4.4.0 marks required response fields with an `api:"required"` tag.
 
-`TestOpenAIGoSDKConformanceCodexProvider` and `TestOpenAIGoSDKConformanceAnthropicProvider` run the Go SDK client against the generic OpenAI listener. They check every response object and stream event against the SDK's required tags and presence metadata.
+`TestOpenAIGoSDKConformanceCodexProvider` and `TestOpenAIGoSDKConformanceAnthropicProvider` run the Go SDK client against both listeners. They check every response object and stream event against the SDK's required tags and presence metadata.
 
 A disposition is one of five values. Implemented means Clyde produces the documented behavior. Forwarded means Clyde passes the value to a provider that honors it. Rejected means Clyde returns HTTP 400 `invalid_request_error` with the field in `param` before any provider request starts. Deviation means Clyde differs from the reference, and the row states the difference. Not advertised means Clyde registers no route for the method.
 
@@ -22,13 +22,14 @@ A disposition is one of five values. Implemented means Clyde produces the docume
 
 | Behavior | Reference | Disposition | Test |
 | --- | --- | --- | --- |
-| An upstream 4xx, 500, 502, 503, or 504 returns the upstream status. Another 5xx becomes 500. A failure with no upstream status uses 429 for rate limits, 401 for auth, 502 for network and generic failures, and 503 for an unavailable backend. | Error code guide | Implemented | `TestOpenAIConformanceUpstreamFailureStatusByListener` |
+| The standard listener preserves upstream HTTP errors, including 429 for rate limits and 529 for capacity. Clyde returns the upstream retry interval when available. | Error code guide | Implemented | `TestOpenAIConformanceUpstreamFailureStatusByListener`, `TestResponsesPassthroughErrorByListener` |
+| An invalid bearer token returns HTTP 401 on the standard listener. Only the Cursor listener converts this error to HTTP 400. | Error code guide | Implemented | `TestOpenAIListenersRejectInvalidAuthentication` |
 | `error.type` follows the status: 400, 404, 405, 409, and 422 are `invalid_request_error`, 401 is `authentication_error`, 403 is `permission_error`, 429 is `rate_limit_error`, 503 is `service_unavailable_error`, and other 5xx are `server_error`. | Error code guide, SDK status classes | Implemented | `TestOpenAIConformanceUpstreamFailureStatusByListener` |
 | An unknown model returns 404 with code `model_not_found` and param `model`. | Models reference, SDK `NotFoundError` | Implemented | `TestOpenAIConformanceModelsListAndRetrieve`, SDK smoke |
 | A mid-stream Chat failure writes one `data: {"error": ...}` frame with the documented type, then one `[DONE]` frame. | Chat Completions streaming | Implemented | `TestOpenAIConformanceChatMidStreamFailure` |
 | `error.message` repeats the upstream diagnostic. The `error` object also includes the `clyde` diagnostics member. | Error code guide | Implemented | `TestOpenAIConformanceUpstreamFailureStatusByListener` |
 
-Clyde classifies an explicit Codex prompt rejection under its usage policy as `invalid_request_error` with code `upstream_policy_rejected`. The error message explains the rejection and includes the Clyde request ID.
+Clyde classifies an explicit Codex prompt rejection under its usage policy as `invalid_request_error` with code `upstream_policy_rejected`. Error diagnostics include the request ID and listener.
 
 ## Models
 
@@ -45,7 +46,7 @@ Clyde classifies an explicit Codex prompt rejection under its usage policy as `i
 | Behavior | Reference | Disposition | Test |
 | --- | --- | --- | --- |
 | A nonstreaming response always writes `choices[].logprobs`, `message.content`, and `message.refusal`, with JSON null for an absent value. | Chat completion object | Implemented | `TestOpenAIGoSDKConformanceCodexProvider` |
-| `usage.completion_tokens_details.reasoning_tokens` reports the provider count and is absent when the provider reports none. Codex reports `output_tokens_details.reasoning_tokens`. Anthropic reports `output_tokens_details.thinking_tokens`. | Chat usage object | Implemented | `TestOpenAIConformanceReportsUpstreamReasoningTokens`, `TestOpenAIConformanceOmitsAbsentReasoningDetail`, `TestOpenAIGoSDKConformanceAnthropicProvider` |
+| Clyde reports reasoning tokens in `usage.completion_tokens_details.reasoning_tokens` when available. Codex reports `output_tokens_details.reasoning_tokens`. Anthropic reports `output_tokens_details.thinking_tokens`. | Chat usage object | Implemented | `TestOpenAIConformanceReportsUpstreamReasoningTokens`, `TestOpenAIConformanceRejectsMissingResponsesUsageDetail`, `TestOpenAIGoSDKConformanceAnthropicProvider` |
 | `usage.prompt_tokens_details` reports `cached_tokens` and `cache_write_tokens` when the provider reports them. Anthropic reports `cache_read_input_tokens` and `cache_creation_input_tokens`. | Chat usage object | Implemented | `TestOpenAIConformanceReportsUpstreamReasoningTokens`, `TestOpenAIGoSDKConformanceAnthropicProvider` |
 | With `stream_options.include_usage`, every ordinary chunk has `usage: null`, one final chunk has empty `choices` and aggregate usage, and one `[DONE]` ends the stream. | `stream_options.include_usage` | Implemented | `TestOpenAIConformanceChatStreamUsageOptIn`, SDK smoke |
 | Without the option, no chunk has a `usage` member and no aggregate chunk is sent. | `stream_options.include_usage` | Implemented | `TestOpenAIConformanceChatStreamWithoutUsageOptIn` |
@@ -86,7 +87,7 @@ The provider columns show the disposition of each request field that one provide
 | `response.output_text.delta` and `response.output_text.done` have an empty `logprobs` array. | Responses streaming events | Implemented | `TestOpenAIConformanceResponsesStreamEventsAndEcho` |
 | Each reasoning segment is its own reasoning output item. A reasoning segment after a message or tool item starts a new item with a new id, in the stream and in the nonstreaming object. | Responses streaming events, Response object | Implemented | `TestOpenAIConformanceResponsesSeparatesReasoningItems` |
 | A field the provider omits or overrides returns 400 unless the field is a hint or its value is the documented default. Hints are `prompt_cache_key`, `prompt_cache_options`, `prompt_cache_retention`, `user`, `safety_identifier`, `metadata`, and `stream_options`. | Create request body | Rejected | `TestOpenAIConformanceResponsesRejectsFieldsBeforeProviderRequest`, `TestOpenAIConformanceResponsesAcceptsDocumentedDefaults` |
-| Clyde omits `access_programs` from the Response object and the `response` member of `response.created`, `response.in_progress`, and `response.completed` because neither Codex nor Anthropic reports which access program applied. | OpenAI Go SDK v3.88.0 marks `responses.Response.AccessPrograms` as required. | Deviation | `TestOpenAIGoSDKConformanceCodexProvider`, `TestOpenAIGoSDKConformanceAnthropicProvider` |
+| Both listeners include `access_programs` in translated response objects and lifecycle events. Clyde returns null when the provider does not report an effective access program. | Response object | Implemented | `TestOpenAIGoSDKConformanceCodexProvider`, `TestOpenAIGoSDKConformanceAnthropicProvider` |
 | `access_programs: null` is accepted. A non-null access program returns 400 with `access_programs` in `error.param` because neither Codex nor Anthropic supports OpenAI access program selection. | Create request body | Rejected | `TestOpenAIConformanceResponsesRejectsFieldsBeforeProviderRequest`, `TestOpenAIConformanceResponsesAcceptsDocumentedDefaults` |
 | A built-in or custom tool the provider cannot run returns 400 for `tools`. | Create request body | Rejected | `TestOpenAIConformanceResponsesRejectsFieldsBeforeProviderRequest` |
 | `previous_response_id`, `prompt`, and `conversation` return 400. Clyde stores no responses, prompts, or conversations. | Create request body | Rejected | `TestOpenAIConformanceResponsesRejectsFieldsBeforeProviderRequest` |
@@ -108,9 +109,15 @@ The existing per-provider field dispositions come from the same catalog as the C
 
 ## Cursor and native Codex contracts
 
-The Cursor BYOK listener uses the compatibility contract. It returns upstream failures as HTTP 400 `invalid_request_error` with a typed `upstream_*` code. It sends Responses compatibility warnings, the forced Chat usage chunk, the legacy Chat-shaped `/v1/completions` response, and the model list without `created`. Its usage has no `completion_tokens_details` and no `prompt_tokens_details.cache_write_tokens`. Anthropic usage writes `prompt_tokens_details` only for a cache read. Its Responses usage always reports `input_tokens_details` and a zero `reasoning_tokens`. `TestOpenAIConformanceUpstreamFailureStatusByListener`, `TestOpenAIConformanceChatStreamWithoutUsageOptIn`, `TestOpenAIConformanceReportsUpstreamReasoningTokens`, `TestAnthropicReportedUsageKeepsCursorUsageBytes`, `TestOpenAIConformanceModelsListAndRetrieve`, and the Responses warning tests verify these behaviors.
+Both listeners report the same model timestamps, reasoning items, request echoes and usage details for translated requests. Each reports the provider’s actual reasoning token count, cache reads and cache writes. A reported zero differs from an unavailable count. Cursor accepts partial usage and omits unavailable details. The standard Responses listener rejects missing required usage details.
 
-Clyde classifies a Responses request for native Codex forwarding when the request has valid `X-Codex-Turn-Metadata` and its model resolves to Codex. Clyde forwards that request body, its unknown fields, the upstream status, and the response bytes unchanged on every listener. Clyde encodes adapter-side errors for that request with the compatibility contract. `TestOpenAIListenerKeepsNativeCodexForwardingContract` and `TestOpenAIListenerKeepsNativeCodexTransportFailureContract` verify these behaviors.
+Cursor also accepts string reasoning levels, displays synthetic thinking and compatibility warnings, and includes usage on both the Chat finish chunk and the final usage chunk. Both chunks report the same totals. Count them once. Both listeners render legacy completions as `text_completion`.
+
+The [Cursor error policy](../cursor.md#error-boundary) covers all errors before streaming starts. `TestOpenAIConformanceChatMidStreamFailure` checks the terminal failure event on each listener. `TestOpenAIConformanceChatStreamWithoutUsageOptIn`, `TestOpenAIConformanceReportsUpstreamReasoningTokens`, `TestAnthropicReportedUsagePreservesCursorDetails`, and `TestOpenAIConformanceModelsListAndRetrieve` compare both listeners.
+
+Clyde selects native Codex forwarding only when the request includes valid `X-Codex-Turn-Metadata` and the model resolves to Codex. The standard listener preserves the upstream status and body. Cursor applies its error policy even for native requests. `TestOpenAIListenerKeepsNativeCodexForwardingContract` and `TestOpenAIListenerKeepsNativeCodexTransportFailureContract` verify these cases.
+
+For OpenAI-compatible passthrough, both listeners preserve namespace tools and prompt cache keys. `TestResponsesPassthroughPreservesNamespaceAndCacheOnBothListeners` compares the request body that the upstream receives.
 
 ## Out of scope
 

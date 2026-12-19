@@ -6,7 +6,6 @@ import (
 	"errors"
 	"net/http"
 	"reflect"
-	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -24,21 +23,13 @@ import (
 	adapterresolver "goodkind.io/clyde/internal/adapter/resolver"
 )
 
-// These tests run the official OpenAI Go SDK against the generic OpenAI
-// listener. After the SDK decodes each response and stream event, the shape
+// These tests run the official OpenAI Go SDK against both listeners. After the SDK decodes each response and stream event, the shape
 // check reads the SDK schema tags. It fails when a field tagged
 // api:"required" is missing or when a present field does not decode into
 // its SDK type. It resolves each discriminated union with AsAny and fails
 // on an unrecognized variant.
 
 const sdkRequiredTag = "required"
-
-// sdkOmittedRequiredFields maps SDK struct types to required fields that
-// Clyde omits from responses. The conformance matrix records each entry
-// as a Deviation.
-var sdkOmittedRequiredFields = map[reflect.Type][]string{
-	reflect.TypeFor[responses.Response](): {"AccessPrograms"},
-}
 
 func sdkShapeProblems(value reflect.Value, path string) []string {
 	switch value.Kind() {
@@ -103,8 +94,7 @@ func sdkStructShapeProblems(value reflect.Value, path string) []string {
 
 		fieldPath := path + "." + strings.Split(field.Tag.Get("json"), ",")[0]
 		raw := presence.Raw()
-		required := strings.Contains(field.Tag.Get("api"), sdkRequiredTag) &&
-			!slices.Contains(sdkOmittedRequiredFields[valueType], field.Name)
+		required := strings.Contains(field.Tag.Get("api"), sdkRequiredTag)
 		switch {
 		case raw == respjson.Omitted && required:
 			problems = append(problems, fieldPath+": missing required field")
@@ -172,8 +162,15 @@ func TestOpenAIGoSDKConformanceCodexProvider(t *testing.T) {
 			_, _ = writer.Write([]byte(codexReasoningSSEBody()))
 		},
 	}
+
 	listeners := startConformanceServer(t, upstream)
-	client := newConformanceSDKClient(t, listeners.openAI)
+	for _, base := range []string{listeners.openAI, listeners.cursor} {
+		checkCodexSDK(t, newConformanceSDKClient(t, base), base == listeners.cursor)
+	}
+}
+
+func checkCodexSDK(t *testing.T, client openai.Client, cursor bool) {
+	t.Helper()
 	ctx := context.Background()
 
 	models, err := client.Models.List(ctx)
@@ -189,7 +186,12 @@ func TestOpenAIGoSDKConformanceCodexProvider(t *testing.T) {
 
 	requireSDKShape(t, "models.get", *model)
 	_, err = client.Models.Get(ctx, "does-not-exist")
-	requireSDKError(t, "models.get missing", err, http.StatusNotFound, "model")
+	missingStatus := http.StatusNotFound
+	if cursor {
+		missingStatus = http.StatusBadRequest
+	}
+
+	requireSDKError(t, "models.get missing", err, missingStatus, "model")
 
 	chatParams := openai.ChatCompletionNewParams{
 		Model:    "gpt-future",
@@ -214,13 +216,21 @@ func TestOpenAIGoSDKConformanceCodexProvider(t *testing.T) {
 		t.Fatalf("chat stream: %v", err)
 	}
 
-	rejectedParams := openai.ChatCompletionNewParams{
-		Model:       "gpt-future",
-		Messages:    []openai.ChatCompletionMessageParamUnion{openai.UserMessage("hi")},
-		Temperature: openai.Float(0.2),
+	if !cursor {
+		rejectedParams := openai.ChatCompletionNewParams{
+			Model:       "gpt-future",
+			Messages:    []openai.ChatCompletionMessageParamUnion{openai.UserMessage("hi")},
+			Temperature: openai.Float(0.2),
+		}
+		_, err = client.Chat.Completions.New(ctx, rejectedParams)
+		requireSDKError(
+			t,
+			"chat unsupported temperature",
+			err,
+			http.StatusBadRequest,
+			"temperature",
+		)
 	}
-	_, err = client.Chat.Completions.New(ctx, rejectedParams)
-	requireSDKError(t, "chat unsupported temperature", err, http.StatusBadRequest, "temperature")
 
 	responseParams := responses.ResponseNewParams{
 		Model: "gpt-future",
@@ -342,7 +352,13 @@ func anthropicReportedUsage() anthropic.Usage {
 
 func TestOpenAIGoSDKConformanceAnthropicProvider(t *testing.T) {
 	listeners := startAnthropicConformanceServer(t, anthropicReportedUsage())
-	client := newConformanceSDKClient(t, listeners.openAI)
+	for _, base := range []string{listeners.openAI, listeners.cursor} {
+		checkAnthropicSDK(t, newConformanceSDKClient(t, base))
+	}
+}
+
+func checkAnthropicSDK(t *testing.T, client openai.Client) {
+	t.Helper()
 	ctx := context.Background()
 
 	chat, err := client.Chat.Completions.New(
@@ -388,7 +404,7 @@ func TestOpenAIGoSDKConformanceAnthropicProvider(t *testing.T) {
 	}
 }
 
-func TestAnthropicReportedUsageKeepsCursorUsageBytes(t *testing.T) {
+func TestAnthropicReportedUsagePreservesCursorDetails(t *testing.T) {
 	listeners := startAnthropicConformanceServer(t, anthropicReportedUsage())
 
 	chat := postConformance(
@@ -401,7 +417,7 @@ func TestAnthropicReportedUsageKeepsCursorUsageBytes(t *testing.T) {
 	}
 
 	chatUsage := string(requireMember(t, decodeJSONObject(t, chat.body), "usage"))
-	wantChatUsage := `{"prompt_tokens":12,"completion_tokens":5,"total_tokens":17,"input_tokens":12,"output_tokens":5,"cache_write_tokens":2}`
+	wantChatUsage := `{"prompt_tokens":12,"completion_tokens":5,"total_tokens":17,"prompt_tokens_details":{"cached_tokens":0,"cache_write_tokens":2},"completion_tokens_details":{"reasoning_tokens":3},"input_tokens":12,"output_tokens":5,"cache_write_tokens":2}`
 	if chatUsage != wantChatUsage {
 		t.Errorf("cursor chat usage = %s, want %s", chatUsage, wantChatUsage)
 	}
@@ -416,7 +432,7 @@ func TestAnthropicReportedUsageKeepsCursorUsageBytes(t *testing.T) {
 	}
 
 	responsesUsage := string(requireMember(t, decodeJSONObject(t, collected.body), "usage"))
-	wantResponsesUsage := `{"input_tokens":12,"output_tokens":5,"total_tokens":17,"input_tokens_details":{"cached_tokens":0},"output_tokens_details":{"reasoning_tokens":0}}`
+	wantResponsesUsage := `{"input_tokens":12,"output_tokens":5,"total_tokens":17,"input_tokens_details":{"cached_tokens":0,"cache_write_tokens":2},"output_tokens_details":{"reasoning_tokens":3}}`
 	if responsesUsage != wantResponsesUsage {
 		t.Errorf("cursor responses usage = %s, want %s", responsesUsage, wantResponsesUsage)
 	}

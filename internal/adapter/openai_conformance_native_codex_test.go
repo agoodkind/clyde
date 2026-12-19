@@ -58,7 +58,7 @@ func TestOpenAIListenerKeepsNativeCodexForwardingContract(t *testing.T) {
 		}),
 	)
 	srv := newNativeResponsesServer(t, upstream.URL, &nativeRawRefreshAuth{})
-	openAIURL, _ := startRoutingListeners(t, srv)
+	openAIURL, cursorURL := startRoutingListeners(t, srv)
 
 	forwarded := postNativeCodexResponses(t, openAIURL+"/v1/responses", requestBody)
 	if forwarded.status != http.StatusInternalServerError ||
@@ -77,18 +77,23 @@ func TestOpenAIListenerKeepsNativeCodexForwardingContract(t *testing.T) {
 		)
 	}
 
-	// A resolver failure after native classification returns the
-	// compatibility status 400 instead of the documented 404.
+	cursor := postNativeCodexResponses(t, cursorURL+"/v1/responses", requestBody)
+	failure := decodeErrorEnvelope(t, cursor.body)
+	if cursor.status != http.StatusBadRequest || failure.Type != "invalid_request_error" ||
+		failure.Code != "upstream_failed" {
+		t.Fatalf("unexpected native Cursor error %d %s", cursor.status, cursor.body)
+	}
+
 	unknownModel := postNativeCodexResponses(
 		t,
 		openAIURL+"/v1/responses",
 		`{"model":"unrouted-native","input":"native"}`,
 	)
 	unknownModelError := decodeErrorEnvelope(t, unknownModel.body)
-	if unknownModel.status != http.StatusBadRequest ||
+	if unknownModel.status != http.StatusNotFound ||
 		unknownModelError.Type != "invalid_request_error" {
 		t.Fatalf(
-			"native resolver failure = %d %q, want 400 invalid_request_error; body=%s",
+			"native resolver failure = %d %q, want 404 invalid_request_error; body=%s",
 			unknownModel.status,
 			unknownModelError.Type,
 			unknownModel.body,
@@ -109,9 +114,9 @@ func TestOpenAIListenerKeepsNativeCodexTransportFailureContract(t *testing.T) {
 		`{"model":"gpt-native","input":"native"}`,
 	)
 	failure := decodeErrorEnvelope(t, failed.body)
-	if failed.status != http.StatusBadRequest || failure.Type != "invalid_request_error" {
+	if failed.status != http.StatusBadGateway || failure.Type != "server_error" {
 		t.Fatalf(
-			"native transport failure = %d %q, want 400 invalid_request_error; body=%s",
+			"native transport failure = %d %q, want 502 server_error; body=%s",
 			failed.status,
 			failure.Type,
 			failed.body,

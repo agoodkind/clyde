@@ -2814,7 +2814,12 @@ func newNativeResponsesServerWithCapture(
 	cfg.Codex.BaseURL = upstreamURL
 	cfg.CaptureIngress = store != nil
 	cfg.ModelRoutes = []config.AdapterModelRoute{
-		modelRouteForTest("gpt-*", config.AdapterModelProviderCodex, config.AdapterIngressOpenAI),
+		modelRouteForTest(
+			"gpt-*",
+			config.AdapterModelProviderCodex,
+			config.AdapterIngressOpenAI,
+			config.AdapterIngressCursor,
+		),
 	}
 	srv, err := New(
 		context.Background(),

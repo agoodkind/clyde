@@ -182,6 +182,23 @@ func mapUpstreamForFamily(
 	return adapterErrorFromMapping(family, provider, upstreamStatus, mapping)
 }
 
+// Keep the original diagnostics separate from the compatibility message.
+func (e *adapterError) preserveUpstream(body []byte, retryAfter string) {
+	mapper, found := defaultBoundaryRegistry.upstreamMapper(adapterRouteOpenAI)
+	if !found {
+		return
+	}
+
+	decoder, found := mapper.(errcontract.UpstreamErrorDecoder)
+	if !found {
+		return
+	}
+
+	details := decoder.DecodeUpstreamError(body)
+	details.RetryAfter = retryAfter
+	e.Original = &details
+}
+
 // adapterErrorFromMapping folds a primitive UpstreamMapping returned
 // by a provider mapper into the generic *adapterError. The boundary
 // uses HTTPStatus and the neutral Code/Param/Message verbatim and
@@ -199,6 +216,7 @@ func adapterErrorFromMapping(
 ) *adapterError {
 	return &adapterError{
 		Class:             classForMappedCode(mapping.Info.Code),
+		Original:          nil,
 		HTTPStatus:        mapping.HTTPStatus,
 		Message:           mapping.Info.Message,
 		Code:              mapping.Info.Code,
@@ -230,6 +248,7 @@ func upstreamCatchAllAdapterError(
 		Class:             adapterErrorUpstreamFailed,
 		HTTPStatus:        http.StatusBadRequest,
 		Message:           folded,
+		Original:          nil,
 		Code:              "upstream_failed",
 		Param:             "",
 		Provider:          provider,
@@ -398,6 +417,20 @@ func applyDocumentedShape(aerr *adapterError) *adapterError {
 		return nil
 	}
 
+	if original := aerr.Original; original != nil {
+		if original.Message != "" {
+			aerr.Message = original.Message
+		}
+
+		if original.Code != "" {
+			aerr.Code = original.Code
+		}
+
+		if original.Param != "" {
+			aerr.Param = original.Param
+		}
+	}
+
 	if status := documentedUpstreamStatus(aerr); status > 0 {
 		aerr.HTTPStatus = status
 		return aerr
@@ -410,27 +443,13 @@ func applyDocumentedShape(aerr *adapterError) *adapterError {
 	return aerr
 }
 
-// documentedUpstreamStatus returns zero when the error has no usable
-// upstream HTTP status and 500 for a nonstandard upstream server status.
+// Preserve provider errors, including nonstandard capacity statuses.
 func documentedUpstreamStatus(aerr *adapterError) int {
-	if !adapterErrorFromUpstream(aerr) {
-		return 0
+	if adapterErrorFromUpstream(aerr) && aerr.UpstreamStatus >= http.StatusBadRequest {
+		return aerr.UpstreamStatus
 	}
 
-	status := aerr.UpstreamStatus
-	switch {
-	case status >= http.StatusBadRequest && status < http.StatusInternalServerError:
-		return status
-	case status == http.StatusInternalServerError,
-		status == http.StatusBadGateway,
-		status == http.StatusServiceUnavailable,
-		status == http.StatusGatewayTimeout:
-		return status
-	case status > http.StatusInternalServerError:
-		return http.StatusInternalServerError
-	default:
-		return 0
-	}
+	return 0
 }
 
 // Local rejections and upstream invalid requests share the invalid_request

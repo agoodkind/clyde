@@ -73,9 +73,7 @@ func (s *Server) handleResponses(ctx context.Context, hctx *handlerCtx) (err err
 		corr,
 	)
 	if nativeErr != nil {
-		// tryDispatchNativeCodexResponses returns an error only after it
-		// classifies the request for native Codex raw forwarding.
-		return markRawForwardingError(nativeErr)
+		return nativeErr
 	}
 
 	if handledNative {
@@ -341,8 +339,16 @@ func (s *Server) forwardPassthroughResponsesWire(
 		contentEncoding = ""
 	}
 
-	if modelOverride != "" {
-		rewrittenBody := passthroughResponsesBodyWithModel(decodedBody, modelOverride)
+	var effort string
+	if req.Responses != nil && req.Responses.Reasoning != nil {
+		requested := req.Responses.Reasoning.Effort
+		if requested != "" && requested != req.ProviderEffort().String() {
+			effort = req.ProviderEffort().String()
+		}
+	}
+
+	if modelOverride != "" || effort != "" {
+		rewrittenBody := passthroughResponsesBody(decodedBody, modelOverride, effort)
 		encodedBody, encoded := encodeNativeResponsesBody(rewrittenBody, contentEncoding)
 		if !encoded {
 			s.respondAdapterError(
@@ -430,9 +436,7 @@ func (s *Server) dispatchNativeCodexResponses(
 		s.respondAdapterError(
 			w,
 			r,
-			markRawForwardingError(
-				codexProviderAdapterError(adaptercodex.ErrCodexProviderNotConfigured),
-			),
+			codexProviderAdapterError(adaptercodex.ErrCodexProviderNotConfigured),
 		)
 
 		return
@@ -456,7 +460,19 @@ func (s *Server) dispatchNativeCodexResponses(
 
 		var result adapterprovider.Result
 		lifecycle.terminal(ctx, result, err)
-		s.respondAdapterError(w, r, markRawForwardingError(codexProviderAdapterError(err)))
+		s.respondAdapterError(w, r, codexProviderAdapterError(err))
+
+		return
+	}
+
+	if response.StatusCode >= http.StatusMultipleChoices &&
+		openAIIngressSurface(ctx) == adapterresolver.IngressCursor {
+		defer func() { _ = response.Body.Close() }()
+		if v2Recovery != nil {
+			v2Recovery.ReleaseRecovery()
+		}
+
+		s.rejectNativeResponse(ctx, w, r, response, lifecycle)
 
 		return
 	}
@@ -491,12 +507,57 @@ func (s *Server) dispatchNativeCodexResponses(
 		)
 	}
 
+	s.copyNativeResponses(
+		ctx,
+		w,
+		response,
+		lifecycle,
+		streamingResponse,
+		v2Plan,
+		v2Recovery,
+		v2Transformer,
+	)
+}
+
+func (s *Server) rejectNativeResponse(
+	ctx context.Context,
+	writer http.ResponseWriter,
+	request *http.Request,
+	response *http.Response,
+	lifecycle *providerRequestLifecycle,
+) {
+	snippet, readErr := io.ReadAll(io.LimitReader(response.Body, passthroughModelLookupLimit))
+	if readErr != nil {
+		s.log.WarnContext(ctx, "adapter.codex.error_body_read_failed", "err", readErr)
+	}
+
+	failure := &adaptercodex.UpstreamStatusError{
+		Status:     response.StatusCode,
+		Snippet:    string(snippet),
+		RetryAfter: response.Header.Get("Retry-After"),
+	}
+	var result adapterprovider.Result
+
+	lifecycle.terminal(ctx, result, failure)
+	s.respondAdapterError(writer, request, codexProviderAdapterError(failure))
+}
+
+func (s *Server) copyNativeResponses(
+	ctx context.Context,
+	writer http.ResponseWriter,
+	response *http.Response,
+	lifecycle *providerRequestLifecycle,
+	streamingResponse bool,
+	v2Plan *adaptercodex.RawResponsesCompactionV2Plan,
+	v2Recovery *adaptercodex.RawResponsesCompactionV2Recovery,
+	v2Transformer *adaptercodex.RawResponsesCompactionTransformer,
+) {
 	defer func() { _ = response.Body.Close() }()
 	if streamingResponse {
 		lifecycle.streamOpened(ctx)
 	}
 
-	copyResult, copyErr := s.copyPassthroughResponse(ctx, w, response, streamingResponse)
+	copyResult, copyErr := s.copyPassthroughResponse(ctx, writer, response, streamingResponse)
 	responseSucceeded := response.StatusCode >= http.StatusOK &&
 		response.StatusCode < http.StatusMultipleChoices
 	if copyErr == nil && responseSucceeded && v2Plan != nil {
@@ -519,8 +580,9 @@ func (s *Server) dispatchNativeCodexResponses(
 	terminalErr := copyErr
 	if terminalErr == nil && !responseSucceeded {
 		terminalErr = &adaptercodex.UpstreamStatusError{
-			Status:  response.StatusCode,
-			Snippet: strings.TrimSpace(string(copyResult.body)),
+			RetryAfter: response.Header.Get("Retry-After"),
+			Status:     response.StatusCode,
+			Snippet:    strings.TrimSpace(string(copyResult.body)),
 		}
 	}
 
@@ -745,9 +807,8 @@ func (s *Server) dispatchResponsesStream(
 		return
 	}
 
-	if echo := documentedResponsesEcho(ctx, resolvedReq); echo != nil {
-		writer.useDocumentedContract(*echo)
-	}
+	writer.echo = responsesEcho(resolvedReq)
+	writer.requireUsageDetails = listenerFollowsDocumentedContract(ctx)
 
 	if beginErr := writer.begin(); beginErr != nil {
 		s.log.LogAttrs(
@@ -776,6 +837,8 @@ func (s *Server) dispatchResponsesStream(
 	lifecycle.terminal(ctx, result, runErr)
 	if runErr != nil {
 		mappedErr := responsesPreparedProviderError(prepared.provider, alias, resolvedReq, runErr)
+		contract := errorContractForListener(ctx, adapterRouteOpenAI)
+		mappedErr = applyContractShape(adapterRouteOpenAI, contract, mappedErr)
 		if failErr := writer.fail(mappedErr); failErr != nil {
 			s.log.LogAttrs(
 				ctx,
@@ -870,31 +933,25 @@ func (s *Server) dispatchResponsesCollect(
 	}
 
 	status, incompleteDetails := adapteropenai.ResponsesTerminalForFinishReason(result.FinishReason)
-	output := responsesOutputFromEvents(
-		responseID,
-		collector.events,
-		status,
-		listenerFollowsDocumentedContract(ctx),
-	)
+	output := responsesOutputFromEvents(responseID, collector.events, status)
 	if result.FinalResponse != nil {
 		output = nil
 	}
 
 	resp := adapteropenai.BuildResponsesResponse(adapteropenai.ResponsesResponseParams{
-		ID:              responseID,
-		Model:           alias,
-		CreatedAt:       clock.Now().Unix(),
-		Status:          status,
-		Text:            text,
-		Reasoning:       reasoning,
-		Refusal:         refusal,
-		ToolCalls:       toolCalls,
-		Output:          output,
-		Usage:           &usage,
-		ItemIDBase:      responsesItemBase(responseID),
-		Warnings:        warnings,
-		Echo:            documentedResponsesEcho(ctx, resolvedReq),
-		DocumentedUsage: listenerFollowsDocumentedContract(ctx),
+		ID:         responseID,
+		Model:      alias,
+		CreatedAt:  clock.Now().Unix(),
+		Status:     status,
+		Text:       text,
+		Reasoning:  reasoning,
+		Refusal:    refusal,
+		ToolCalls:  toolCalls,
+		Output:     output,
+		Usage:      &usage,
+		ItemIDBase: responsesItemBase(responseID),
+		Warnings:   warnings,
+		Echo:       responsesEcho(resolvedReq),
 	})
 	resp.IncompleteDetails = incompleteDetails
 	body, marshalErr := json.Marshal(resp)
@@ -906,11 +963,10 @@ func (s *Server) dispatchResponsesCollect(
 	writeJSON(w, body)
 }
 
-func documentedResponsesEcho(
-	ctx context.Context,
+func responsesEcho(
 	resolvedReq adapterresolver.ResolvedRequest,
 ) *adapteropenai.ResponsesEcho {
-	if !listenerFollowsDocumentedContract(ctx) || resolvedReq.Responses == nil {
+	if resolvedReq.Responses == nil {
 		return nil
 	}
 

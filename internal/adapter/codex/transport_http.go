@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net/http"
 	"strings"
+	"time"
 
 	adapterrender "goodkind.io/clyde/internal/adapter/render"
 	adapterretry "goodkind.io/clyde/internal/adapter/retry"
@@ -254,7 +255,11 @@ func runHTTPTransportEventsOnce(
 			"upstream_non_200",
 			fmt.Errorf("codex http transport: upstream status %d", resp.StatusCode),
 		)
-		statusErr := &UpstreamStatusError{Status: resp.StatusCode, Snippet: snippet}
+		statusErr := &UpstreamStatusError{
+			Status:     resp.StatusCode,
+			Snippet:    snippet,
+			RetryAfter: resp.Header.Get("Retry-After"),
+		}
 		recordCodexHTTPEgress(
 			cfg.CaptureStore,
 			cfg.Correlation,
@@ -269,6 +274,19 @@ func runHTTPTransportEventsOnce(
 		return NewRunResult("stop"), false, statusErr
 	}
 
+	return parseTransportResponse(ctx, cfg, req, resp, body, started, payload, emit)
+}
+
+func parseTransportResponse(
+	ctx context.Context,
+	cfg HTTPTransportConfig,
+	req *http.Request,
+	resp *http.Response,
+	body []byte,
+	started time.Time,
+	payload HTTPTransportRequest,
+	emit func(adapterrender.Event) error,
+) (RunResult, bool, error) {
 	logCtx := sseInstrumentationContext{
 		RequestID:          cfg.RequestID,
 		CursorRequestID:    cfg.CursorRequestID,
@@ -381,8 +399,9 @@ func retryHTTPTransportAfterAuthRefresh(
 // Cursor-facing message via ClientMessage; the snippet also lives in the capture
 // store, but never in a log.
 type UpstreamStatusError struct {
-	Status  int
-	Snippet string
+	RetryAfter string
+	Status     int
+	Snippet    string
 }
 
 // Error returns the log-safe message: the upstream status with no response body.

@@ -416,31 +416,9 @@ type Usage struct {
 
 // PromptTokensDetails leaves CacheWriteTokens nil when the provider omits
 // cache writes.
-// CompatibilityUsage removes these details when CompatibilityOmitsUncached
-// is true and CachedTokens is zero. UsageFromAnthropic sets the flag. The
-// previous Anthropic compatibility usage wrote prompt details only for a
-// cache read.
 type PromptTokensDetails struct {
-	CachedTokens               int  `json:"cached_tokens"`
-	CacheWriteTokens           *int `json:"cache_write_tokens,omitempty"`
-	CompatibilityOmitsUncached bool `json:"-"`
-}
-
-// CompatibilityUsage removes completion_tokens_details and
-// prompt_tokens_details.cache_write_tokens. The Cursor listener sent usage
-// without both details before the documented contract added them.
-func CompatibilityUsage(usage Usage) Usage {
-	usage.CompletionTokensDetails = nil
-	if usage.PromptTokensDetails != nil {
-		details := *usage.PromptTokensDetails
-		details.CacheWriteTokens = nil
-		usage.PromptTokensDetails = &details
-		if details.CompatibilityOmitsUncached && details.CachedTokens == 0 {
-			usage.PromptTokensDetails = nil
-		}
-	}
-
-	return usage
+	CachedTokens     int  `json:"cached_tokens"`
+	CacheWriteTokens *int `json:"cache_write_tokens,omitempty"`
 }
 
 // CompletionTokensDetails encodes only reasoning_tokens. No Clyde provider
@@ -458,15 +436,36 @@ func (u Usage) CachedTokens() int {
 	return u.PromptTokensDetails.CachedTokens
 }
 
+// ReportedReasoningTokens distinguishes a reported zero from an absent count.
+func (u Usage) ReportedReasoningTokens() *int {
+	if u.CompletionTokensDetails == nil {
+		return nil
+	}
+
+	return &u.CompletionTokensDetails.ReasoningTokens
+}
+
+// CacheWritesReported indicates whether the provider reported a write count.
+func (u Usage) CacheWritesReported() bool {
+	return u.PromptTokensDetails != nil && u.PromptTokensDetails.CacheWriteTokens != nil
+}
+
+// WrittenTokens returns the provider's input cache write count.
+func (u Usage) WrittenTokens() int {
+	if u.CacheWritesReported() {
+		return *u.PromptTokensDetails.CacheWriteTokens
+	}
+
+	return u.CacheWriteTokens
+}
+
 // ModelsResponse is part of Clyde's typed adapter surface.
 type ModelsResponse struct {
 	Object string       `json:"object"`
 	Data   []ModelEntry `json:"data"`
 }
 
-// ModelEntry encodes one Models entry. The OpenAI listener sets Created
-// because the documented Models contract requires it. The Cursor listener
-// leaves Created zero, and the encoder omits it.
+// ModelEntry reports one model and the catalog creation timestamp.
 type ModelEntry struct {
 	ID                               string   `json:"id"`
 	Object                           string   `json:"object"`

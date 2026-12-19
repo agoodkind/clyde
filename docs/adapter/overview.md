@@ -4,6 +4,22 @@ Clyde routes adapter requests through one declarative model catalog. Exact
 entries describe known capabilities, while ordered routes claim future model
 IDs without advertising speculative details.
 
+## Select the listener
+
+Use `clyde status` to read the addresses that the running daemon bound.
+The table shows local examples. Append `/v1` to the base address for OpenAI clients.
+
+| Client | Setting | Status field | Example base URL |
+| --- | --- | --- | --- |
+| Codex and other OpenAI clients | `adapter.port` | `adapter.openai.address` | `http://localhost:11434/v1` |
+| Cursor BYOK only | `adapter.cursor_ingress_port` | `adapter.cursor.address` | `http://localhost:11435/v1` |
+
+Point the public Cursor tunnel at the Cursor listener. Use the standard
+listener for Codex even when both clients request the same model. Check
+the `X-Clyde-Listener` response header for `openai` or `cursor` before
+comparing usage and errors. Clyde records the listener in request logs
+and includes the header in captured responses.
+
 ## Authenticate adapter requests
 
 `adapter.require_token` supplies a literal inbound bearer token.
@@ -76,7 +92,10 @@ error. When the configuration already declares one of these names, Clyde
 resolves the name from the configuration and still lists it.
 
 An exact model uses its profile for context, output, reasoning, tool, vision,
-and thinking capabilities. Clyde validates caller values against that profile.
+and thinking capabilities. An explicit `none` requests disabled reasoning.
+Omitting effort lets the alias or model supply its default. On OpenAI-compatible
+passthrough routes, the upstream checks standard reasoning levels even when
+the local profile lists a subset. Fixed-effort aliases still reject conflicts.
 The profile may map a public reasoning effort to a provider wire value without
 changing the caller-facing capability name.
 Transport-specific context limits report the same transport Clyde uses for the

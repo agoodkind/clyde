@@ -1,7 +1,9 @@
 package openai
 
 import (
+	"crypto/sha256"
 	"encoding/json"
+	"fmt"
 	"strings"
 )
 
@@ -45,6 +47,7 @@ var knownDroppableToolTypes = map[string]bool{
 // that mixes client function tools with OpenAI built-ins, so it stays raw
 // until this classifier splits it.
 type responsesToolEnvelope struct {
+	Tools       []json.RawMessage   `json:"tools"`
 	Type        string              `json:"type"`
 	Function    *ToolFunctionSchema `json:"function"`
 	Name        string              `json:"name"`
@@ -62,6 +65,32 @@ type responsesToolEnvelope struct {
 // empty raw yields (nil, nil). Malformed entries are dropped and reported
 // with the label "malformed".
 func SplitResponsesTools(raw json.RawMessage) (functionTools []Tool, droppedTypes []string) {
+	return splitTools(raw, nil)
+}
+
+type qualifiedFunction struct {
+	namespace string
+	name      string
+}
+
+// ProjectFunctionName combines a namespace and function into a stable ID.
+func ProjectFunctionName(namespace, name string) string {
+	if namespace == "" {
+		return name
+	}
+
+	digest := sha256.Sum256([]byte(namespace + "\x00" + name))
+
+	return fmt.Sprintf("ns_%x_%.40s", digest[:10], name)
+}
+
+func splitTools(
+	raw json.RawMessage,
+	names map[string]qualifiedFunction,
+) ([]Tool, []string) {
+	var functionTools []Tool
+	var droppedTypes []string
+
 	trimmed := strings.TrimSpace(string(raw))
 	if trimmed == "" || trimmed == "null" {
 		return nil, nil
@@ -76,6 +105,14 @@ func SplitResponsesTools(raw json.RawMessage) (functionTools []Tool, droppedType
 		var env responsesToolEnvelope
 		if err := json.Unmarshal(entry, &env); err != nil {
 			droppedTypes = append(droppedTypes, responsesToolLabelMalformed)
+			continue
+		}
+
+		if env.Type == "namespace" {
+			nested, dropped := namespaceTools(env, names)
+			functionTools = append(functionTools, nested...)
+			droppedTypes = append(droppedTypes, dropped...)
+
 			continue
 		}
 
@@ -157,4 +194,94 @@ func droppedToolLabel(env responsesToolEnvelope) string {
 	}
 
 	return responsesToolLabelUnsupported
+}
+
+func namespaceTools(
+	env responsesToolEnvelope,
+	names map[string]qualifiedFunction,
+) ([]Tool, []string) {
+	if env.Name == "" || len(env.Tools) == 0 {
+		return nil, []string{responsesToolLabelMalformed}
+	}
+
+	var tools []Tool
+	var dropped []string
+
+	for _, raw := range env.Tools {
+		var child responsesToolEnvelope
+		if err := json.Unmarshal(raw, &child); err != nil {
+			dropped = append(dropped, responsesToolLabelMalformed)
+
+			continue
+		}
+
+		if child.Type != string(openAIToolWireTypeFunction) {
+			dropped = append(dropped, droppedToolLabel(child))
+
+			continue
+		}
+
+		tool := toolFromEnvelope(child)
+		name := tool.Function.Name
+		if name == "" {
+			dropped = append(dropped, responsesToolLabelMalformed)
+
+			continue
+		}
+
+		tool.Function.Name = ProjectFunctionName(env.Name, name)
+		tool.Function.Description = strings.TrimSpace(
+			env.Description + " " + tool.Function.Description,
+		)
+		if names != nil {
+			names[tool.Function.Name] = qualifiedFunction{namespace: env.Name, name: name}
+		}
+
+		tools = append(tools, tool)
+	}
+
+	return tools, dropped
+}
+
+// ResponsesInputMessage maps one Responses input item to chat history.
+type ResponsesInputMessage struct {
+	Type      string          `json:"type"`
+	Role      string          `json:"role"`
+	Content   json.RawMessage `json:"content"`
+	Name      string          `json:"name"`
+	Namespace string          `json:"namespace"`
+	CallID    string          `json:"call_id"`
+	Arguments string          `json:"arguments"`
+	Output    json.RawMessage `json:"output"`
+}
+
+const assistantRole = "assistant"
+
+// ToolMessage maps a tool call or result to Chat Completions.
+func (item ResponsesInputMessage) ToolMessage() (ChatMessage, bool) {
+	var message ChatMessage
+
+	switch {
+	case item.Type == string(responsesItemFunctionCall):
+		message.Role = assistantRole
+		message.ToolCalls = []ToolCall{
+			{
+				Index: 0,
+				ID:    item.CallID,
+				Type:  string(openAIToolWireTypeFunction),
+				Function: ToolCallFunction{
+					Name:      ProjectFunctionName(item.Namespace, item.Name),
+					Arguments: item.Arguments,
+				},
+			},
+		}
+	case item.Type == "function_call_output":
+		message.Role = "tool"
+		message.ToolCallID = item.CallID
+		message.Content = item.Output
+	default:
+		return message, false
+	}
+
+	return message, true
 }

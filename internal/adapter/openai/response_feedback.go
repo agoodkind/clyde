@@ -94,7 +94,7 @@ func responseItemsText(items []responseMessageItem) string {
 	var builder strings.Builder
 
 	for _, item := range items {
-		if item.Type != "message" || item.Role != "assistant" {
+		if item.Type != "message" || item.Role != assistantRole {
 			continue
 		}
 
@@ -157,12 +157,13 @@ func AppendTextItem(body []byte, text string) ([]byte, error) {
 		Type:   "message",
 		ID:     itemID,
 		Status: ResponsesOutputItemStatusCompleted,
-		Role:   "assistant",
+		Role:   assistantRole,
 		Content: []ResponsesContentPart{
 			{Type: "output_text", Text: text, Refusal: "", Annotations: nil},
 		},
 		Summary:   nil,
 		CallID:    "",
+		Namespace: "",
 		Name:      "",
 		Arguments: "",
 	}

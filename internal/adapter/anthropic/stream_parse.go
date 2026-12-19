@@ -390,10 +390,12 @@ func newStreamUpstreamError(errorType ErrorKind, message string) *UpstreamError 
 	}
 
 	return &UpstreamError{
-		Classification: classification,
-		Status:         0,
-		Message:        body,
-		Cause:          nil,
-		ErrorType:      errorType,
+		Classification:  classification,
+		OriginalMessage: message,
+		RetryAfter:      "",
+		Status:          0,
+		Message:         body,
+		Cause:           nil,
+		ErrorType:       errorType,
 	}
 }

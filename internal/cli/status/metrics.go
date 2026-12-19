@@ -76,8 +76,22 @@ func buildSnapshot(snapshot statusSnapshot, build string) lmstatus.Snapshot {
 	}
 }
 
-// A failed section becomes one error field, and the other sections stay.
+type adapterListener string
+
+const (
+	openAIListener adapterListener = "adapter"
+	cursorListener adapterListener = "adapter.cursor"
+)
+
 func buildFields(snapshot statusSnapshot) []lmstatus.Field {
+	fields := daemonFields(snapshot)
+	fields = append(fields, semanticFields(snapshot.report.Runtime)...)
+	fields = appendFreshness(fields, snapshot)
+
+	return appendConnections(fields, snapshot)
+}
+
+func daemonFields(snapshot statusSnapshot) []lmstatus.Field {
 	fields := []lmstatus.Field{
 		boolField("daemon", "daemon.responding", snapshot.report.DaemonResponding),
 		textField("daemon", "daemon.socket", snapshot.report.DaemonSocketPath),
@@ -119,8 +133,27 @@ func buildFields(snapshot statusSnapshot) []lmstatus.Field {
 		)
 	}
 
-	fields = append(fields, semanticFields(snapshot.report.Runtime)...)
+	if runtime := snapshot.report.Runtime; runtime != nil {
+		for _, listener := range runtime.Listeners {
+			switch adapterListener(listener.Name) {
+			case openAIListener:
+				fields = append(
+					fields,
+					textField("adapter", "adapter.openai.address", listener.Address),
+				)
+			case cursorListener:
+				fields = append(
+					fields,
+					textField("adapter", "adapter.cursor.address", listener.Address),
+				)
+			}
+		}
+	}
 
+	return fields
+}
+
+func appendFreshness(fields []lmstatus.Field, snapshot statusSnapshot) []lmstatus.Field {
 	if snapshot.freshnessErr != nil {
 		fields = append(
 			fields,
@@ -174,6 +207,10 @@ func buildFields(snapshot statusSnapshot) []lmstatus.Field {
 		)
 	}
 
+	return fields
+}
+
+func appendConnections(fields []lmstatus.Field, snapshot statusSnapshot) []lmstatus.Field {
 	if snapshot.providersErr != nil {
 		fields = append(
 			fields,

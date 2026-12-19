@@ -20,6 +20,10 @@ func EffectiveThinkingMode(req *adapterresolver.ResolvedRequest, strippedModel s
 		return ""
 	}
 
+	if req.ProviderEffort() == adapterresolver.EffortNone {
+		return adaptermodel.ThinkingDisabled
+	}
+
 	return req.Thinking
 }
 

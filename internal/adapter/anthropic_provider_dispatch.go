@@ -93,7 +93,7 @@ func (s *Server) dispatchAnthropicProviderCollect(
 		finalResponse, _ = adapterruntime.AppendUsageNoticesToResponse(ctx, finalResponse, notices)
 	}
 
-	respBody, err := marshalChatResponseForListener(ctx, finalResponse)
+	respBody, err := adapteropenai.MarshalDocumentedChatResponse(finalResponse)
 	if err != nil {
 		s.log.WarnContext(
 			ctx,
@@ -850,6 +850,12 @@ func anthropicProviderAdapterError(err error) *adapterError {
 		)
 		aerr.Cause = err
 		aerr.UpstreamStatus = upstreamErr.Status
+		original := upstreamErr.OriginalMessage
+		if original == "" {
+			original = upstreamErr.Message
+		}
+
+		aerr.preserveUpstream([]byte(original), upstreamErr.RetryAfter)
 
 		return aerr
 	}

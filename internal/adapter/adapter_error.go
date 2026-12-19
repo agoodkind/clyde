@@ -10,6 +10,7 @@ import (
 
 	adaptercompat "goodkind.io/clyde/internal/adapter/compat"
 	"goodkind.io/clyde/internal/adapter/errcontract"
+	"goodkind.io/clyde/internal/adapter/ingresscontract"
 	"goodkind.io/clyde/internal/clydeingress"
 	"goodkind.io/clyde/internal/slogger"
 	"goodkind.io/gklog/correlation"
@@ -68,6 +69,7 @@ type adapterError struct {
 	ModelAlias        string
 	ResolvedModelName string
 	UpstreamStatus    int
+	Original          *errcontract.UpstreamDetails
 	Cause             error
 	SafeForClient     bool
 	Warnings          []adaptercompat.CompatibilityWarning
@@ -109,6 +111,7 @@ func newAdapterError(class adapterErrorClass, message string) *adapterError {
 		ModelAlias:        "",
 		ResolvedModelName: "",
 		UpstreamStatus:    0,
+		Original:          nil,
 		Cause:             nil,
 		SafeForClient:     true,
 		Warnings:          nil,
@@ -315,50 +318,16 @@ func (e *adapterError) applyDefaults() {
 	}
 }
 
-// writeShapedError and respondAdapterStreamError encode a rawForwardingError
-// with the compatibility contract on every listener. Only requests that the
-// adapter translates receive the documented contract.
-type rawForwardingError struct {
-	cause error
-}
-
-func (e *rawForwardingError) Error() string {
-	return e.cause.Error()
-}
-
-func (e *rawForwardingError) Unwrap() error {
-	return e.cause
-}
-
-func markRawForwardingError(err error) error {
-	if err == nil {
-		return nil
-	}
-
-	return &rawForwardingError{cause: err}
-}
-
-// errorContractForRequest returns the compatibility contract for raw
-// forwarding errors.
-func errorContractForRequest(
-	ctx context.Context,
-	family adapterRouteFamily,
-	err error,
-) errcontract.ClientContract {
-	var forwarding *rawForwardingError
-	if errors.As(err, &forwarding) {
-		return errcontract.ClientContractCompatibility
-	}
-
-	return errorContractForListener(ctx, family)
-}
-
-// errorContractForListener returns the documented contract only for an
-// OpenAI family request on the "openai" listener.
+// Select the response contract only from the socket that accepted the request.
 func errorContractForListener(
 	ctx context.Context,
 	family adapterRouteFamily,
 ) errcontract.ClientContract {
+	if family == adapterRouteOpenAI &&
+		ingressLabelFromContext(ctx) == string(ingresscontract.IngressFamilyCursor) {
+		return errcontract.ClientContractCursor
+	}
+
 	if family == adapterRouteOpenAI && listenerFollowsDocumentedContract(ctx) {
 		return errcontract.ClientContractDocumented
 	}
@@ -373,6 +342,16 @@ func applyContractShape(
 ) *adapterError {
 	if contract == errcontract.ClientContractDocumented {
 		return applyDocumentedShape(aerr)
+	}
+
+	if contract == errcontract.ClientContractCursor {
+		aerr.HTTPStatus = http.StatusBadRequest
+		if aerr.UpstreamStatus >= http.StatusBadRequest &&
+			!strings.HasPrefix(aerr.Code, "upstream_") {
+			aerr.Code = "upstream_" + aerr.Code
+		}
+
+		return aerr
 	}
 
 	return applyFamilyShape(family, aerr)
@@ -424,8 +403,13 @@ func (s *Server) writeShapedError(w http.ResponseWriter, r *http.Request, err er
 	}
 
 	family := adapterRouteFamilyForPath(r.URL.Path)
-	contract := errorContractForRequest(r.Context(), family, err)
+	contract := errorContractForListener(r.Context(), family)
 	aerr = applyContractShape(family, contract, aerr)
+	if contract == errcontract.ClientContractDocumented && aerr.Original != nil &&
+		aerr.Original.RetryAfter != "" {
+		w.Header().Set("Retry-After", aerr.Original.RetryAfter)
+	}
+
 	corr := correlationForRequest(r)
 	message := aerr.Message
 	if !aerr.SafeForClient {
@@ -435,24 +419,30 @@ func (s *Server) writeShapedError(w http.ResponseWriter, r *http.Request, err er
 		}
 	}
 
-	message = maybeAppendClydeRequestID(family, aerr, message, corr.RequestID)
-	attrs := []slog.Attr{
-		slog.String("method", r.Method),
-		slog.String("path", r.URL.Path),
-		slog.String("route_family", string(family)),
-		slog.Int("status", aerr.HTTPStatus),
-		slog.String("error_class", string(aerr.Class)),
-		slog.String("error_code", aerr.Code),
-		slog.String("error_param", aerr.Param),
-		slog.String("model", aerr.ModelAlias),
-		slog.String("backend", aerr.Backend),
-		slog.String("provider", aerr.Provider),
-		slog.Int("upstream_status", aerr.UpstreamStatus),
-		slog.Bool("response_started", false),
-		slog.Bool("safe_for_client", aerr.SafeForClient),
-		slog.String("err", aerr.Error()),
+	if contract != errcontract.ClientContractDocumented {
+		message = maybeAppendClydeRequestID(family, aerr, message, corr.RequestID)
 	}
-	attrs = append(attrs, corr.Attrs()...)
+
+	attrs := append(
+		[]slog.Attr{
+			slog.String("method", r.Method),
+			slog.String("path", r.URL.Path),
+			slog.String("route_family", string(family)),
+			slog.String("listener", ingressLabelFromContext(r.Context())),
+			slog.Int("status", aerr.HTTPStatus),
+			slog.String("error_class", string(aerr.Class)),
+			slog.String("error_code", aerr.Code),
+			slog.String("error_param", aerr.Param),
+			slog.String("model", aerr.ModelAlias),
+			slog.String("backend", aerr.Backend),
+			slog.String("provider", aerr.Provider),
+			slog.Int("upstream_status", aerr.UpstreamStatus),
+			slog.Bool("response_started", false),
+			slog.Bool("safe_for_client", aerr.SafeForClient),
+			slog.String("err", string(aerr.Class)),
+		},
+		corr.Attrs()...,
+	)
 	s.adapterErrorLog().LogAttrs(r.Context(), slog.LevelWarn, "adapter.error.responded", attrs...)
 	info := adapterErrorInfoForRequest(family, aerr, message, corr, r)
 	info.Contract = contract
@@ -544,6 +534,9 @@ func adapterErrorInfoForRequest(
 ) errcontract.ErrorInfo {
 	info := adapterErrorInfoForFamily(family, aerr, message)
 	info.Diagnostics = errorDiagnosticsForRequest(family, aerr, corr, r)
+	if r != nil {
+		info.Diagnostics.Listener = ingressLabelFromContext(r.Context())
+	}
 
 	return info
 }
@@ -597,6 +590,7 @@ func errorDiagnosticsForRequest(
 	}
 
 	return &errcontract.ErrorDiagnostics{
+		Listener:           "",
 		RequestID:          corr.RequestID,
 		TraceID:            string(corr.TraceID),
 		SpanID:             string(corr.SpanID),
@@ -748,7 +742,7 @@ func (s *Server) respondAdapterStreamError(
 		aerr = adapterErrInternal("adapter internal error", nil)
 	}
 
-	contract := errorContractForRequest(ctx, adapterRouteOpenAI, err)
+	contract := errorContractForListener(ctx, adapterRouteOpenAI)
 	aerr = applyContractShape(adapterRouteOpenAI, contract, aerr)
 	message := aerr.Message
 	if !aerr.SafeForClient {
@@ -756,9 +750,13 @@ func (s *Server) respondAdapterStreamError(
 	}
 
 	corr := correlation.FromContext(ctx)
-	message = maybeAppendClydeRequestID(adapterRouteOpenAI, aerr, message, corr.RequestID)
+	if contract != errcontract.ClientContractDocumented {
+		message = maybeAppendClydeRequestID(adapterRouteOpenAI, aerr, message, corr.RequestID)
+	}
+
 	info := adapterErrorInfoForFamily(adapterRouteOpenAI, aerr, message)
 	info.Diagnostics = errorDiagnosticsForRequest(adapterRouteOpenAI, aerr, corr, nil)
+	info.Diagnostics.Listener = ingressLabelFromContext(ctx)
 	info.Contract = contract
 	info.Status = aerr.HTTPStatus
 	renderer, ok := s.lookupStreamErrorRenderer(adapterRouteOpenAI)

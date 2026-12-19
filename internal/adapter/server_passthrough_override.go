@@ -224,51 +224,77 @@ func (s *Server) forwardPassthroughHTTP(
 	}
 
 	if options.streamIncrementally && streamOpened {
-		copyResult, copyErr := s.copyPassthroughResponse(ctx, w, resp, true)
-		s.recordPassthroughEgress(ctx, resp, options.body, copyResult, started)
-		if copyErr != nil {
-			s.log.WarnContext(
-				ctx,
-				"adapter.passthrough_override.copy_response_failed",
-				"concern",
-				"adapter.providers.passthrough_override.response",
-				"err",
-				copyErr,
-			)
-			if boundaryErr := s.respondPassthroughStreamCopyError(
-				ctx,
-				w,
-				req,
-				options.requestID,
-				started,
-				copyErr,
-			); boundaryErr != nil {
-				s.log.WarnContext(
-					ctx,
-					"adapter.passthrough_override.stream_error_boundary_failed",
-					"concern",
-					"adapter.providers.passthrough_override.response",
-					"err",
-					boundaryErr,
-				)
-			}
-
-			return
-		}
-
-		s.logPassthroughOverrideTerminal(
-			ctx,
-			req,
-			options.requestID,
-			started,
-			options.streamRequested,
-			contentType,
-			copyResult.usage,
-		)
+		s.writePassthroughStream(ctx, w, req, options, resp, started, contentType)
 
 		return
 	}
 
+	s.writeBufferedPassthrough(ctx, w, r, req, options, resp, corr, started, contentType)
+}
+
+func (s *Server) writePassthroughStream(
+	ctx context.Context,
+	writer http.ResponseWriter,
+	req *adapterresolver.ResolvedRequest,
+	options passthroughForwardOptions,
+	resp *http.Response,
+	started time.Time,
+	contentType string,
+) {
+	copyResult, copyErr := s.copyPassthroughResponse(ctx, writer, resp, true)
+	s.recordPassthroughEgress(ctx, resp, options.body, copyResult, started)
+	if copyErr != nil {
+		s.log.WarnContext(
+			ctx,
+			"adapter.passthrough_override.copy_response_failed",
+			"concern",
+			"adapter.providers.passthrough_override.response",
+			"err",
+			copyErr,
+		)
+		if boundaryErr := s.respondPassthroughStreamCopyError(
+			ctx,
+			writer,
+			req,
+			options.requestID,
+			started,
+			copyErr,
+		); boundaryErr != nil {
+			s.log.WarnContext(
+				ctx,
+				"adapter.passthrough_override.stream_error_boundary_failed",
+				"concern",
+				"adapter.providers.passthrough_override.response",
+				"err",
+				boundaryErr,
+			)
+		}
+
+		return
+	}
+
+	s.logPassthroughOverrideTerminal(
+		ctx,
+		req,
+		options.requestID,
+		started,
+		options.streamRequested,
+		contentType,
+		copyResult.usage,
+	)
+}
+
+func (s *Server) writeBufferedPassthrough(
+	ctx context.Context,
+	writer http.ResponseWriter,
+	request *http.Request,
+	req *adapterresolver.ResolvedRequest,
+	options passthroughForwardOptions,
+	resp *http.Response,
+	corr correlation.Context,
+	started time.Time,
+	contentType string,
+) {
 	respBody, readErr := io.ReadAll(resp.Body)
 	if readErr != nil {
 		s.recordPassthroughEgress(
@@ -279,8 +305,8 @@ func (s *Server) forwardPassthroughHTTP(
 			started,
 		)
 		s.respondPassthroughOverrideTransportError(
-			w,
-			r,
+			writer,
+			request,
 			ctx,
 			req,
 			options.requestID,
@@ -294,9 +320,10 @@ func (s *Server) forwardPassthroughHTTP(
 
 	status := resp.StatusCode
 	header := resp.Header
+	var captureRecorded bool
+	var retryFailure *passthroughRetryFailure
+
 	if options.jsonSpec.Mode != "" && status == http.StatusOK {
-		var captureRecorded bool
-		var retryFailure *passthroughRetryFailure
 		respBody, status, header, captureRecorded, retryFailure = s.coerceOrRetryPassthroughOverrideJSON(
 			ctx,
 			corr,
@@ -313,31 +340,28 @@ func (s *Server) forwardPassthroughHTTP(
 			header,
 			started,
 		)
-		if retryFailure != nil {
-			s.respondPassthroughRetryFailure(
-				w,
-				r,
-				ctx,
-				req,
-				options.requestID,
-				started,
-				options.streamRequested,
-				retryFailure,
-			)
+	}
 
-			return
+	if retryFailure != nil {
+		if retryFailure.err == nil {
+			copyPassthroughRetryAfter(ctx, writer, header)
 		}
 
-		if !captureRecorded {
-			s.recordPassthroughEgress(
-				ctx,
-				resp,
-				options.body,
-				passthroughCaptureResultFromBody(respBody),
-				started,
-			)
-		}
-	} else {
+		s.respondPassthroughRetryFailure(
+			writer,
+			request,
+			ctx,
+			req,
+			options.requestID,
+			started,
+			options.streamRequested,
+			retryFailure,
+		)
+
+		return
+	}
+
+	if !captureRecorded {
 		s.recordPassthroughEgress(
 			ctx,
 			resp,
@@ -347,7 +371,7 @@ func (s *Server) forwardPassthroughHTTP(
 		)
 	}
 
-	writePassthroughOverrideResponse(corr, w, status, respBody, header)
+	writePassthroughOverrideResponse(corr, writer, status, respBody, header)
 	s.logPassthroughOverrideTerminal(
 		ctx,
 		req,
@@ -535,7 +559,7 @@ func copyPassthroughHeaders(dst, src http.Header) {
 		default:
 		}
 
-		if passthroughClydeCorrelationHeader(key) {
+		if passthroughClydeCorrelationHeader(key) || strings.EqualFold(key, "X-Clyde-Listener") {
 			continue
 		}
 
@@ -610,7 +634,10 @@ func (s *Server) logPassthroughOverrideTerminal(
 			TokensIn:                   usage.PromptTokens,
 			TokensOut:                  usage.CompletionTokens,
 			CacheReadTokens:            usage.CachedTokens(),
-			CacheCreationTokens:        0,
+			CacheCreationTokens:        usage.WrittenTokens(),
+			CacheReadReported:          usage.PromptTokensDetails != nil,
+			CacheCreationReported:      usage.CacheWritesReported(),
+			ReasoningTokens:            usage.ReportedReasoningTokens(),
 			DurationMs:                 clock.Since(started).Milliseconds(),
 			Err:                        "",
 			FinishReason:               "",
@@ -770,6 +797,7 @@ func (s *Server) respondPassthroughOverrideError(
 	)
 	aerr.Backend = req.Provider.String()
 	aerr.ModelAlias = alias
+	aerr.preserveUpstream(respBody, "")
 	s.writeShapedError(w, r, aerr)
 	adapterruntime.LogTerminal(
 		s.log,
@@ -792,6 +820,9 @@ func (s *Server) respondPassthroughOverrideError(
 			TokensOut:                  0,
 			CacheReadTokens:            0,
 			CacheCreationTokens:        0,
+			ReasoningTokens:            nil,
+			CacheReadReported:          false,
+			CacheCreationReported:      false,
 			DerivedCacheCreationTokens: 0,
 			ToolCallCount:              0,
 			ToolCallNames:              nil,

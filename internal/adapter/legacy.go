@@ -19,94 +19,6 @@ func (s *Server) handleLegacy(ctx context.Context, hctx *handlerCtx) error {
 		return newAdapterError(adapterErrorMethodNotAllowed, "POST required")
 	}
 
-	if listenerFollowsDocumentedContract(ctx) {
-		return s.handleDocumentedLegacy(ctx, hctx)
-	}
-
-	var legacy struct {
-		Model           string `json:"model"`
-		Prompt          string `json:"prompt"`
-		Stream          bool   `json:"stream,omitempty"`
-		ReasoningEffort string `json:"reasoning_effort,omitempty"`
-	}
-	if err := json.NewDecoder(request.Body).Decode(&legacy); err != nil {
-		return adapterErrInvalidJSON(err.Error(), err)
-	}
-
-	synthetic := ChatRequest{
-		Model:           legacy.Model,
-		Stream:          legacy.Stream,
-		ReasoningEffort: legacy.ReasoningEffort,
-		Messages: []ChatMessage{
-			{
-				Role:             string(content.RoleUser),
-				Content:          json.RawMessage(strconv.Quote(legacy.Prompt)),
-				Name:             "",
-				ToolCalls:        nil,
-				ToolCallID:       "",
-				Reasoning:        "",
-				ReasoningContent: "",
-				Refusal:          "",
-				Annotations:      nil,
-				ReplayParts:      nil,
-			},
-		},
-		Input:            nil,
-		StreamOptions:    nil,
-		Reasoning:        nil,
-		Tools:            nil,
-		ToolChoice:       nil,
-		Functions:        nil,
-		FunctionCall:     nil,
-		N:                0,
-		User:             "",
-		Temperature:      nil,
-		TopP:             nil,
-		MaxTokens:        nil,
-		MaxComplTokens:   nil,
-		MaxOutputTokens:  nil,
-		PresencePenalty:  nil,
-		FrequencyPenalty: nil,
-		LogitBias:
-
-		// forceStreamUsageOptIn applies the generic OpenAI route family policy that
-		// every streaming completion emits the trailing usage chunk regardless of what
-		// the client requested via `stream_options.include_usage`.
-		nil,
-		Logprobs:             nil,
-		TopLogprobs:          nil,
-		Stop:                 nil,
-		Seed:                 nil,
-		ResponseFormat:       nil,
-		Audio:                nil,
-		Modalities:           nil,
-		ParallelTools:        nil,
-		Store:                nil,
-		Metadata:             nil,
-		Include:              nil,
-		ServiceTier:          "",
-		Text:                 nil,
-		Truncation:           "",
-		PromptCacheRetention: "",
-	}
-	body, err := json.Marshal(synthetic)
-	if err != nil {
-		return adapterErrInternal("serialize legacy completion request", err)
-	}
-
-	request.Body = io.NopCloser(strings.NewReader(string(body)))
-	request.ContentLength = int64(len(body))
-	request.Header.Set("Content-Type", "application/json")
-	hctx.Request = request
-
-	return s.handleChat(ctx, hctx)
-}
-
-// handleDocumentedLegacy runs a legacy prompt as a one-message Chat
-// Completions request. LegacyCompletionWriter rewrites the Chat output into
-// text_completion objects and chunks.
-func (s *Server) handleDocumentedLegacy(ctx context.Context, hctx *handlerCtx) error {
-	request := hctx.Request
 	limitedBody := http.MaxBytesReader(hctx.Writer, request.Body, maxLegacyRequestBodyBytes)
 	body, err := io.ReadAll(limitedBody)
 	if err != nil {
@@ -137,7 +49,8 @@ func (s *Server) handleDocumentedLegacy(ctx context.Context, hctx *handlerCtx) e
 	request.ContentLength = int64(len(chatBody))
 	request.Header.Set("Content-Type", "application/json")
 	hctx.Request = request
-	includeUsage := legacy.StreamOptions != nil && legacy.StreamOptions.IncludeUsage
+	includeUsage := !listenerFollowsDocumentedContract(ctx) ||
+		(legacy.StreamOptions != nil && legacy.StreamOptions.IncludeUsage)
 	writer := adapteropenai.NewLegacyCompletionWriter(hctx.Writer, includeUsage)
 	hctx.Writer = writer
 	if chatErr := s.handleChat(ctx, hctx); chatErr != nil {

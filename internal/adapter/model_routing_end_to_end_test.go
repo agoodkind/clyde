@@ -359,9 +359,8 @@ func newRoutingIntegrationServerWithConfig(
 					CompletionTokens: 1,
 					TotalTokens:      2,
 					PromptTokensDetails: &adapteropenai.PromptTokensDetails{
-						CachedTokens:               0,
-						CacheWriteTokens:           &cacheWrites,
-						CompatibilityOmitsUncached: false,
+						CachedTokens:     0,
+						CacheWriteTokens: &cacheWrites,
 					},
 					CompletionTokensDetails: &adapteropenai.CompletionTokensDetails{
 						ReasoningTokens: 0,

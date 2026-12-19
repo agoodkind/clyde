@@ -1,6 +1,10 @@
 package adapter
 
-import "bytes"
+import (
+	"bytes"
+
+	adapteropenai "goodkind.io/clyde/internal/adapter/openai"
+)
 
 const (
 	passthroughMaxJSONDepth       = 64
@@ -282,6 +286,9 @@ const (
 	passthroughUsageKeyTotalTokens
 	passthroughUsageKeyInputTokensDetails
 	passthroughUsageKeyCachedTokens
+	passthroughUsageKeyCacheWriteTokens
+	passthroughUsageKeyOutputTokensDetails
+	passthroughUsageKeyReasoningTokens
 	passthroughUsageKeyType
 )
 
@@ -650,31 +657,7 @@ func (p *passthroughUsageJSONParser) finishNumber() {
 }
 
 func (p *passthroughUsageJSONParser) isRootUsageCounter() bool {
-	if p.depth == 3 && p.overflowDepth == 0 {
-		root := p.frames[0]
-		response := p.frames[1]
-		usage := p.frames[2]
-
-		return root.container == passthroughJSONObject && root.pathKey == passthroughUsageKeyNone &&
-			response.container == passthroughJSONObject && response.pathKey == passthroughUsageKeyResponse &&
-			usage.container == passthroughJSONObject && usage.pathKey == passthroughUsageKeyUsage &&
-			(usage.currentKey == passthroughUsageKeyInputTokens || usage.currentKey == passthroughUsageKeyOutputTokens || usage.currentKey == passthroughUsageKeyTotalTokens)
-	}
-
-	if p.depth == 4 && p.overflowDepth == 0 {
-		root := p.frames[0]
-		response := p.frames[1]
-		usage := p.frames[2]
-		details := p.frames[3]
-
-		return root.container == passthroughJSONObject && root.pathKey == passthroughUsageKeyNone &&
-			response.container == passthroughJSONObject && response.pathKey == passthroughUsageKeyResponse &&
-			usage.container == passthroughJSONObject && usage.pathKey == passthroughUsageKeyUsage &&
-			details.container == passthroughJSONObject && details.pathKey == passthroughUsageKeyInputTokensDetails &&
-			details.currentKey == passthroughUsageKeyCachedTokens
-	}
-
-	return false
+	return p.usageCounter() != passthroughUsageKeyNone
 }
 
 func (p *passthroughUsageJSONParser) numberIsComplete() bool {
@@ -920,6 +903,12 @@ func passthroughUsageKeyFor(value []byte) passthroughUsageKey {
 		return passthroughUsageKeyTotalTokens
 	case bytes.Equal(value, []byte("input_tokens_details")):
 		return passthroughUsageKeyInputTokensDetails
+	case bytes.Equal(value, []byte("cache_write_tokens")):
+		return passthroughUsageKeyCacheWriteTokens
+	case bytes.Equal(value, []byte("output_tokens_details")):
+		return passthroughUsageKeyOutputTokensDetails
+	case bytes.Equal(value, []byte("reasoning_tokens")):
+		return passthroughUsageKeyReasoningTokens
 	case bytes.Equal(value, []byte("cached_tokens")):
 		return passthroughUsageKeyCachedTokens
 	case bytes.Equal(value, []byte("type")):
@@ -988,8 +977,14 @@ func (p *passthroughUsageJSONParser) clearSupersededStructuralUsage() {
 		return
 	}
 
-	if p.currentRootUsageDetailsValue() {
-		p.usage.PromptTokensDetails = nil
+	if p.depth == usageDepth && p.inResponseUsage() {
+		if p.frames[2].currentKey == passthroughUsageKeyInputTokensDetails {
+			p.usage.PromptTokensDetails = nil
+		}
+
+		if p.frames[2].currentKey == passthroughUsageKeyOutputTokensDetails {
+			p.usage.CompletionTokensDetails = nil
+		}
 	}
 }
 
@@ -1017,61 +1012,32 @@ func (p *passthroughUsageJSONParser) currentRootUsageValue() bool {
 		response.currentKey == passthroughUsageKeyUsage
 }
 
-func (p *passthroughUsageJSONParser) currentRootUsageDetailsValue() bool {
-	if p.depth != 3 || p.overflowDepth > 0 {
-		return false
-	}
-
-	root := p.frames[0]
-	response := p.frames[1]
-	usage := p.frames[2]
-
-	return root.container == passthroughJSONObject && root.pathKey == passthroughUsageKeyNone &&
-		response.container == passthroughJSONObject && response.pathKey == passthroughUsageKeyResponse &&
-		usage.container == passthroughJSONObject && usage.pathKey == passthroughUsageKeyUsage &&
-		usage.currentKey == passthroughUsageKeyInputTokensDetails
-}
-
 func (p *passthroughUsageJSONParser) recordUsageNumber(value int) {
-	if p.depth == 3 && p.overflowDepth == 0 {
-		root := p.frames[0]
-		response := p.frames[1]
-		usage := p.frames[2]
-		if root.container == passthroughJSONObject && root.pathKey == passthroughUsageKeyNone &&
-			response.container == passthroughJSONObject && response.pathKey == passthroughUsageKeyResponse &&
-			usage.container == passthroughJSONObject && usage.pathKey == passthroughUsageKeyUsage {
-			switch usage.currentKey {
-			case passthroughUsageKeyInputTokens:
-				p.usage.InputTokens = value
-				p.usage.PromptTokens = value
-			case passthroughUsageKeyOutputTokens:
-				p.usage.OutputTokens = value
-				p.usage.CompletionTokens = value
-			case passthroughUsageKeyTotalTokens:
-				p.usage.TotalTokens = value
-			case passthroughUsageKeyNone, passthroughUsageKeyResponse, passthroughUsageKeyUsage,
-				passthroughUsageKeyInputTokensDetails, passthroughUsageKeyCachedTokens, passthroughUsageKeyType:
-			default:
-			}
+	switch p.usageCounter() {
+	case passthroughUsageKeyInputTokens:
+		p.usage.InputTokens = value
+		p.usage.PromptTokens = value
+	case passthroughUsageKeyOutputTokens:
+		p.usage.OutputTokens = value
+		p.usage.CompletionTokens = value
+	case passthroughUsageKeyTotalTokens:
+		p.usage.TotalTokens = value
+	case passthroughUsageKeyReasoningTokens:
+		p.usage.CompletionTokensDetails = &adapteropenai.CompletionTokensDetails{
+			ReasoningTokens: value,
 		}
-	}
+	case passthroughUsageKeyCachedTokens, passthroughUsageKeyCacheWriteTokens:
+		if p.usage.PromptTokensDetails == nil {
+			p.usage.PromptTokensDetails = new(PromptTokensDetails)
+		}
 
-	if p.depth == 4 && p.overflowDepth == 0 {
-		root := p.frames[0]
-		response := p.frames[1]
-		usage := p.frames[2]
-		details := p.frames[3]
-		if root.container == passthroughJSONObject && root.pathKey == passthroughUsageKeyNone &&
-			response.container == passthroughJSONObject && response.pathKey == passthroughUsageKeyResponse &&
-			usage.container == passthroughJSONObject && usage.pathKey == passthroughUsageKeyUsage &&
-			details.container == passthroughJSONObject && details.pathKey == passthroughUsageKeyInputTokensDetails &&
-			details.currentKey == passthroughUsageKeyCachedTokens {
-			p.usage.PromptTokensDetails = &PromptTokensDetails{
-				CachedTokens:               value,
-				CacheWriteTokens:           nil,
-				CompatibilityOmitsUncached: false,
-			}
+		if p.frames[3].currentKey == passthroughUsageKeyCachedTokens {
+			p.usage.PromptTokensDetails.CachedTokens = value
+		} else {
+			p.usage.PromptTokensDetails.CacheWriteTokens = &value
 		}
+	case passthroughUsageKeyNone, passthroughUsageKeyResponse, passthroughUsageKeyUsage,
+		passthroughUsageKeyInputTokensDetails, passthroughUsageKeyOutputTokensDetails, passthroughUsageKeyType:
 	}
 }
 
@@ -1117,6 +1083,45 @@ func (p *passthroughUsageJSONParser) Reset() {
 	p.terminal = passthroughTerminalEventNone
 	p.usage = usage
 	p.contentSeen = false
+}
+
+const usageDepth = 3
+
+func (p *passthroughUsageJSONParser) inResponseUsage() bool {
+	return p.overflowDepth == 0 && p.depth >= usageDepth &&
+		p.frames[0].container == passthroughJSONObject && p.frames[0].pathKey == passthroughUsageKeyNone &&
+		p.frames[1].container == passthroughJSONObject && p.frames[1].pathKey == passthroughUsageKeyResponse &&
+		p.frames[2].container == passthroughJSONObject && p.frames[2].pathKey == passthroughUsageKeyUsage
+}
+
+func (p *passthroughUsageJSONParser) usageCounter() passthroughUsageKey {
+	if !p.inResponseUsage() {
+		return passthroughUsageKeyNone
+	}
+
+	if p.depth == usageDepth {
+		key := p.frames[2].currentKey
+		if key == passthroughUsageKeyInputTokens || key == passthroughUsageKeyOutputTokens ||
+			key == passthroughUsageKeyTotalTokens {
+			return key
+		}
+	}
+
+	if p.depth == usageDepth+1 && p.frames[3].container == passthroughJSONObject {
+		details := p.frames[3]
+		if details.pathKey == passthroughUsageKeyInputTokensDetails &&
+			(details.currentKey == passthroughUsageKeyCachedTokens ||
+				details.currentKey == passthroughUsageKeyCacheWriteTokens) {
+			return details.currentKey
+		}
+
+		if details.pathKey == passthroughUsageKeyOutputTokensDetails &&
+			details.currentKey == passthroughUsageKeyReasoningTokens {
+			return details.currentKey
+		}
+	}
+
+	return passthroughUsageKeyNone
 }
 
 func (p *passthroughUsageJSONParser) hasContent() bool {

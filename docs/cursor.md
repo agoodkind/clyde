@@ -13,6 +13,8 @@ Cursor reaches Clyde over two surfaces at the same time:
 ## Cursor BYOK (bring your own key)
 Cursor's BYOK speaks the OpenAI Chat Completions schema so we can make cursor actually route chat requests through Clyde ingress.
 
+Cursor uses Clyde’s dedicated BYOK listener. For setup, [select the listener](adapter/overview.md#select-the-listener) and verify its response header. Both listeners use the same OpenAI model catalog and response fields. Cursor adds chat identity, replay metadata, compatibility warnings, tool handling, and thinking display.
+
 For compatibility across Cursor versions, the Cursor listener accepts `reasoning`
 as a string such as `"high"` or an object such as `{"effort":"high"}`.
 
@@ -107,11 +109,13 @@ that metadata when Cursor resends the reply.
 
 ## Error Boundary
 
+Clyde returns HTTP 400 with `invalid_request_error` for every error on the Cursor BYOK listener before the response starts. This includes local authentication and validation errors. Upstream failures include a typed `upstream_*` code. After streaming starts, Clyde reports the failure in the terminal stream event. The standard listener preserves the original upstream status and message.
+
 Cursor shows a full BYOK error message when the status is a 4xx. 
 
 On a 5xx or 429 it replaces that message with its own generic notice that lacks any details. This is particularly frustrating when debugging issues that result in a 5xx since they appear as “rate limited” when they really aren’t. 
 
-The ingress therefore returns every upstream failure as an HTTP 400 carrying an `invalid_request_error` body, so the real reason reaches the chat.
+Cursor displays the diagnostic in the error body when Clyde applies the compatibility rule.
 
 An Anthropic rate limit, for instance, comes back as a 400 that reads "rate limit reached on the Anthropic OAuth bucket; try again shortly".
 

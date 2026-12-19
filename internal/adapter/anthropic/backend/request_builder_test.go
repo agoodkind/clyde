@@ -74,6 +74,30 @@ func requestBuilderChatRequest() adapteropenai.ChatRequest {
 	}
 }
 
+func TestExplicitNoneDisablesThinkingWithoutAnOutputTier(t *testing.T) {
+	model := adaptermodel.ResolvedAlias{
+		Alias:     "test",
+		WireModel: "test",
+		Effort:    "none",
+		Thinking:  adaptermodel.ThinkingAdaptive,
+	}
+	out, err := BuildRequest(
+		context.Background(),
+		requestBuilderChatRequest(),
+		resolvedForTest(model),
+		"none",
+		requestBuilderConfig(),
+		"test-no-thinking",
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if out.OutputConfig != nil || out.Thinking == nil || out.Thinking.Type != "disabled" {
+		t.Fatalf("unexpected thinking settings: %v, %v", out.OutputConfig, out.Thinking)
+	}
+}
+
 func TestBuildRequestPreservesWildcardReasoningEffort(t *testing.T) {
 	req := requestBuilderChatRequest()
 	model := adaptermodel.ResolvedAlias{

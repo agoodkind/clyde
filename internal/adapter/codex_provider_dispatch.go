@@ -120,12 +120,7 @@ func (s *Server) codexRawResponsesEgressContext(
 	return adaptercodex.WithBeforeAttempt(egressCtx, hook), releaseEgress
 }
 
-// codexCompletedAttrs builds the structured attribute slice for the
-// adapter.chat.completed emit on the Codex dispatch path. Both the
-// streaming and non-streaming finalize sites share this builder so the
-// emit shape stays stable. Codex never reports cache_creation per the
-// upstream contract, so cache_creation_reported is hard-coded to false
-// here. See research/codex/codex-rs/codex-api/src/sse/responses.rs.
+// codexCompletedAttrs reports usage for streaming and buffered replies.
 func codexCompletedAttrs(
 	reqID string,
 	alias string,
@@ -141,8 +136,8 @@ func codexCompletedAttrs(
 		slog.Int("prompt_tokens", usage.PromptTokens),
 		slog.Int("completion_tokens", usage.CompletionTokens),
 		slog.Int("cache_read_tokens", usage.CachedTokens()),
-		slog.Int("cache_creation_tokens", 0),
-		slog.Bool("cache_creation_reported", false),
+		slog.Int("cache_creation_tokens", usage.WrittenTokens()),
+		slog.Bool("cache_creation_reported", usage.CacheWritesReported()),
 		slog.Int("derived_cache_creation_tokens", result.DerivedCacheCreationTokens),
 		slog.Int64("duration_ms", durationMs),
 		slog.Bool("stream", stream),
@@ -403,7 +398,7 @@ func (s *Server) dispatchCodexProviderCollect(
 		merged.Usage.MaxTokens = usage.MaxTokens
 	}
 
-	mergedBody, err := marshalChatResponseForListener(ctx, merged)
+	mergedBody, err := adapteropenai.MarshalDocumentedChatResponse(merged)
 	if err != nil {
 		s.log.WarnContext(
 			ctx,
@@ -481,7 +476,10 @@ func (s *Server) logCodexProviderCompletion(
 			TokensIn:                   usage.PromptTokens,
 			TokensOut:                  usage.CompletionTokens,
 			CacheReadTokens:            usage.CachedTokens(),
-			CacheCreationTokens:        0,
+			CacheCreationTokens:        usage.WrittenTokens(),
+			CacheReadReported:          usage.PromptTokensDetails != nil,
+			CacheCreationReported:      usage.CacheWritesReported(),
+			ReasoningTokens:            usage.ReportedReasoningTokens(),
 			DerivedCacheCreationTokens: result.DerivedCacheCreationTokens,
 			ToolCallCount:              result.ToolCallCount,
 			ToolCallNames:              result.ToolCallNames,
@@ -553,6 +551,9 @@ func (s *Server) logCodexProviderTerminalFailure(
 			TokensOut:                  0,
 			CacheReadTokens:            0,
 			CacheCreationTokens:        0,
+			ReasoningTokens:            nil,
+			CacheReadReported:          false,
+			CacheCreationReported:      false,
 			DerivedCacheCreationTokens: 0,
 			ToolCallCount:              0,
 			ToolCallNames:              nil,
@@ -611,6 +612,10 @@ func codexProviderAdapterError(err error) *adapterError {
 	}
 
 	codeClass := codexClassifyError(message)
+	if upstreamStatus >= http.StatusBadRequest && codeClass != upstreamClassSchemaViolation {
+		codeClass = anthropicCodeClassForStatus(upstreamStatus)
+	}
+
 	aerr := mapUpstreamForFamily(
 		adapterRouteOpenAI,
 		"codex",
@@ -620,6 +625,9 @@ func codexProviderAdapterError(err error) *adapterError {
 		message,
 	)
 	aerr.Cause = err
+	if upstreamStatusErr != nil {
+		aerr.preserveUpstream([]byte(upstreamStatusErr.Snippet), upstreamStatusErr.RetryAfter)
+	}
 
 	return aerr
 }

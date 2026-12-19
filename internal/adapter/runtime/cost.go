@@ -110,7 +110,7 @@ func (t PricingTable) lookup(modelID string) (modelRates, bool) {
 type CostInputs struct {
 	ModelID             string
 	TTL                 string // "" / "5m" / "1h"
-	InputTokens         int
+	InputTokens         int    // Total prompt tokens, including cache reads and writes.
 	OutputTokens        int
 	CacheCreationTokens int
 	CacheReadTokens     int
@@ -155,8 +155,9 @@ func EstimateCost(in CostInputs, rates PricingTable) CostBreakdown {
 		}
 	}
 
+	ordinary := max(0, in.InputTokens-in.CacheReadTokens-in.CacheCreationTokens)
 	b := CostBreakdown{
-		InputMicrocents:               int64(in.InputTokens) * r.InputPerToken,
+		InputMicrocents:               int64(ordinary) * r.InputPerToken,
 		OutputMicrocents:              int64(in.OutputTokens) * r.OutputPerToken,
 		CacheWriteMicrocents:          int64(in.CacheCreationTokens) * r.CacheWritePerToken,
 		CacheReadMicrocents:           int64(in.CacheReadTokens) * r.CacheReadPerToken,
@@ -170,7 +171,7 @@ func EstimateCost(in CostInputs, rates PricingTable) CostBreakdown {
 	// the full input rate instead of the cache-read rate. The write
 	// surcharge was paid on the first turn, which we don't subtract
 	// here; this measures marginal savings on reads only.
-	noCacheInput := int64(in.InputTokens+in.CacheReadTokens) * r.InputPerToken
+	noCacheInput := int64(ordinary+in.CacheReadTokens) * r.InputPerToken
 	b.HypotheticalNoCacheMicrocents = noCacheInput + b.OutputMicrocents + b.CacheWriteMicrocents
 	b.CacheSavingsMicrocents = b.HypotheticalNoCacheMicrocents - b.TotalMicrocents
 

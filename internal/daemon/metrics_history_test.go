@@ -807,7 +807,7 @@ func TestBuildMetricsHistoryPricesKnownModelsExactly(t *testing.T) {
 				Message:             "adapter.request.completed",
 				RequestID:           "priced",
 				Model:               "known",
-				PromptTokens:        4,
+				PromptTokens:        9,
 				CompletionTokens:    6,
 				CacheReadTokens:     2,
 				CacheCreationTokens: 3,

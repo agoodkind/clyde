@@ -27,7 +27,7 @@ import (
 func (s *Server) handleModels(ctx context.Context, hctx *handlerCtx) error {
 	w := hctx.Writer
 	r := hctx.Request
-	if listenerFollowsDocumentedContract(ctx) && r.Method != http.MethodGet {
+	if r.Method != http.MethodGet {
 		return newAdapterError(adapterErrorMethodNotAllowed, "GET required")
 	}
 
@@ -39,7 +39,7 @@ func (s *Server) handleModels(ctx context.Context, hctx *handlerCtx) error {
 	resp := ModelsResponse{Object: "list", Data: nil}
 
 	for _, m := range entries {
-		resp.Data = append(resp.Data, s.advertisedModelEntry(ctx, registry, m))
+		resp.Data = append(resp.Data, s.advertisedModelEntry(registry, m))
 	}
 
 	respBody, err := json.Marshal(resp)
@@ -76,10 +76,7 @@ func (s *Server) handleModels(ctx context.Context, hctx *handlerCtx) error {
 	return nil
 }
 
-// On the OpenAI listener, advertisedModelEntry sets created to the catalog
-// load time.
 func (s *Server) advertisedModelEntry(
-	ctx context.Context,
 	registry *Registry,
 	m adaptermodel.ResolvedAlias,
 ) ModelEntry {
@@ -103,9 +100,7 @@ func (s *Server) advertisedModelEntry(
 		)
 	}
 
-	if listenerFollowsDocumentedContract(ctx) {
-		entry.Created = registry.LoadedUnix()
-	}
+	entry.Created = registry.LoadedUnix()
 
 	return entry
 }
@@ -184,7 +179,7 @@ func (s *Server) lookupModelEntry(
 
 	for _, m := range registry.List() {
 		if m.Alias == requestedModel {
-			return s.advertisedModelEntry(ctx, registry, m), true
+			return s.advertisedModelEntry(registry, m), true
 		}
 	}
 
@@ -193,7 +188,7 @@ func (s *Server) lookupModelEntry(
 		return notFound, false
 	}
 
-	entry := s.advertisedModelEntry(ctx, registry, resolved)
+	entry := s.advertisedModelEntry(registry, resolved)
 	entry.ID = requestedModel
 
 	return entry, true
@@ -378,15 +373,14 @@ func prepareDocumentedChat(
 		return err
 	}
 
-	return prepareCodexChatFormat(ctx, req, resolved)
+	return prepareCodexChatFormat(req, resolved)
 }
 
 func prepareCodexChatFormat(
-	ctx context.Context,
 	req *ChatRequest,
 	resolved *adapterresolver.ResolvedRequest,
 ) error {
-	if !listenerFollowsDocumentedContract(ctx) || resolved.Provider != BackendCodex {
+	if resolved.Provider != BackendCodex {
 		return nil
 	}
 
@@ -480,50 +474,6 @@ func openAIIngressSurface(ctx context.Context) adapterresolver.IngressSurface {
 	}
 
 	return adapterresolver.IngressOpenAI
-}
-
-// On the generic OpenAI listener, marshalChatResponseForListener writes
-// logprobs, content, and refusal on every choice. On other listeners it
-// applies CompatibilityUsage and the compatibility encoding.
-func marshalChatResponseForListener(ctx context.Context, resp ChatResponse) ([]byte, error) {
-	if listenerFollowsDocumentedContract(ctx) {
-		encoded, err := adapteropenai.MarshalDocumentedChatResponse(resp)
-		if err != nil {
-			slog.WarnContext(
-				ctx,
-				"adapter.chat.documented_response_marshal_failed",
-				"concern",
-				"adapter.chat.render",
-				"err",
-				err,
-			)
-
-			return nil, fmt.Errorf("marshal documented chat response: %w", err)
-		}
-
-		return encoded, nil
-	}
-
-	if resp.Usage != nil {
-		compatibilityUsage := adapteropenai.CompatibilityUsage(*resp.Usage)
-		resp.Usage = &compatibilityUsage
-	}
-
-	encoded, err := json.Marshal(resp)
-	if err != nil {
-		slog.WarnContext(
-			ctx,
-			"adapter.chat.response_marshal_failed",
-			"concern",
-			"adapter.chat.render",
-			"err",
-			err,
-		)
-
-		return nil, fmt.Errorf("marshal chat response: %w", err)
-	}
-
-	return encoded, nil
 }
 
 // listenerFollowsDocumentedContract returns true only for the "openai"
@@ -730,10 +680,7 @@ func chatToolNames(req ChatRequest) []string {
 }
 
 func parseMessagesFromInput(req *ChatRequest) (int, error) {
-	var inputItems []struct {
-		Role    string          `json:"role"`
-		Content json.RawMessage `json:"content"`
-	}
+	var inputItems []adapteropenai.ResponsesInputMessage
 	if err := json.Unmarshal(req.Input, &inputItems); err != nil {
 		slog.Warn(
 			"adapter.server_dispatch.input_payload_invalid",
@@ -752,6 +699,12 @@ func parseMessagesFromInput(req *ChatRequest) (int, error) {
 
 	messages := make([]ChatMessage, 0, len(inputItems))
 	for _, item := range inputItems {
+		if message, ok := item.ToolMessage(); ok {
+			messages = append(messages, message)
+
+			continue
+		}
+
 		role := strings.TrimSpace(item.Role)
 		if role == "" {
 			continue

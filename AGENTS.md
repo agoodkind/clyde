@@ -160,6 +160,8 @@ Run a daemon by hand with `clyde daemon sandbox`, never by launching a second `c
 
 The adapter is a safety boundary. For model aliases, effort tiers, context budgets, request shaping, and provider-specific behavior, prefer config-driven and typed resolver paths over hard-coded facts.
 
+OpenAI API conformance is P0 for every advertised OpenAI-compatible route. Implement each standard field once in the OpenAI package. Test both listeners with the same upstream fixtures. Cursor adds its client-specific behavior to that contract. Do not omit standard fields or replace provider-reported counts with zeros on the Cursor listener.
+
 ### Adapter surfaces
 
 The adapter HTTP listener serves three route families. They share the listener, the auth pipeline, and the error boundary, but each carries its own envelope shape and its own production status. Do not conflate route families.
@@ -188,15 +190,13 @@ Every adapter HTTP response with a non-2xx status MUST go through the adapter er
 - Pre-headers errors and mid-stream errors both go through the boundary's typed entry points. The handoff to the renderer speaks only primitives (type, code, message, param).
 - Upstream failures classify into a typed upstream-code class and flow through the route-family-specific upstream-error mapper.
 
-OpenAI-compatible route family rule on the Cursor BYOK listener (`cursor_ingress_port`):
+Select the OpenAI error contract by the accepting listener. Never select it from a header, request body, model, or upstream.
 
-- Every non-2xx upstream MUST be returned as HTTP 400 + `invalid_request_error` + a typed `upstream_*` code.
-- Do not preserve upstream 5xx or 429 status codes on the response.
-- Do not map upstream rate-limits to OpenAI `rate_limit_error`.
+- On the standard OpenAI listener (`adapter.port`), preserve the original upstream status, diagnostic and retry interval. Keep local errors consistent with the OpenAI API.
+- On the Cursor BYOK listener (`adapter.cursor_ingress_port`), return HTTP 400 with `invalid_request_error` for every error before response headers, including local errors and native forwarding failures. Use typed `upstream_*` codes for upstream errors. Preserve the Cursor-specific capacity wording.
+- After starting a stream, retain the existing HTTP status and send the route's terminal error event.
 
-The empirical Cursor reason for this rule is in `docs/cursor.md`.
-
-The generic OpenAI listener follows the documented OpenAI contract instead. It returns the documented upstream status and derives `error.type` from that status. The boundary selects the contract from the listener label, never from request headers or body. `docs/adapter/openai-conformance.md` records the OpenAI listener contract.
+[Cursor error handling](docs/cursor.md#error-boundary) explains the exception. Verify both listeners against the [OpenAI conformance matrix](docs/adapter/openai-conformance.md).
 
 ## Logging And Observability
 

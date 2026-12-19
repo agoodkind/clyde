@@ -24,26 +24,42 @@ var errPassthroughRequestFailed = errors.New("passthrough request failed")
 
 const passthroughSystemRole = "system"
 
-// passthroughResponsesBodyWithModel rewrites the "model" field of a Responses
-// request body to the configured wire model when an override is set, leaving
-// every other field untouched. A non-object or unparseable body is forwarded
-// unchanged.
-func passthroughResponsesBodyWithModel(body []byte, modelOverride string) []byte {
-	if modelOverride == "" {
+// Preserve all fields except explicit model and effort overrides.
+func passthroughResponsesBody(body []byte, modelOverride, effort string) []byte {
+	if modelOverride == "" && effort == "" {
 		return body
 	}
 
-	var fields map[string]json.RawMessage
-	if err := json.Unmarshal(body, &fields); err != nil {
+	var fields passthroughOverrideRequest
+	if err := json.Unmarshal(body, &fields); err != nil || fields == nil {
 		return body
 	}
 
-	encoded, err := json.Marshal(modelOverride)
-	if err != nil {
-		return body
+	if modelOverride != "" {
+		encoded, err := json.Marshal(modelOverride)
+		if err != nil {
+			return body
+		}
+
+		fields["model"] = encoded
 	}
 
-	fields["model"] = encoded
+	if effort != "" {
+		encoded, err := json.Marshal(effort)
+		if err != nil {
+			return body
+		}
+
+		reasoning := fields["reasoning"]
+		if len(reasoning) == 0 {
+			reasoning = json.RawMessage(`{}`)
+		}
+
+		if updated, ok := passthroughReasoningWithWireEffort(reasoning, encoded); ok {
+			fields["reasoning"] = updated
+		}
+	}
+
 	rewritten, err := json.Marshal(fields)
 	if err != nil {
 		return body
@@ -217,6 +233,9 @@ func (s *Server) respondPassthroughOverrideTransportError(
 			TokensOut:                  0,
 			CacheReadTokens:            0,
 			CacheCreationTokens:        0,
+			ReasoningTokens:            nil,
+			CacheReadReported:          false,
+			CacheCreationReported:      false,
 			DerivedCacheCreationTokens: 0,
 			ToolCallCount:              0,
 			ToolCallNames:              nil,
@@ -286,6 +305,9 @@ func (s *Server) logPassthroughOverrideFailure(
 			TokensOut:                  0,
 			CacheReadTokens:            0,
 			CacheCreationTokens:        0,
+			ReasoningTokens:            nil,
+			CacheReadReported:          false,
+			CacheCreationReported:      false,
 			DerivedCacheCreationTokens: 0,
 			ToolCallCount:              0,
 			ToolCallNames:              nil,
@@ -720,17 +742,10 @@ func redactedHeader(name string) bool {
 
 func passthroughOverrideUsageFromBody(body []byte) Usage {
 	type wireUsage struct {
-		PromptTokens     int `json:"prompt_tokens"`
-		CompletionTokens int `json:"completion_tokens"`
-		InputTokens      int `json:"input_tokens"`
-		OutputTokens     int `json:"output_tokens"`
-		TotalTokens      int `json:"total_tokens"`
-		PromptDetails    struct {
-			CachedTokens int `json:"cached_tokens"`
-		} `json:"prompt_tokens_details"`
-		InputDetails struct {
-			CachedTokens int `json:"cached_tokens"`
-		} `json:"input_tokens_details"`
+		Usage
+
+		InputDetails  *PromptTokensDetails                   `json:"input_tokens_details"`
+		OutputDetails *adapteropenai.CompletionTokensDetails `json:"output_tokens_details"`
 	}
 	type responsesEnvelope struct {
 		Usage    wireUsage `json:"usage"`
@@ -767,45 +782,13 @@ func passthroughOverrideUsageFromBody(body []byte) Usage {
 		wire.CompletionTokens = wire.OutputTokens
 	}
 
-	if wire.PromptTokens == 0 && wire.CompletionTokens == 0 && wire.TotalTokens == 0 {
-		return Usage{
-			PromptTokens:            0,
-			CompletionTokens:        0,
-			TotalTokens:             0,
-			PromptTokensDetails:     nil,
-			CompletionTokensDetails: nil,
-			InputTokens:             0,
-			OutputTokens:            0,
-			CacheReadTokens:         0,
-			CacheWriteTokens:        0,
-			MaxTokens:               0,
-		}
+	if wire.InputDetails != nil {
+		wire.PromptTokensDetails = wire.InputDetails
 	}
 
-	usage := Usage{
-		PromptTokens:            wire.PromptTokens,
-		CompletionTokens:        wire.CompletionTokens,
-		TotalTokens:             wire.TotalTokens,
-		PromptTokensDetails:     nil,
-		CompletionTokensDetails: nil,
-		InputTokens:             wire.InputTokens,
-		OutputTokens:            wire.OutputTokens,
-		CacheReadTokens:         0,
-		CacheWriteTokens:        0,
-		MaxTokens:               0,
-	}
-	cachedTokens := wire.PromptDetails.CachedTokens
-	if wire.InputDetails.CachedTokens > 0 {
-		cachedTokens = wire.InputDetails.CachedTokens
+	if wire.OutputDetails != nil {
+		wire.CompletionTokensDetails = wire.OutputDetails
 	}
 
-	if cachedTokens > 0 {
-		usage.PromptTokensDetails = &PromptTokensDetails{
-			CachedTokens:               cachedTokens,
-			CacheWriteTokens:           nil,
-			CompatibilityOmitsUncached: false,
-		}
-	}
-
-	return usage
+	return wire.Usage
 }

@@ -14,7 +14,9 @@ records that contract.
 A request with valid `X-Codex-Turn-Metadata` uses authenticated native raw
 forwarding only when its top-level model resolves to Codex. That path does not
 project fields or emit compatibility warnings. It preserves unknown fields,
-tools, identifiers, and upstream status. It preserves response bytes unless
+tools and identifiers. The standard listener preserves upstream errors.
+The [Cursor listener](../cursor.md#error-boundary) changes failed responses
+to HTTP 400 before streaming starts. Clyde preserves successful response bytes unless
 native `responses` compaction is enabled and the request carries the exact
 compaction metadata. That v1 case mutates only the final assistant summary. Clyde
 supplies its configured Codex OAuth token and account identity instead of
@@ -92,7 +94,12 @@ A field warns only when the request actually carries it. An absent field and an
 explicit `null` both suppress the warning, while a zero, `false`, or empty value
 still warns.
 
-## Unsupported Responses tools
+## Responses tools
+
+Both listeners accept function tools in namespaces. For providers that require
+flat tool names, Clyde assigns a stable name to each namespace and function
+pair. Clyde restores the original namespace and function name in the response
+and pairs each tool result with its original call ID.
 
 On the Cursor listener, a `/v1/responses` request with non-function tools in
 its `tools` array sends the function tools, drops the rest, and warns with code
