@@ -1,24 +1,52 @@
-# Cursor
+# Cursor BYOK contract
 
-Cursor permits users to supply their own publicly accessible OpenAI compatible end point.
-We can use this to route requests through native agent CLIs without needing to use a separate API key. 
+Clyde must implement the OpenAI API once for both listeners. Every shared
+API change must work on both in the same release. Cursor adds client behavior
+to the shared contract. Only Cursor requires the error handling below.
 
-## Background
+## Listener selection
 
-Cursor reaches Clyde over two surfaces at the same time: 
+Clyde must select the contract from the local port that accepted the connection.
+Request headers and body fields must never change that choice.
 
-- Clyde MITM: A transparent proxy that serves primarily to capture and inspect all network activity for agents. Cursor can be patched to have its proxy settings point at it (see: https://github.com/agoodkind/desktop-via-clyde)
-- Clyde OpenAI-compatible ingress: Clyde’s system for translating OpenAI chat completion requests to and from the format expected by upstream subscription-based backends (currently: Codex and Anthropic)
+| Client | Adapter setting | Example local endpoint |
+| --- | --- | --- |
+| Codex and other OpenAI clients | `port` | `http://localhost:11434/v1` |
+| Cursor BYOK (bring your own key) | `cursor_ingress_port` | `http://localhost:11435/v1` |
 
-## Cursor BYOK (bring your own key)
-Cursor's BYOK speaks the OpenAI Chat Completions schema so we can make cursor actually route chat requests through Clyde ingress.
+Cursor’s servers call the public HTTPS endpoint. Its tunnel must point to
+the Cursor listener. The optional MITM proxy observes connections from the
+desktop app and does not select the BYOK contract.
 
-For compatibility across Cursor versions, the Cursor listener accepts `reasoning`
-as a string such as `"high"` or an object such as `{"effort":"high"}`.
+## Required OpenAI fields
 
-Cursor's own servers call this endpoint across the internet rather than the app reaching it directly, so it has to be publicly reachable through a tunnel, and a localhost or LAN address cannot work. 
+Both listeners must populate every applicable OpenAI field for model discovery,
+Chat Completions, Responses and legacy Completions. Preserve model creation
+times, reasoning items, tool calls and usage in ordinary and streaming replies.
+Never replace a reported count with zero or invent a missing measurement.
 
-This limitation can be worked around by using a Cloudflare tunnel to quickly stand up a public facing endpoint that dumps onto your local host.
+For example, both listeners must report the same token counts under `usage`
+when the provider returns the following measurements.
+
+| Measurement | Chat Completions | Responses | Example tokens |
+| --- | --- | --- | ---: |
+| Reasoning | `completion_tokens_details.reasoning_tokens` | `output_tokens_details.reasoning_tokens` | 7 |
+| Cache reads | `prompt_tokens_details.cached_tokens` | `input_tokens_details.cached_tokens` | 3 |
+| Cache writes | `prompt_tokens_details.cache_write_tokens` | `input_tokens_details.cache_write_tokens` | 2 |
+
+Include [reasoning tokens](https://developers.openai.com/api/docs/guides/reasoning)
+in output tokens and [cache reads and writes](https://developers.openai.com/api/docs/guides/prompt-caching)
+in input tokens. Do not add these details to the totals again.
+
+## Required Cursor additions
+
+| Behavior | What Cursor must retain |
+| --- | --- |
+| Reasoning input | Accept both `{"reasoning":"high"}` and `{"reasoning":{"effort":"high"}}` in Chat Completions. Reject conflicting efforts. |
+| Thinking display | Preserve structured reasoning even when Markdown thinking blocks are off. |
+| Streaming | Send the final Chat usage chunk even without an explicit request. Keep compatibility warnings for omitted fields and tools. |
+| Identity | Preserve workspace, conversation, branch and generation IDs across turns. |
+| Replay and tools | Preserve reply metadata, tool call and result pairing, and the patch formats below. |
 
 ## Model routing
 
@@ -34,27 +62,21 @@ Wildcard matches route immediately but never appear in `/v1/models`. Cursor
 sees the exact catalog IDs and aliases that the configuration advertises, plus
 the Claude account models that Clyde reads from the Anthropic Models API.
 
-Semantic validation rejects a route for a disabled provider before publishing
-the catalog. A published route match is final and does not fall through to
-another provider. A request also returns a model error when no exact entry,
-route, or configured fallback resolves it. The OpenAI-compatible error boundary
-renders these failures as an HTTP 400 `invalid_request_error` body.
-
-[Adapter model routing](adapter/overview.md) describes the shared resolution
-order and catalog validation rules.
+Clyde rejects routes to disabled providers before publishing the catalog.
+Once a route matches, Clyde must not retry with another provider. If resolution
+fails, the Cursor listener must return a model error under the Cursor error
+contract. See [adapter model routing](adapter/overview.md) for resolution order.
 
 ## Combined request lifecycle
 
-When you send a message, Cursor routes it out through its proxy setting to the local MITM proxy, on to Cursor’s own backend, through Cloudflare, and then into Clyde’s public ingress.
-
-A single chat turn travels through **both** surfaces in this sequence:
+With the optional proxy enabled, a Cursor chat uses both connections.
 
 ```mermaid
 flowchart LR
   app["Cursor app"] --> mitm["Clyde MITM proxy (localhost)"]
   mitm --> servers["Cursor servers"]
   servers --> cf["Cloudflare"]
-  cf --> ingress["Clyde OpenAI ingress (public HTTPS)"]
+  cf --> ingress["Clyde Cursor BYOK listener"]
   ingress --> provider["Model provider"]
   provider --> ingress
   ingress --> cf
@@ -62,11 +84,6 @@ flowchart LR
   servers --> mitm
   mitm --> app
 ```
-
-
-To recap:
-- Cursor MITM: passes through MITM directly via localhost
-- Cursor BYOK: routed through Cursor’s servers which then in turn calls our Cloudflare tunnel which then finally passes it down to localhost 
 
 ## Cursor BYOK tool bridge
 
@@ -105,19 +122,50 @@ Clyde looks up the reply by an exact, unique match on those calls. When an
 older reply still contains provider metadata in HTML comments, Clyde imports
 that metadata when Cursor resends the reply.
 
-## Error Boundary
+## Error boundary
 
-Cursor shows a full BYOK error message when the status is a 4xx. 
+Cursor can hide a provider’s message behind a generic rate-limit notice
+when it receives HTTP 429 or a server error. Before sending headers, Clyde
+must return **HTTP 400 for every Cursor BYOK error**, including local errors
+and direct forwarding failures. Use `invalid_request_error` and a specific
+code. Upstream failures require a typed `upstream_*` code.
 
-On a 5xx or 429 it replaces that message with its own generic notice that lacks any details. This is particularly frustrating when debugging issues that result in a 5xx since they appear as “rate limited” when they really aren’t. 
+The standard OpenAI listener must preserve the upstream status, message and
+retry guidance. These examples show the required HTTP status on each listener.
 
-The ingress therefore returns every upstream failure as an HTTP 400 carrying an `invalid_request_error` body, so the real reason reaches the chat.
+| Failure | Standard OpenAI | Cursor BYOK |
+| --- | ---: | ---: |
+| Invalid credentials | 401 | 400 |
+| Permission denied | 403 | 400 |
+| Unknown model | 404 | 400 |
+| Rate limit | 429 | 400 |
+| Server unavailable | 503 | 400 |
+| Anthropic capacity limit | 529 | 400 |
 
-An Anthropic rate limit, for instance, comes back as a 400 that reads "rate limit reached on the Anthropic OAuth bucket; try again shortly".
+For example, if the provider requests a 30-second delay, Cursor must receive
+a readable explanation.
 
-If you feel like this sounds counterintuitive then you aren’t alone. It’s a half baked design on Cursor’s part, so always returning 4xx allows users to debug robustly without guessing.
+```json
+{
+  "error": {
+    "type": "invalid_request_error",
+    "code": "upstream_rate_limited",
+    "message": "The provider limits the number of requests. Retry in 30 seconds."
+  }
+}
+```
 
-HTTP 400 alone is not sufficient. Cursor’s backend also classifies the error body text: it sorts BYOK provider failures into a verbatim passthrough bucket (its `PROVIDER_ERROR`, rendered in the chat as “Provider returned error: {our full JSON}”) and a canned “User Provided API Key Rate Limit Exceeded” bucket that erases `error.message` entirely. During the 2026-07-01 Anthropic Opus incident, a compliant 400 whose message read “anthropic error: overloaded_error: Overloaded” landed in the canned bucket, while past messages containing the bare word “overload” passed through verbatim. The ingress therefore words Anthropic capacity sheds (HTTP 529 or an SSE `overloaded_error` frame) without the upstream tokens; `anthropicOverloadedClientMessage` in `internal/adapter/anthropic_provider_dispatch.go` and its test hold the enforced wording.
+Cursor also classifies message text. During the Anthropic Opus incident,
+`overloaded_error: Overloaded` triggered “User Provided API Key Rate Limit
+Exceeded” even with HTTP 400. Preserve the tested wording in
+[anthropicOverloadedClientMessage](../internal/adapter/anthropic_provider_dispatch.go)
+for capacity errors, including streaming failures.
 
-- Cursor MITM specifics is covered in [Cursor BYOK MITM setup](cursor-mitm-setup.md)
-- Cursor MITM PoC patching (along with other electron desktop clients) can be found at: https://github.com/agoodkind/desktop-via-clyde
+Once a stream starts, HTTP cannot change its status. Emit the endpoint’s
+terminal error event with the listener’s error details. Never report success
+after a failure.
+
+## Related documentation
+
+- [Cursor MITM setup](cursor-mitm-setup.md)
+- [Desktop proxy configuration](https://github.com/agoodkind/desktop-via-clyde)

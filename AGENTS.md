@@ -188,15 +188,22 @@ Every adapter HTTP response with a non-2xx status MUST go through the adapter er
 - Pre-headers errors and mid-stream errors both go through the boundary's typed entry points. The handoff to the renderer speaks only primitives (type, code, message, param).
 - Upstream failures classify into a typed upstream-code class and flow through the route-family-specific upstream-error mapper.
 
-OpenAI-compatible route family rule on the Cursor BYOK listener (`cursor_ingress_port`):
+### Preserve the Cursor BYOK contract
 
-- Every non-2xx upstream MUST be returned as HTTP 400 + `invalid_request_error` + a typed `upstream_*` code.
-- Do not preserve upstream 5xx or 429 status codes on the response.
-- Do not map upstream rate-limits to OpenAI `rate_limit_error`.
+Treat the [Cursor contract](docs/cursor.md) as a mandatory regression boundary.
+Implement OpenAI fields once for both listeners. Add Cursor behavior through
+the registered Cursor implementation. Never fork the OpenAI schema, drop
+standard fields or substitute zero for reported usage.
 
-The empirical Cursor reason for this rule is in `docs/cursor.md`.
+Select the contract by listener alone. Return HTTP 400 with
+`invalid_request_error` for every Cursor BYOK error before headers, including
+local failures. Preserve the upstream status and message on the standard
+listener. After headers, use the endpoint’s terminal error event.
 
-The generic OpenAI listener follows the documented OpenAI contract instead. It returns the documented upstream status and derives `error.type` from that status. The boundary selects the contract from the listener label, never from request headers or body. `docs/adapter/openai-conformance.md` records the OpenAI listener contract.
+Test the same provider result on both listeners. Verify field parity, then
+assert Cursor additions and the error exception separately. Treat tests
+that require missing fields as gaps to correct. Update the
+[conformance matrix](docs/adapter/openai-conformance.md) with contract changes.
 
 ## Logging And Observability
 

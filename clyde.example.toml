@@ -33,8 +33,13 @@ capture_ingress = false
 # The default is an exact configured alias. Exact aliases take precedence over
 # wildcard routes.
 default_model = "clyde-fable-5-high-thinking"
-# Set a second adapter port for Cursor BYOK. Omit it to bind only the primary
-# port (default 11434) for generic OpenAI-compatible clients.
+# Codex and other OpenAI clients use port (default 11434). Preserve upstream errors.
+# Example: http://localhost:11434/v1 returns HTTP 429 for an upstream rate limit.
+#
+# Only Cursor BYOK uses the second listener. Point its public HTTPS tunnel here.
+# Preserve all OpenAI fields plus Cursor reasoning, replay, tool and usage behavior.
+# Every Cursor error before streaming must use HTTP 400 with invalid_request_error.
+# Omit cursor_ingress_port to disable this listener.
 cursor_ingress_port = 11435
 # Choose blockquote, details, or off for synthetic thinking in Cursor BYOK.
 # Clyde still sends reasoning_content in chat streams. This setting takes

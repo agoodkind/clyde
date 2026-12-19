@@ -106,7 +106,11 @@ The existing per-provider field dispositions come from the same catalog as the C
 | `suffix`, `echo: true`, `logprobs`, `best_of` above 1, and `n` above 1 return 400. | Create request body | Rejected | `TestOpenAIConformanceLegacyCompletions` |
 | Forwarded fields follow the Chat Completions provider columns. | Create request body | Implemented | `TestOpenAIConformanceLegacyCompletions` |
 
-## Cursor and native Codex contracts
+## Cursor and native Codex implementation gaps
+
+The [Cursor BYOK contract](../cursor.md) defines required behavior. The tests
+below record current behavior. Missing fields, zeroed counts and exceptions
+to listener-specific error handling are gaps to fix.
 
 The Cursor BYOK listener uses the compatibility contract. It returns upstream failures as HTTP 400 `invalid_request_error` with a typed `upstream_*` code. It sends Responses compatibility warnings, the forced Chat usage chunk, the legacy Chat-shaped `/v1/completions` response, and the model list without `created`. Its usage has no `completion_tokens_details` and no `prompt_tokens_details.cache_write_tokens`. Anthropic usage writes `prompt_tokens_details` only for a cache read. Its Responses usage always reports `input_tokens_details` and a zero `reasoning_tokens`. `TestOpenAIConformanceUpstreamFailureStatusByListener`, `TestOpenAIConformanceChatStreamWithoutUsageOptIn`, `TestOpenAIConformanceReportsUpstreamReasoningTokens`, `TestAnthropicReportedUsageKeepsCursorUsageBytes`, `TestOpenAIConformanceModelsListAndRetrieve`, and the Responses warning tests verify these behaviors.
 
