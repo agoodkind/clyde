@@ -6,19 +6,22 @@ IDs without advertising speculative details.
 
 ## Select the listener
 
-Use `clyde status` to read the addresses that the running daemon bound.
-The table shows local examples. Append `/v1` to the base address for OpenAI clients.
+Run `clyde status` to read the bound addresses from the running daemon. Append `/v1` to the base address for OpenAI-compatible clients.
+
+Listener ports, status fields, and example base URLs:
 
 | Client | Setting | Status field | Example base URL |
 | --- | --- | --- | --- |
-| Codex and other OpenAI clients | `adapter.port` | `adapter.openai.address` | `http://localhost:11434/v1` |
+| Codex and other OpenAI-compatible clients | `adapter.port` | `adapter.openai.address` | `http://localhost:11434/v1` |
 | Cursor BYOK only | `adapter.cursor_ingress_port` | `adapter.cursor.address` | `http://localhost:11435/v1` |
 
-Point the public Cursor tunnel at the Cursor listener. Use the standard
-listener for Codex even when both clients request the same model. Check
-the `X-Clyde-Listener` response header for `openai` or `cursor` before
-comparing usage and errors. Clyde records the listener in request logs
-and includes the header in captured responses.
+Each listener uses a distinct contract:
+
+- Cursor BYOK sends requests through its public HTTPS tunnel to `adapter.cursor_ingress_port`.
+- Codex and other OpenAI-compatible clients use the generic OpenAI listener on `adapter.port`, even when both clients request the same Codex, Claude, or Gemini model.
+- Native Anthropic routes (`/v1/messages` and `/v1/messages/count_tokens`) share `adapter.port` but use a separate Anthropic envelope.
+- The `X-Clyde-Listener` response header returns `openai` for the generic OpenAI listener or `cursor` for the Cursor BYOK listener.
+- Clyde records the listener in request logs and includes `X-Clyde-Listener` in captured responses.
 
 ## Authenticate adapter requests
 

@@ -2,7 +2,7 @@
 
 Clyde runs two separate listeners that share one OpenAI implementation:
 
-- Generic OpenAI listener (`port`, default `11434`) serves Codex, Claude, Gemini, and other OpenAI clients.
+- Generic OpenAI listener (`port`, default `11434`) serves OpenAI-compatible clients such as Codex and routes requests to Codex, Claude, Gemini, or other configured providers. Native Anthropic routes (`/v1/messages` and `/v1/messages/count_tokens`) share `port` with a separate Anthropic envelope.
 - Cursor BYOK listener (`cursor_ingress_port`, default `11435`) serves Cursor's bring-your-own-key feature.
 
 Clyde selects client-specific rules from which local port accepted a connection. Request headers, model names, and request bodies do not change that choice. See [listener selection](overview.md#select-the-listener) for how to check bound addresses and the `X-Clyde-Listener` header.

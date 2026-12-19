@@ -14,8 +14,8 @@ records that contract.
 A request with valid `X-Codex-Turn-Metadata` uses authenticated native raw
 forwarding only when its top-level model resolves to Codex. That path does not
 project fields or emit compatibility warnings. It preserves unknown fields,
-tools and identifiers. The standard listener preserves upstream errors.
-The [Cursor listener](../cursor.md#error-boundary) changes failed responses
+tools and identifiers. Generic OpenAI listener preserves upstream errors.
+Cursor BYOK listener ([error boundary](../cursor.md#error-boundary)) changes failed responses
 to HTTP 400 before streaming starts. Clyde preserves successful response bytes unless
 native `responses` compaction is enabled and the request carries the exact
 compaction metadata. That v1 case mutates only the final assistant summary. Clyde

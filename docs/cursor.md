@@ -2,7 +2,7 @@
 
 Clyde runs two separate local HTTP listeners that accept OpenAI-format API requests:
 
-- Generic OpenAI listener (`port`, default `11434`) serves Codex, Claude, Gemini, and other OpenAI clients. It returns the HTTP status code and error message from each provider.
+- Generic OpenAI listener (`port`, default `11434`) serves OpenAI-compatible clients such as Codex and routes requests to Codex, Claude, Gemini, or other configured providers. It returns the HTTP status code and error message from each provider. Native Anthropic routes (`/v1/messages` and `/v1/messages/count_tokens`) share `port` with a separate Anthropic envelope.
 - Cursor BYOK listener (`cursor_ingress_port`, default `11435`) serves Cursor's bring-your-own-key feature. It exists separately because Cursor requires client-specific behavior and hides real provider error messages behind a generic rate-limit notice when it receives HTTP 429 or a 5xx status.
 
 Both listeners share one implementation of OpenAI API fields. Every shared API change applies to both listeners in the same release. Only Cursor BYOK uses the HTTP 400 error rule.
@@ -15,18 +15,18 @@ Listener ports and example local endpoints:
 
 | Client | Adapter setting | Example local endpoint |
 | --- | --- | --- |
-| Codex, Claude, Gemini, and other OpenAI clients | `port` | `http://localhost:11434/v1` |
+| Codex and other OpenAI-compatible clients | `port` | `http://localhost:11434/v1` |
 | Cursor BYOK (bring your own key) | `cursor_ingress_port` | `http://localhost:11435/v1` |
 
 Each listener serves a different caller:
 
 - Cursor servers send BYOK requests across the internet to a public HTTPS tunnel targeting `cursor_ingress_port`.
-- Codex, Claude, Gemini, and other OpenAI clients send requests directly to `port`.
+- Codex and other OpenAI-compatible clients send requests directly to `port`.
 - An optional MITM proxy observes traffic from the desktop app and does not select a BYOK contract.
 
 Run `clyde status` to check both bound listener addresses. The `X-Clyde-Listener` response header returns `openai` for the generic OpenAI listener or `cursor` for the Cursor BYOK listener.
 
-If Cursor sends requests to `port`, HTTP 429 and 5xx errors cause Cursor to hide real error messages behind a generic rate-limit notice. If Codex, Claude, Gemini, or other OpenAI clients send requests to `cursor_ingress_port`, those clients receive HTTP 400 instead of real HTTP status codes like 401 or 429.
+If Cursor sends requests to `port`, HTTP 429 and 5xx errors cause Cursor to hide real error messages behind a generic rate-limit notice. If Codex or other OpenAI-compatible clients send requests to `cursor_ingress_port`, those clients receive HTTP 400 instead of real HTTP status codes like 401 or 429.
 
 ## Combined request lifecycle
 
