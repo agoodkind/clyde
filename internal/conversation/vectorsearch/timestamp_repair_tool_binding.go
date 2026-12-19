@@ -324,7 +324,10 @@ func (lookup sourceTimeLookup) bindBaseFamilies(
 // bindUniqueIdentities binds sequence mismatches to unique native calls when
 // family text and preceding user turn counts match. It skips calls that already
 // have a binding.
-func (lookup sourceTimeLookup) bindUniqueIdentities(keys []string, families map[string][]collection.StoredRow) {
+func (lookup sourceTimeLookup) bindUniqueIdentities(
+	keys []string,
+	families map[string][]collection.StoredRow,
+) {
 	saved := make([]transcript.ToolIdentity, 0, len(lookup.transcript.Calls))
 
 	coordinates := make(map[[2]int]int, len(lookup.transcript.Calls))
@@ -366,13 +369,19 @@ func (lookup sourceTimeLookup) bindUniqueIdentities(keys []string, families map[
 			continue
 		}
 
-		if usersBefore(lookup.transcript.Users, order[0]) != usersBefore(lookup.actualUsers, call.ActualMessage) {
+		if usersBefore(lookup.transcript.Users, order[0]) != usersBefore(
+			lookup.actualUsers,
+			call.ActualMessage,
+		) {
 			continue
 		}
 
 		bound[call.CallID] = true
 		lookup.toolBindings[key] = toolBinding{
-			call: call, reason: "", component: false, projection: toolProjectionUniqueIdentity,
+			call:       call,
+			reason:     "",
+			component:  false,
+			projection: toolProjectionUniqueIdentity,
 		}
 	}
 }
@@ -990,7 +999,8 @@ func (lookup sourceTimeLookup) toolFamilyOutcome(
 
 	bindingOutcome(binding, evidence)
 
-	if binding.projection == toolProjectionUniqueIdentity && evidence.Outcome == SourceOutcomeMatched {
+	if binding.projection == toolProjectionUniqueIdentity &&
+		evidence.Outcome == SourceOutcomeMatched {
 		evidence.Match = sourceMatchUniqueToolIdentity
 		evidence.Outcome = lookup.matchedTextOutcome(key, evidence.Chosen, true)
 	}

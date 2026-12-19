@@ -225,6 +225,7 @@ func (resolver *sourceTimeResolver) observe(message cursorjsonl.TranscriptMessag
 		if part.Type == cursorjsonl.PartTypeText && cursorstore.RealUserText(part.Text) {
 			resolver.userSinceTool = true
 			resolver.userTurns++
+
 			return
 		}
 	}
@@ -350,7 +351,8 @@ func (resolver *sourceTimeResolver) applyProvenTool(tool *transcript.ToolCall, t
 	}
 
 	resolver.userSinceTool = false
-	if tool.Name != native.Tool.Name || !transcript.SameToolInput(tool.Input.Raw, native.Tool.Input.Raw) {
+	if tool.Name != native.Tool.Name ||
+		!transcript.SameToolInput(tool.Input.Raw, native.Tool.Input.Raw) {
 		resolver.breakTools("sequence")
 
 		return
@@ -365,7 +367,10 @@ func (resolver *sourceTimeResolver) applyProvenTool(tool *transcript.ToolCall, t
 // applyUniqueTool dates a unique tool call when the preceding transcript and
 // native user turn counts match.
 func (resolver *sourceTimeResolver) applyUniqueTool(tool *transcript.ToolCall) {
-	key, valid := transcript.UniqueToolIdentityKey(transcript.ToolIdentity{Name: tool.Name, Input: tool.Input.Raw})
+	key, valid := transcript.UniqueToolIdentityKey(transcript.ToolIdentity{
+		Name:  tool.Name,
+		Input: tool.Input.Raw,
+	})
 	if !valid {
 		return
 	}
@@ -499,6 +504,7 @@ func (resolver *sourceTimeResolver) readProvenTools() []int {
 		key, _ := transcript.UniqueToolIdentityKey(saved[index])
 		resolver.uniqueTools[key] = position
 	}
+
 	return transcript.ProvenToolPositions(saved, native)
 }
 

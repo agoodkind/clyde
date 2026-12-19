@@ -658,52 +658,67 @@ func TestRepairDatesUniqueToolCallsAfterMismatch(t *testing.T) {
 			dated:      true,
 		},
 		{
-			name:       "repeated call",
-			transcript: []projectionMessage{messages[0], messages[1], omitted, messages[2], messages[2]},
-			second:     "1/1",
-			third:      "1/2",
-			dated:      false,
+			name: "repeated call",
+			transcript: []projectionMessage{
+				messages[0],
+				messages[1],
+				omitted,
+				messages[2],
+				messages[2],
+			},
+			second: "1/1",
+			third:  "1/2",
+			dated:  false,
 		},
 		{
-			name:       "different user turns",
-			transcript: []projectionMessage{messages[0], messages[1], followUp, omitted, messages[2]},
-			second:     "3/0",
-			third:      "3/1",
-			dated:      false,
+			name: "different user turns",
+			transcript: []projectionMessage{
+				messages[0],
+				messages[1],
+				followUp,
+				omitted,
+				messages[2],
+			},
+			second: "3/0",
+			third:  "3/1",
+			dated:  false,
 		},
 	} {
-		t.Run(testCase.name, func(t *testing.T) {
-			address, home, conversationID := projectionHomeWithTranscript(
-				t,
-				messages,
-				testCase.transcript,
-			)
-			ctx := context.Background()
-			first := "convtool/" + conversationID + "/1/0"
-			second := "convtool/" + conversationID + "/" + testCase.second
-			third := "convtool/" + conversationID + "/" + testCase.third
-			seedProjectionRows(
-				t,
-				ctx,
-				address,
-				conversationID,
-				[]projectionRow{
-					{path: first, content: projectionGitBase, role: "assistant"},
-					{path: second, content: projectionTestBase, role: "assistant"},
-					{path: third, content: projectionTestBase, role: "assistant"},
-				},
-			)
-			rows := runProjectionRepair(t, ctx, address, home)
-			requireProjectionDate(t, rows, first, projectionFirstDate)
-			requireProjectionUndated(t, rows, second)
+		t.Run(
+			testCase.name,
+			func(t *testing.T) {
+				address, home, conversationID := projectionHomeWithTranscript(
+					t,
+					messages,
+					testCase.transcript,
+				)
+				ctx := context.Background()
+				first := "convtool/" + conversationID + "/1/0"
+				second := "convtool/" + conversationID + "/" + testCase.second
+				third := "convtool/" + conversationID + "/" + testCase.third
+				seedProjectionRows(
+					t,
+					ctx,
+					address,
+					conversationID,
+					[]projectionRow{
+						{path: first, content: projectionGitBase, role: "assistant"},
+						{path: second, content: projectionTestBase, role: "assistant"},
+						{path: third, content: projectionTestBase, role: "assistant"},
+					},
+				)
+				rows := runProjectionRepair(t, ctx, address, home)
+				requireProjectionDate(t, rows, first, projectionFirstDate)
+				requireProjectionUndated(t, rows, second)
 
-			if testCase.dated {
-				requireProjectionDate(t, rows, third, projectionSecondDate)
-				return
-			}
+				if testCase.dated {
+					requireProjectionDate(t, rows, third, projectionSecondDate)
+					return
+				}
 
-			requireProjectionUndated(t, rows, third)
-		})
+				requireProjectionUndated(t, rows, third)
+			},
+		)
 	}
 }
 
