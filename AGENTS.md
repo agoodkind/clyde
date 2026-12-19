@@ -160,8 +160,6 @@ Run a daemon by hand with `clyde daemon sandbox`, never by launching a second `c
 
 The adapter is a safety boundary. For model aliases, effort tiers, context budgets, request shaping, and provider-specific behavior, prefer config-driven and typed resolver paths over hard-coded facts.
 
-OpenAI API conformance is P0 for every advertised OpenAI-compatible route. Implement each standard field once in the OpenAI package. Test both listeners with the same upstream fixtures. Cursor adds its client-specific behavior to that contract. Do not omit standard fields or replace provider-reported counts with zeros on the Cursor listener.
-
 ### Adapter surfaces
 
 The adapter HTTP listener serves three route families. They share the listener, the auth pipeline, and the error boundary, but each carries its own envelope shape and its own production status. Do not conflate route families.
@@ -190,13 +188,41 @@ Every adapter HTTP response with a non-2xx status MUST go through the adapter er
 - Pre-headers errors and mid-stream errors both go through the boundary's typed entry points. The handoff to the renderer speaks only primitives (type, code, message, param).
 - Upstream failures classify into a typed upstream-code class and flow through the route-family-specific upstream-error mapper.
 
-Select the OpenAI error contract by the accepting listener. Never select it from a header, request body, model, or upstream.
+### Preserve Cursor BYOK contract
 
-- On the standard OpenAI listener (`adapter.port`), preserve the original upstream status, diagnostic and retry interval. Keep local errors consistent with the OpenAI API.
-- On the Cursor BYOK listener (`adapter.cursor_ingress_port`), return HTTP 400 with `invalid_request_error` for every error before response headers, including local errors and native forwarding failures. Use typed `upstream_*` codes for upstream errors. Preserve the Cursor-specific capacity wording.
-- After starting a stream, retain the existing HTTP status and send the route's terminal error event.
+Follow [docs/cursor.md](docs/cursor.md) for every adapter change:
 
-[Cursor error handling](docs/cursor.md#error-boundary) explains the exception. Verify both listeners against the [OpenAI conformance matrix](docs/adapter/openai-conformance.md).
+- Build each shared OpenAI field once inside `internal/adapter/openai` for both listeners.
+- Put Cursor-only behavior inside `internal/adapter/cursor`.
+- Include every standard OpenAI field on a Cursor BYOK listener.
+- Keep exact token counts from a provider instead of replacing them with zero.
+
+For example, when Anthropic returns a cache write count of `2` and a thinking count of `7`:
+
+- Good: Add `cache_write_tokens` to the shared usage writer in `internal/adapter/openai` so both listeners emit `"cache_write_tokens": 2` and `"reasoning_tokens": 7`.
+- Bad: Define a separate `CursorUsage` struct in `internal/adapter/cursor` that drops `cache_write_tokens` or writes `"reasoning_tokens": 0`.
+
+Choose an error contract based only on which local port accepted a connection:
+
+- Ignore request headers and body fields when choosing an error contract.
+- On a Cursor BYOK listener (`cursor_ingress_port`, default `11435`), return HTTP 400 with `invalid_request_error` for every error before Clyde sends HTTP headers.
+- Apply that HTTP 400 rule to local failures and native Codex forwarding failures.
+- On a generic OpenAI listener (`port`, default `11434`), keep the HTTP status code and error message from the provider.
+- After Clyde sends HTTP headers for a stream, end that stream with the error event for that endpoint.
+
+Common mistakes when choosing an error response:
+
+- Good: A request arrives on `11434` with `User-Agent: Cursor`. Because it arrived on `11434`, Clyde returns upstream HTTP 429 as HTTP 429 with `rate_limit_error`.
+- Bad: Clyde sees `User-Agent: Cursor` on `11434` and switches to HTTP 400.
+- Good: A client sends an expired token to `11435`. Because it arrived on `11435`, Clyde returns HTTP 400 with `invalid_request_error`.
+- Bad: Clyde returns HTTP 401 on `11435` because the error happened before contacting a provider.
+
+Test both listeners when changing adapter behavior:
+
+- Send the same provider reply through both `11434` and `11435`.
+- Check that both listeners return the same shared OpenAI fields before checking Cursor-only additions.
+- Treat any test that expects missing fields or zeroed token counts as a bug to fix.
+- Update [docs/adapter/openai-conformance.md](docs/adapter/openai-conformance.md) whenever a contract rule changes.
 
 ## Logging And Observability
 
