@@ -11,16 +11,19 @@ records that contract.
 
 ## Native Codex boundary
 
-A request with valid `X-Codex-Turn-Metadata` uses authenticated native raw
-forwarding only when its top-level model resolves to Codex. That path does not
-project fields or emit compatibility warnings. It preserves unknown fields,
-tools and identifiers. Generic OpenAI listener preserves upstream errors.
-Cursor BYOK listener ([error boundary](../cursor.md#error-boundary)) changes failed responses
-to HTTP 400 before streaming starts. Clyde preserves successful response bytes unless
-native `responses` compaction is enabled and the request carries the exact
-compaction metadata. That v1 case mutates only the final assistant summary. Clyde
-supplies its configured Codex OAuth token and account identity instead of
-trusting inbound credentials.
+Clyde uses authenticated native forwarding when a request meets both conditions:
+
+- It includes a valid `X-Codex-Turn-Metadata` header.
+- Its top-level model resolves to Codex.
+
+During native forwarding, Clyde handles requests and responses as follows:
+
+- It does not rewrite fields or emit compatibility warnings.
+- It keeps unknown fields, tools, and identifiers unchanged.
+- It replaces inbound credentials with Clyde's configured Codex OAuth token and account identity.
+- Generic OpenAI listener keeps upstream errors unchanged.
+- Cursor BYOK listener ([error boundary](../cursor.md#error-boundary)) converts failed responses to HTTP 400 before HTTP headers.
+- Successful response bytes stay unchanged except when Clyde's opt-in `reorient_summary_injection` updates the final assistant summary during v1 compaction. See [reorient delivery overview](../reorient/overview.md) for Clyde's optional reorient behavior on Claude and Codex.
 
 Native compaction implementations use separate protocol handlers, and unknown
 implementations pass through unchanged. The encrypted response for
@@ -96,10 +99,11 @@ still warns.
 
 ## Responses tools
 
-Both listeners accept function tools in namespaces. For providers that require
-flat tool names, Clyde assigns a stable name to each namespace and function
-pair. Clyde restores the original namespace and function name in the response
-and pairs each tool result with its original call ID.
+Both listeners accept function tools organized in namespaces. Providers such as Anthropic Messages API and Chat Completions endpoints accept only one flat `name` string per tool and do not support nested namespace objects. When projecting to those providers, Clyde translates names automatically:
+
+- Clyde combines each namespace and function pair into one stable flat name (for example, namespace `github` and function `list_issues` become `ns_<hash>_list_issues`).
+- Clyde restores the original namespace and function name in the response.
+- Clyde pairs each tool result with its original call ID.
 
 On the Cursor listener, a `/v1/responses` request with non-function tools in
 its `tools` array sends the function tools, drops the rest, and warns with code
