@@ -34,6 +34,8 @@ const (
 
 // UpstreamError annotates a request failure with classification.
 type UpstreamError struct {
+	OriginalMessage string
+	RetryAfter      string
 	// Classification carries the four-class routing decision and the
 	// header-derived flags. Always populated.
 	Classification Classification

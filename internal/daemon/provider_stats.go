@@ -179,7 +179,7 @@ func (r *providerStatsRecorder) applyTerminalStats(
 	// usage-notice subsystem rather than a snapshot carried on the
 	// RequestEvent/Result. Threading that snapshot through is net-new
 	// typed plumbing, deferred out of this read-time-cost slice.
-	denominator := stats.InputTokens + stats.CacheReadTokens
+	denominator := stats.InputTokens
 	if denominator > 0 {
 		stats.HitRatio = float64(stats.CacheReadTokens) / float64(denominator)
 	}

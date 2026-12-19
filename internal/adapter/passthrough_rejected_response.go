@@ -9,6 +9,12 @@ import (
 	adapterresolver "goodkind.io/clyde/internal/adapter/resolver"
 )
 
+func copyPassthroughRetryAfter(ctx context.Context, w http.ResponseWriter, header http.Header) {
+	if retry := header.Get("Retry-After"); listenerFollowsDocumentedContract(ctx) && retry != "" {
+		w.Header().Set("Retry-After", retry)
+	}
+}
+
 func (s *Server) respondPassthroughRejectedResponse(
 	w http.ResponseWriter,
 	r *http.Request,
@@ -49,6 +55,8 @@ func (s *Server) respondPassthroughRejectedResponse(
 		passthroughCaptureResultFromBody(respBody),
 		started,
 	)
+	copyPassthroughRetryAfter(ctx, w, resp.Header)
+
 	s.respondPassthroughOverrideError(
 		w,
 		r,

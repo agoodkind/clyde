@@ -1,7 +1,6 @@
 package adapter
 
 import (
-	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -117,11 +116,9 @@ func (s *Server) finishIngressCapture(
 
 	status := capW.status
 	if status == 0 && handlerErr != nil {
-		status = http.StatusInternalServerError
-		var aerr *adapterError
-		if errors.As(handlerErr, &aerr) && aerr.HTTPStatus != 0 {
-			status = aerr.HTTPStatus
-		}
+		family := adapterRouteFamilyForPath(r.URL.Path)
+		contract := errorContractForListener(r.Context(), family)
+		status = applyContractShape(family, contract, adapterErrorFrom(handlerErr)).HTTPStatus
 	}
 
 	conversationID, conversationSource := ingressConversationFields(corr)

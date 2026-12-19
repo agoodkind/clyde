@@ -61,6 +61,9 @@ func completedEvent(
 		TokensOut:                  tokensOut,
 		CacheReadTokens:            cacheRead,
 		CacheCreationTokens:        cacheCreate,
+		ReasoningTokens:            nil,
+		CacheReadReported:          false,
+		CacheCreationReported:      false,
 		Backend:                    "",
 		RequestID:                  "",
 		Alias:                      "",
@@ -141,10 +144,14 @@ func TestRecordPricesCodexFromTokens(t *testing.T) {
 		t.Fatalf("expected one provider stats entry, got %d", len(snapshot))
 	}
 
-	// Input 10_000*125 + output 2_000*1000 + cache read 5_000*13 = 3_315_000.
-	if snapshot[0].EstimatedCostMicrocents != 3_315_000 {
+	if snapshot[0].HitRatio != 0.5 {
+		t.Fatalf("5,000 cached tokens out of 10,000 should yield 0.5, got %f", snapshot[0].HitRatio)
+	}
+
+	// Uncached input 5_000*125 + output 2_000*1000 + cache read 5_000*13 = 2_690_000.
+	if snapshot[0].EstimatedCostMicrocents != 2_690_000 {
 		t.Fatalf(
-			"codex read-time cost=%d want 3_315_000 (must be nonzero)",
+			"codex read-time cost=%d want 2_690_000 (must be nonzero)",
 			snapshot[0].EstimatedCostMicrocents,
 		)
 	}

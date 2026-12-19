@@ -39,16 +39,8 @@ func TestOpenAIConformanceModelsListAndRetrieve(t *testing.T) {
 	}
 
 	cursorList := sendConformance(t, http.MethodGet, listeners.cursor+"/v1/models", "")
-	var cursorModels struct {
-		Data []map[string]json.RawMessage `json:"data"`
-	}
-	if err := json.Unmarshal(cursorList.body, &cursorModels); err != nil ||
-		len(cursorModels.Data) == 0 {
-		t.Fatalf("decode cursor list: %v; body=%s", err, cursorList.body)
-	}
-
-	if _, present := cursorModels.Data[0]["created"]; present {
-		t.Fatalf("cursor model list gained created: %s", cursorList.body)
+	if cursorList.status != http.StatusOK || string(cursorList.body) != string(list.body) {
+		t.Fatalf("Cursor models %s differ from the OpenAI catalog %s", cursorList.body, list.body)
 	}
 
 	for _, modelID := range []string{"gpt-anthropic-alias", "gpt-future"} {

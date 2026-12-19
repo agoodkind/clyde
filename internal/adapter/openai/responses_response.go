@@ -53,10 +53,10 @@ var responsesMetadataEmpty = json.RawMessage(`{}`)
 // writes it as the nonstreaming body and as the response member of each
 // lifecycle stream event.
 //
-// The documented contract writes every request echo field and writes JSON
-// null for an omitted nullable request field. The compatibility contract
-// leaves the echo fields nil and omits them.
+// Both listeners encode missing nullable fields as null.
 type ResponsesResponse struct {
+	// Providers that do not report an effective access program return null.
+	AccessPrograms     *ResponseAccessPrograms     `json:"access_programs"`
 	ID                 string                      `json:"id"`
 	Object             string                      `json:"object"`
 	CreatedAt          int64                       `json:"created_at"`
@@ -83,11 +83,17 @@ type ResponsesResponse struct {
 	Clyde              *ResponsesClyde             `json:"clyde,omitempty"`
 }
 
+// ResponseAccessPrograms identifies the effective access program.
+type ResponseAccessPrograms struct {
+	Cyber string `json:"cyber"`
+}
+
 // ResponsesEcho stores the request values that the documented Response
 // object repeats. Each field stores raw JSON. NewResponsesEcho stores the
 // client tool and text objects as raw JSON values and re-encodes the
 // reasoning object from the typed Reasoning value.
 type ResponsesEcho struct {
+	names              map[string]qualifiedFunction
 	Instructions       json.RawMessage
 	MaxOutputTokens    json.RawMessage
 	Metadata           json.RawMessage
@@ -111,7 +117,11 @@ var jsonNull = json.RawMessage(`null`)
 // writes previous_response_id as null because Clyde rejects a request that
 // sets it.
 func NewResponsesEcho(rr ResponsesRequest) ResponsesEcho {
+	names := make(map[string]qualifiedFunction)
+	_, _ = splitTools(rr.Tools, names)
+
 	return ResponsesEcho{
+		names:              names,
 		Instructions:       echoString(rr.Instructions),
 		MaxOutputTokens:    echoInt(rr.MaxOutputTokens),
 		Metadata:           echoRawOr(rr.Metadata, responsesMetadataEmpty),
@@ -237,6 +247,7 @@ type ResponsesError struct {
 // fields that belong to Type so each item matches the Responses wire
 // shape exactly.
 type ResponsesOutputItem struct {
+	Namespace string                    `json:"namespace,omitempty"`
 	Type      string                    `json:"type"`
 	ID        string                    `json:"id"`
 	Status    ResponsesOutputItemStatus `json:"status,omitempty"`
@@ -271,6 +282,7 @@ type responsesReasoningItemWire struct {
 // responsesFunctionCallItemWire is the exact JSON shape of a
 // function_call output item.
 type responsesFunctionCallItemWire struct {
+	Namespace string                    `json:"namespace,omitempty"`
 	Type      string                    `json:"type"`
 	ID        string                    `json:"id"`
 	CallID    string                    `json:"call_id"`
@@ -330,10 +342,11 @@ func (i ResponsesOutputItem) MarshalJSON() ([]byte, error) {
 		return marshalResponsesItemWire(
 			i.Type,
 			responsesFunctionCallItemWire{
-				Type:      "function_call",
+				Type:      string(responsesItemFunctionCall),
 				ID:        i.ID,
 				CallID:    i.CallID,
 				Name:      i.Name,
+				Namespace: i.Namespace,
 				Arguments: i.Arguments,
 				Status:    i.Status,
 			},
@@ -542,22 +555,6 @@ func ResponsesUsageFromChat(usage Usage) ResponsesUsage {
 	}
 }
 
-// CompatibilityResponsesUsage always writes input_tokens_details with the
-// cached count and output_tokens_details with reasoning_tokens set to 0. The
-// Cursor listener sends this usage.
-func CompatibilityResponsesUsage(usage Usage) ResponsesUsage {
-	return ResponsesUsage{
-		InputTokens:  usage.PromptTokens,
-		OutputTokens: usage.CompletionTokens,
-		TotalTokens:  usage.TotalTokens,
-		InputTokensDetails: &ResponsesInputTokensDetails{
-			CachedTokens:     usage.CachedTokens(),
-			CacheWriteTokens: nil,
-		},
-		OutputTokensDetails: &ResponsesOutputTokensDetails{ReasoningTokens: 0},
-	}
-}
-
 // ResponsesResponseParams carries the assembled turn content the
 // builder projects into a Responses response object. Output preserves the
 // normalized event order when it is supplied by a renderer.
@@ -577,9 +574,6 @@ type ResponsesResponseParams struct {
 	// A nil Echo omits the optional request echo fields.
 	// BuildResponsesResponse still writes metadata as {}.
 	Echo *ResponsesEcho
-	// DocumentedUsage selects ResponsesUsageFromChat when true and
-	// CompatibilityResponsesUsage when false.
-	DocumentedUsage bool
 }
 
 // BuildResponsesResponse assembles a Responses response object from the
@@ -593,11 +587,7 @@ func BuildResponsesResponse(params ResponsesResponseParams) ResponsesResponse {
 
 	var usage *ResponsesUsage
 	if params.Usage != nil {
-		mapped := CompatibilityResponsesUsage(*params.Usage)
-		if params.DocumentedUsage {
-			mapped = ResponsesUsageFromChat(*params.Usage)
-		}
-
+		mapped := ResponsesUsageFromChat(*params.Usage)
 		usage = &mapped
 	}
 
@@ -608,6 +598,7 @@ func BuildResponsesResponse(params ResponsesResponseParams) ResponsesResponse {
 
 	incompleteDetails := responsesIncompleteDetails(params.Status, "")
 	resp := ResponsesResponse{
+		AccessPrograms:     nil,
 		ID:                 params.ID,
 		Object:             responsesObjectType,
 		CreatedAt:          params.CreatedAt,
@@ -635,6 +626,10 @@ func BuildResponsesResponse(params ResponsesResponseParams) ResponsesResponse {
 	}
 	if params.Echo != nil {
 		applyResponsesEcho(&resp, *params.Echo)
+
+		for index := range resp.Output {
+			params.Echo.RestoreFunction(&resp.Output[index])
+		}
 	}
 
 	return resp
@@ -655,6 +650,7 @@ func buildResponsesOutput(params ResponsesResponseParams) []ResponsesOutputItem 
 				Content:   nil,
 				Summary:   []ResponsesSummaryPart{{Type: "summary_text", Text: params.Reasoning}},
 				CallID:    "",
+				Namespace: "",
 				Name:      "",
 				Arguments: "",
 			},
@@ -693,10 +689,11 @@ func buildResponsesOutput(params ResponsesResponseParams) []ResponsesOutputItem 
 				Type:      "message",
 				ID:        responsesMessageItemID(params.ItemIDBase),
 				Status:    itemStatus,
-				Role:      "assistant",
+				Role:      assistantRole,
 				Content:   content,
 				Summary:   nil,
 				CallID:    "",
+				Namespace: "",
 				Name:      "",
 				Arguments: "",
 			},
@@ -707,13 +704,14 @@ func buildResponsesOutput(params ResponsesResponseParams) []ResponsesOutputItem 
 		output = append(
 			output,
 			ResponsesOutputItem{
-				Type:      "function_call",
+				Type:      string(responsesItemFunctionCall),
 				ID:        responsesFunctionCallItemID(params.ItemIDBase, tc.Index),
 				Status:    itemStatus,
 				Role:      "",
 				Content:   nil,
 				Summary:   nil,
 				CallID:    responsesCallID(params.ItemIDBase, tc),
+				Namespace: "",
 				Name:      tc.Function.Name,
 				Arguments: tc.Function.Arguments,
 			},
@@ -788,4 +786,16 @@ func responsesFunctionCallItemID(base string, index int) string {
 // the provider tool-call index.
 func responsesCallID(base string, tc ToolCall) string {
 	return "call_" + base + "_" + strconv.Itoa(tc.Index)
+}
+
+// RestoreFunction restores the SDK namespace on a translated call.
+func (echo *ResponsesEcho) RestoreFunction(item *ResponsesOutputItem) {
+	if echo == nil || item.Type != string(responsesItemFunctionCall) {
+		return
+	}
+
+	if fn, ok := echo.names[item.Name]; ok {
+		item.Namespace = fn.namespace
+		item.Name = fn.name
+	}
 }

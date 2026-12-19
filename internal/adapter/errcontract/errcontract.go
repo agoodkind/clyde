@@ -58,10 +58,25 @@ type ErrorInfo struct {
 // from request headers or body content.
 type ClientContract string
 
+// UpstreamDetails preserves provider diagnostics for the documented listener.
+type UpstreamDetails struct {
+	Message    string
+	Code       string
+	Param      string
+	RetryAfter string
+}
+
+// UpstreamErrorDecoder reads an error in its route family's wire format.
+type UpstreamErrorDecoder interface {
+	DecodeUpstreamError(body []byte) UpstreamDetails
+}
+
 const (
 	// ClientContractCompatibility selects the error shape that the family
 	// mapper and renderer produce by default.
 	ClientContractCompatibility ClientContract = ""
+	// ClientContractCursor always presents errors as invalid requests.
+	ClientContractCursor ClientContract = "cursor"
 	// ClientContractDocumented selects the vendor's documented error
 	// contract. The OpenAI renderer derives error.type from the documented
 	// HTTP status.
@@ -73,6 +88,7 @@ const (
 // exact Clyde log record. Header values must already be redacted before they
 // reach this struct.
 type ErrorDiagnostics struct {
+	Listener           string            `json:"listener,omitempty"`
 	RequestID          string            `json:"request_id,omitempty"`
 	TraceID            string            `json:"trace_id,omitempty"`
 	SpanID             string            `json:"span_id,omitempty"`

@@ -684,6 +684,24 @@ func (registry *Registry) Resolve(
 	)
 }
 
+// Passthrough providers validate standard efforts beyond their advertised set.
+func acceptsEffort(model ResolvedAlias, effort string) bool {
+	if effort == "" || slices.Contains(model.Efforts, effort) {
+		return true
+	}
+
+	if model.Backend != BackendPassthroughOverride {
+		return false
+	}
+
+	switch effort {
+	case "none", "minimal", EffortLow, EffortMedium, EffortHigh, EffortXHigh, EffortMax:
+		return true
+	default:
+		return false
+	}
+}
+
 func resolveExact(
 	record registryRecord,
 	requested string,
@@ -714,7 +732,7 @@ func resolveExact(
 		effort = defaultEffort(record.resolved)
 	}
 
-	if effort != "" && !slices.Contains(record.resolved.Efforts, effort) {
+	if !acceptsEffort(record.resolved, effort) {
 		return ResolvedAlias{}, "", newResolveError(
 			ResolveErrorInvalidRequest,
 			fmt.Sprintf(

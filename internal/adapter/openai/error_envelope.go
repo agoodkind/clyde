@@ -25,40 +25,29 @@ type ErrorRenderer struct{}
 // NewErrorRenderer returns the canonical OpenAI ErrorRenderer.
 func NewErrorRenderer() ErrorRenderer { return ErrorRenderer{} }
 
-// openAITypeByClass maps the boundary's neutral error classes to the
-// OpenAI family wire `error.type`. This map is the OpenAI package's
-// own source of truth for the class-to-type translation; the generic
-// adapter never names these wire strings. Classes absent from the map
-// fall back to invalid_request_error, the Cursor-safe default.
-//
-// Every upstream_* class resolves to invalid_request_error because the
-// OpenAI-compatible route family rule (documented in docs/cursor.md)
-// requires every non-2xx upstream to surface as HTTP 400 +
-// invalid_request_error + a typed upstream_* code: Cursor BYOK swaps
-// in generic vendor fallback chrome on server_error/rate_limit_error
-// and erases the chosen error.message. The OpenAI package owns that
-// rule here, so deriving the wire type from the neutral class produces
-// the same Cursor-safe shape the upstream mapper produces.
+const invalidRequestType = "invalid_request_error"
+
+// The OpenAI renderer assigns an error type to each adapter error class.
 var openAITypeByClass = map[string]string{
 	"auth_failed":               "authentication_error",
-	"method_not_allowed":        "invalid_request_error",
-	"invalid_json":              "invalid_request_error",
-	"invalid_request":           "invalid_request_error",
-	"model_not_found":           "invalid_request_error",
-	"model_not_supported":       "invalid_request_error",
-	"unsupported_backend":       "invalid_request_error",
-	"unsupported_content":       "invalid_request_error",
-	"context_length_exceeded":   "invalid_request_error",
+	"method_not_allowed":        invalidRequestType,
+	"invalid_json":              invalidRequestType,
+	"invalid_request":           invalidRequestType,
+	"model_not_found":           invalidRequestType,
+	"model_not_supported":       invalidRequestType,
+	"unsupported_backend":       invalidRequestType,
+	"unsupported_content":       invalidRequestType,
+	"context_length_exceeded":   invalidRequestType,
 	"rate_limited":              "rate_limit_error",
-	"upstream_auth_failed":      "invalid_request_error",
-	"upstream_rate_limited":     "invalid_request_error",
-	"upstream_schema_violation": "invalid_request_error",
-	"upstream_network_error":    "invalid_request_error",
-	"upstream_unavailable":      "invalid_request_error",
-	"upstream_failed":           "invalid_request_error",
-	"baseline_missing":          "invalid_request_error",
-	"timeout":                   "invalid_request_error",
-	"canceled":                  "invalid_request_error",
+	"upstream_auth_failed":      invalidRequestType,
+	"upstream_rate_limited":     invalidRequestType,
+	"upstream_schema_violation": invalidRequestType,
+	"upstream_network_error":    invalidRequestType,
+	"upstream_unavailable":      invalidRequestType,
+	"upstream_failed":           invalidRequestType,
+	"baseline_missing":          invalidRequestType,
+	"timeout":                   invalidRequestType,
+	"canceled":                  invalidRequestType,
 	"internal":                  "internal_error",
 }
 
@@ -71,7 +60,7 @@ func openAITypeForClass(class string) string {
 		return t
 	}
 
-	return "invalid_request_error"
+	return invalidRequestType
 }
 
 // The OpenAI error code guide documents invalid_request_error for 400,
@@ -79,13 +68,13 @@ func openAITypeForClass(class string) string {
 // entries match the error class that the official SDKs raise for each
 // status.
 var documentedTypeByStatus = map[int]string{
-	http.StatusBadRequest:          "invalid_request_error",
+	http.StatusBadRequest:          invalidRequestType,
 	http.StatusUnauthorized:        "authentication_error",
 	http.StatusForbidden:           "permission_error",
-	http.StatusNotFound:            "invalid_request_error",
-	http.StatusMethodNotAllowed:    "invalid_request_error",
-	http.StatusConflict:            "invalid_request_error",
-	http.StatusUnprocessableEntity: "invalid_request_error",
+	http.StatusNotFound:            invalidRequestType,
+	http.StatusMethodNotAllowed:    invalidRequestType,
+	http.StatusConflict:            invalidRequestType,
+	http.StatusUnprocessableEntity: invalidRequestType,
 	http.StatusTooManyRequests:     "rate_limit_error",
 	http.StatusServiceUnavailable:  "service_unavailable_error",
 }
@@ -101,13 +90,17 @@ func documentedTypeForStatus(status int) string {
 		return "server_error"
 	}
 
-	return "invalid_request_error"
+	return invalidRequestType
 }
 
 // The documented contract derives error.type from the status. The
 // compatibility contract uses an explicit Type first and otherwise derives
 // the type from Class.
 func envelopeTypeFor(status int, info errcontract.ErrorInfo) string {
+	if info.Contract == errcontract.ClientContractCursor {
+		return invalidRequestType
+	}
+
 	if info.Contract == errcontract.ClientContractDocumented {
 		return documentedTypeForStatus(status)
 	}
@@ -185,6 +178,26 @@ type UpstreamErrorMapper struct{}
 // NewUpstreamErrorMapper returns the canonical OpenAI mapper.
 func NewUpstreamErrorMapper() UpstreamErrorMapper { return UpstreamErrorMapper{} }
 
+// DecodeUpstreamError reads public error fields.
+func (UpstreamErrorMapper) DecodeUpstreamError(body []byte) errcontract.UpstreamDetails {
+	var envelope ErrorResponse
+	if err := json.Unmarshal(body, &envelope); err != nil || envelope.Error.Message == "" {
+		return errcontract.UpstreamDetails{
+			Message:    strings.TrimSpace(string(body)),
+			Code:       "",
+			Param:      "",
+			RetryAfter: "",
+		}
+	}
+
+	return errcontract.UpstreamDetails{
+		Message:    envelope.Error.Message,
+		Code:       envelope.Error.Code,
+		Param:      envelope.Error.Param,
+		RetryAfter: "",
+	}
+}
+
 // RegisterErrorBoundary plugs the OpenAI family renderer and mapper
 // into the adapter's error boundary through the inversion seam in
 // errcontract. The boundary file holds no provider import; callers
@@ -242,7 +255,7 @@ func openAIInvalidRequestMapping(code, message string) errcontract.UpstreamMappi
 	return errcontract.UpstreamMapping{
 		HTTPStatus: http.StatusBadRequest,
 		Info: errcontract.ErrorInfo{
-			Type:           "invalid_request_error",
+			Type:           invalidRequestType,
 			Class:          "",
 			Code:           code,
 			Message:        message,

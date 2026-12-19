@@ -603,9 +603,8 @@ func UsageFromAnthropic(a anthropic.Usage) adapteropenai.Usage {
 		}
 
 		u.PromptTokensDetails = &adapteropenai.PromptTokensDetails{
-			CachedTokens:               a.CacheReadInputTokens,
-			CacheWriteTokens:           cacheWrite,
-			CompatibilityOmitsUncached: true,
+			CachedTokens:     a.CacheReadInputTokens,
+			CacheWriteTokens: cacheWrite,
 		}
 	}
 

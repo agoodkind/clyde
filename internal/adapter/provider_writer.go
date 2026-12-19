@@ -17,7 +17,10 @@ import (
 	"goodkind.io/clyde/internal/slogger"
 )
 
-const defaultProviderFinishReason = "stop"
+const (
+	defaultProviderFinishReason = "stop"
+	chatChunkObject             = "chat.completion.chunk"
+)
 
 // providerStreamWriter implements provider.EventWriter on top of the
 // shared OpenAI SSE writer. Providers emit normalized render events;
@@ -37,10 +40,8 @@ type providerStreamWriter struct {
 	server            *Server
 	streamChunkSeq    int
 	onStreamOpened    func()
-	// The generic OpenAI listener sets documentedUsage. Without it and with
-	// includeUsage true, the writer sends usage on the finish chunk and on a
-	// separate usage chunk.
-	documentedUsage bool
+	// Some clients also read aggregate usage from the finish chunk.
+	usageOnFinish bool
 }
 
 // Callers run configureStreamUsage before the first chunk.
@@ -49,7 +50,7 @@ func (p *providerStreamWriter) configureStreamUsage(includeUsage bool) {
 		return
 	}
 
-	p.sse.SetExplicitNullUsage(p.documentedUsage && includeUsage)
+	p.sse.SetExplicitNullUsage(includeUsage)
 }
 
 func newProviderStreamWriter(
@@ -117,16 +118,16 @@ func newProviderStreamWriterWithOptions(
 			s.log,
 			renderOptions,
 		),
-		reqID:           reqID,
-		provider:        backend,
-		modelAlias:      modelAlias,
-		logContext:      func() context.Context { return ctx },
-		log:             slogger.WithConcern(s.log, slogger.ConcernAdapterHTTPEgress),
-		server:          s,
-		headersWritten:  false,
-		streamChunkSeq:  0,
-		onStreamOpened:  nil,
-		documentedUsage: listenerFollowsDocumentedContract(ctx),
+		reqID:          reqID,
+		provider:       backend,
+		modelAlias:     modelAlias,
+		logContext:     func() context.Context { return ctx },
+		log:            slogger.WithConcern(s.log, slogger.ConcernAdapterHTTPEgress),
+		server:         s,
+		headersWritten: false,
+		streamChunkSeq: 0,
+		onStreamOpened: nil,
+		usageOnFinish:  !listenerFollowsDocumentedContract(ctx),
 	}
 	if currentReply(ctx) != nil {
 		writer.reply = writer.renderer.CaptureReply()
@@ -281,7 +282,7 @@ func streamFlushLogShapeFromChunk(
 
 	payloadKind := strings.TrimSpace(chunk.Object)
 	if payloadKind == "" {
-		payloadKind = "chat.completion.chunk"
+		payloadKind = chatChunkObject
 	}
 
 	shape := streamFlushLogShape{
@@ -450,7 +451,7 @@ func (p *providerStreamWriter) finalizeStream(
 
 	finishChunk := adapteropenai.StreamChunk{
 		ID:      p.reqID,
-		Object:  "chat.completion.chunk",
+		Object:  chatChunkObject,
 		Created: p.createdUnix(),
 		Model:   p.modelAlias,
 		Choices: []adapteropenai.StreamChoice{
@@ -471,39 +472,11 @@ func (p *providerStreamWriter) finalizeStream(
 		Usage:             nil,
 		SystemFingerprint: "",
 	}
-	if p != nil && p.documentedUsage {
-		return p.finalizeDocumentedStream(ctx, finishChunk, result.Usage, includeUsage)
+	if p.usageOnFinish && includeUsage {
+		finishChunk.Usage = &result.Usage
 	}
 
-	compatibilityUsage := adapteropenai.CompatibilityUsage(result.Usage)
-	if includeUsage {
-		usage := compatibilityUsage
-		finishChunk.Usage = &usage
-	}
-
-	if err := p.writeRenderedChunk(ctx, finishChunk); err != nil {
-		return err
-	}
-
-	if includeUsage {
-		usage := compatibilityUsage
-		if err := p.writeRenderedChunk(
-			ctx,
-			adapteropenai.StreamChunk{
-				ID:                p.reqID,
-				Object:            "chat.completion.chunk",
-				Created:           p.createdUnix(),
-				Model:             p.modelAlias,
-				Choices:           []adapteropenai.StreamChoice{},
-				Usage:             &usage,
-				SystemFingerprint: "",
-			},
-		); err != nil {
-			return err
-		}
-	}
-
-	return p.writeStreamDone(ctx)
+	return p.writeFinalChunks(ctx, finishChunk, result.Usage, includeUsage)
 }
 
 func (p *providerStreamWriter) finishReplyOutput(
@@ -548,10 +521,8 @@ func (p *providerStreamWriter) writeContent(ctx context.Context, text string) er
 	return p.writeRenderedChunk(ctx, chunk)
 }
 
-// finalizeDocumentedStream writes the finish chunk without usage. When the
-// client set stream_options.include_usage, it then writes one chunk with
-// empty choices and the aggregate usage. One [DONE] frame ends the stream.
-func (p *providerStreamWriter) finalizeDocumentedStream(
+// writeFinalChunks sends the finish chunk, optional usage and terminator.
+func (p *providerStreamWriter) writeFinalChunks(
 	ctx context.Context,
 	finishChunk adapteropenai.StreamChunk,
 	usage adapteropenai.Usage,
@@ -566,7 +537,7 @@ func (p *providerStreamWriter) finalizeDocumentedStream(
 			ctx,
 			adapteropenai.StreamChunk{
 				ID:                p.reqID,
-				Object:            "chat.completion.chunk",
+				Object:            chatChunkObject,
 				Created:           p.createdUnix(),
 				Model:             p.modelAlias,
 				Choices:           []adapteropenai.StreamChoice{},

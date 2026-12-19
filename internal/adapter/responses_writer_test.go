@@ -145,15 +145,17 @@ func TestResponsesStreamWriterEventOrder(t *testing.T) {
 		"response.created",
 		"response.in_progress",
 		"response.output_item.added",
+		"response.reasoning_summary_part.added",
 		"response.reasoning_summary_text.delta",
+		"response.reasoning_summary_text.done",
+		"response.reasoning_summary_part.done",
+		"response.output_item.done",
 		"response.output_item.added",
 		"response.content_part.added",
 		"response.output_text.delta",
 		"response.output_text.delta",
 		"response.output_item.added",
 		"response.function_call_arguments.delta",
-		"response.reasoning_summary_text.done",
-		"response.output_item.done",
 		"response.output_text.done",
 		"response.content_part.done",
 		"response.output_item.done",
@@ -579,8 +581,13 @@ func TestResponsesStreamWriterMarksOpenItemsIncomplete(t *testing.T) {
 					}
 
 					doneCount++
-					if frame.Item == nil || frame.Item.Status != "incomplete" {
-						t.Errorf("output_item.done item=%+v want incomplete", frame.Item)
+					want := adapteropenai.ResponsesOutputItemStatusIncomplete
+					if doneCount == 1 {
+						want = adapteropenai.ResponsesOutputItemStatusCompleted
+					}
+
+					if frame.Item == nil || frame.Item.Status != want {
+						t.Errorf("output_item.done item=%+v want %q", frame.Item, want)
 					}
 				}
 
@@ -594,12 +601,18 @@ func TestResponsesStreamWriterMarksOpenItemsIncomplete(t *testing.T) {
 				}
 
 				for index, item := range terminal.Response.Output {
-					if item.Status != "incomplete" {
+					want := adapteropenai.ResponsesOutputItemStatusIncomplete
+					if index == 0 {
+						want = adapteropenai.ResponsesOutputItemStatusCompleted
+					}
+
+					if item.Status != want {
 						t.Errorf(
-							"terminal output[%d] type=%q status=%q want incomplete",
+							"terminal output[%d] type=%q status=%q want %q",
 							index,
 							item.Type,
 							item.Status,
+							want,
 						)
 					}
 				}
@@ -678,7 +691,6 @@ func TestResponsesOutputFromEventsPreservesNormalizedOutputOrder(t *testing.T) {
 			},
 		},
 		adapteropenai.ResponsesStatusCompleted,
-		false,
 	)
 	if len(output) != 3 {
 		t.Fatalf("output len=%d want 3", len(output))
@@ -747,7 +759,6 @@ func TestResponsesOutputFromEventsUsesTerminalItemStatus(t *testing.T) {
 							"resp_buffered_"+testCase.finishReason,
 							events,
 							status,
-							false,
 						),
 						Usage:      nil,
 						ItemIDBase: "buffered_" + testCase.finishReason,
@@ -792,7 +803,6 @@ func TestResponsesOutputFromEventsPreservesFinishedReasoningStatus(t *testing.T)
 					"resp_buffered_finished_"+finishReason,
 					events,
 					status,
-					false,
 				)
 				if len(output) != 2 {
 					t.Fatalf("output len=%d want 2", len(output))

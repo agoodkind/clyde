@@ -188,15 +188,41 @@ Every adapter HTTP response with a non-2xx status MUST go through the adapter er
 - Pre-headers errors and mid-stream errors both go through the boundary's typed entry points. The handoff to the renderer speaks only primitives (type, code, message, param).
 - Upstream failures classify into a typed upstream-code class and flow through the route-family-specific upstream-error mapper.
 
-OpenAI-compatible route family rule on the Cursor BYOK listener (`cursor_ingress_port`):
+### Preserve Cursor BYOK contract
 
-- Every non-2xx upstream MUST be returned as HTTP 400 + `invalid_request_error` + a typed `upstream_*` code.
-- Do not preserve upstream 5xx or 429 status codes on the response.
-- Do not map upstream rate-limits to OpenAI `rate_limit_error`.
+Follow [docs/cursor.md](docs/cursor.md) for every adapter change:
 
-The empirical Cursor reason for this rule is in `docs/cursor.md`.
+- Build each shared OpenAI field once inside `internal/adapter/openai` for both listeners.
+- Put Cursor-only behavior inside `internal/adapter/cursor`.
+- Include every standard OpenAI field on a Cursor BYOK listener.
+- Keep exact token counts from a provider instead of replacing them with zero.
 
-The generic OpenAI listener follows the documented OpenAI contract instead. It returns the documented upstream status and derives `error.type` from that status. The boundary selects the contract from the listener label, never from request headers or body. `docs/adapter/openai-conformance.md` records the OpenAI listener contract.
+For example, when Anthropic returns a cache write count of `2` and a thinking count of `7`:
+
+- Good: Add `cache_write_tokens` to the shared usage writer in `internal/adapter/openai` so both listeners emit `"cache_write_tokens": 2` and `"reasoning_tokens": 7`.
+- Bad: Define a separate `CursorUsage` struct in `internal/adapter/cursor` that drops `cache_write_tokens` or writes `"reasoning_tokens": 0`.
+
+Choose an error contract based only on which local port accepted a connection:
+
+- Ignore request headers and body fields when choosing an error contract.
+- On a Cursor BYOK listener (`cursor_ingress_port`, default `11435`), return HTTP 400 with `invalid_request_error` for every error before Clyde sends HTTP headers.
+- Apply that HTTP 400 rule to local failures and native Codex forwarding failures.
+- On a generic OpenAI listener (`port`, default `11434`), keep the HTTP status code and error message from the provider.
+- After Clyde sends HTTP headers for a stream, end that stream with the error event for that endpoint.
+
+Common mistakes when choosing an error response:
+
+- Good: A request arrives on `11434` with `User-Agent: Cursor`. Because it arrived on `11434`, Clyde returns upstream HTTP 429 as HTTP 429 with `rate_limit_error`.
+- Bad: Clyde sees `User-Agent: Cursor` on `11434` and switches to HTTP 400.
+- Good: A client sends an expired token to `11435`. Because it arrived on `11435`, Clyde returns HTTP 400 with `invalid_request_error`.
+- Bad: Clyde returns HTTP 401 on `11435` because the error happened before contacting a provider.
+
+Test both listeners when changing adapter behavior:
+
+- Send the same provider reply through both `11434` and `11435`.
+- Check that both listeners return the same shared OpenAI fields before checking Cursor-only additions.
+- Treat any test that expects missing fields or zeroed token counts as a bug to fix.
+- Update [docs/adapter/openai-conformance.md](docs/adapter/openai-conformance.md) whenever a contract rule changes.
 
 ## Logging And Observability
 

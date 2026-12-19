@@ -15,6 +15,8 @@ import (
 	"goodkind.io/clyde/internal/clock"
 )
 
+const responseFunctionCall = "function_call"
+
 // responsesStreamWriter implements provider.EventWriter for the OpenAI
 // Responses streaming path. It consumes the same normalized render
 // events the chat writer consumes, but translates them into the
@@ -54,34 +56,17 @@ type responsesStreamWriter struct {
 	toolStates map[int]*responsesStreamToolState
 	toolOrder  []int
 
-	// When documented is true, the writer adds request echo fields to every
-	// response snapshot, reasoning summary part events, and output_text
-	// logprobs arrays.
-	documented bool
-	echo       *adapteropenai.ResponsesEcho
+	requireUsageDetails bool
+	echo                *adapteropenai.ResponsesEcho
 }
 
-// Callers run useDocumentedContract before begin.
-func (p *responsesStreamWriter) useDocumentedContract(echo adapteropenai.ResponsesEcho) {
-	p.documented = true
-	p.echo = &echo
-}
-
-func (p *responsesStreamWriter) documentedLogprobs() *[]adapteropenai.ResponsesTokenLogprob {
-	if !p.documented {
-		return nil
-	}
-
+func emptyLogprobs() *[]adapteropenai.ResponsesTokenLogprob {
 	empty := []adapteropenai.ResponsesTokenLogprob{}
 
 	return &empty
 }
 
 func (p *responsesStreamWriter) emitReasoningSummaryPart(name string, text string) error {
-	if !p.documented {
-		return nil
-	}
-
 	evt := adapteropenai.ResponsesReasoningSummaryPartEvent{
 		Type:           name,
 		ItemID:         p.reasoningItemID,
@@ -112,17 +97,15 @@ func (r responsesStreamReasoningItem) outputItem() adapteropenai.ResponsesOutput
 			{Type: "summary_text", Text: r.text},
 		},
 		CallID:    "",
+		Namespace: "",
 		Name:      "",
 		Arguments: "",
 	}
 }
 
-// On the documented contract, startNextReasoningItem appends the finished
-// reasoning item to completedReasoning and returns rs_<base>_<n> for the
-// next item. The first reasoning item and every compatibility item use
-// rs_<base>.
+// startNextReasoningItem saves the previous segment before starting another.
 func (p *responsesStreamWriter) startNextReasoningItem() string {
-	if !p.documented || p.reasoningItemID == "" {
+	if p.reasoningItemID == "" {
 		return "rs_" + p.itemBase
 	}
 
@@ -214,7 +197,7 @@ func newResponsesStreamWriter(
 		messageParts:         nil,
 		toolStates:           make(map[int]*responsesStreamToolState),
 		toolOrder:            nil,
-		documented:           false,
+		requireUsageDetails:  false,
 		echo:                 nil,
 	}, nil
 }
@@ -320,7 +303,7 @@ func (p *responsesStreamWriter) finish(result adapterprovider.Result) error {
 		return err
 	}
 
-	if p.documented {
+	if p.requireUsageDetails {
 		if missing := adapteropenai.MissingResponsesUsageDetail(result.Usage); missing != "" {
 			return p.fail(
 				adapterErrUpstreamFailed("", "model provider omitted usage."+missing, nil),
@@ -421,6 +404,7 @@ func (p *responsesStreamWriter) openReasoning() error {
 		Content:   nil,
 		Summary:   []adapteropenai.ResponsesSummaryPart{},
 		CallID:    "",
+		Namespace: "",
 		Name:      "",
 		Arguments: "",
 	}
@@ -472,6 +456,7 @@ func (p *responsesStreamWriter) closeReasoning(
 		Content:   nil,
 		Summary:   []adapteropenai.ResponsesSummaryPart{{Type: "summary_text", Text: full}},
 		CallID:    "",
+		Namespace: "",
 		Name:      "",
 		Arguments: "",
 	}
@@ -504,7 +489,7 @@ func (p *responsesStreamWriter) handleText(text string) error {
 		OutputIndex:    p.messageOutputIndex,
 		ContentIndex:   contentIndex,
 		Delta:          text,
-		Logprobs:       p.documentedLogprobs(),
+		Logprobs:       emptyLogprobs(),
 		SequenceNumber: p.nextSeq(),
 	}
 
@@ -538,23 +523,12 @@ func (p *responsesStreamWriter) handleRefusal(text string) error {
 	return p.marshalSend(adapteropenai.ResponsesEventRefusalDelta, evt)
 }
 
-// On the documented contract, closeReasoningBeforeNextItem completes an
-// open reasoning item before a message or tool item starts. It leaves an
-// open message item open.
-func (p *responsesStreamWriter) closeReasoningBeforeNextItem() error {
-	if !p.documented {
-		return nil
-	}
-
-	return p.closeReasoning(adapteropenai.ResponsesOutputItemStatusCompleted)
-}
-
 func (p *responsesStreamWriter) openMessage() error {
 	if p.messageOpen {
 		return nil
 	}
 
-	if err := p.closeReasoningBeforeNextItem(); err != nil {
+	if err := p.closeReasoning(adapteropenai.ResponsesOutputItemStatusCompleted); err != nil {
 		return err
 	}
 
@@ -571,6 +545,7 @@ func (p *responsesStreamWriter) openMessage() error {
 		Content:   []adapteropenai.ResponsesContentPart{},
 		Summary:   nil,
 		CallID:    "",
+		Namespace: "",
 		Name:      "",
 		Arguments: "",
 	}
@@ -631,7 +606,7 @@ func (p *responsesStreamWriter) closeMessage(status adapteropenai.ResponsesOutpu
 				OutputIndex:    p.messageOutputIndex,
 				ContentIndex:   contentIndex,
 				Text:           full,
-				Logprobs:       p.documentedLogprobs(),
+				Logprobs:       emptyLogprobs(),
 				SequenceNumber: p.nextSeq(),
 			}
 			if err := p.marshalSend(
@@ -680,6 +655,7 @@ func (p *responsesStreamWriter) closeMessage(status adapteropenai.ResponsesOutpu
 		Content:   content,
 		Summary:   nil,
 		CallID:    "",
+		Namespace: "",
 		Name:      "",
 		Arguments: "",
 	}
@@ -690,7 +666,9 @@ func (p *responsesStreamWriter) closeMessage(status adapteropenai.ResponsesOutpu
 func (p *responsesStreamWriter) handleToolCalls(toolCalls []adapteropenai.ToolCall) error {
 	for _, tc := range toolCalls {
 		if _, known := p.toolStates[tc.Index]; !known {
-			if err := p.closeReasoningBeforeNextItem(); err != nil {
+			if err := p.closeReasoning(
+				adapteropenai.ResponsesOutputItemStatusCompleted,
+			); err != nil {
 				return err
 			}
 		}
@@ -698,13 +676,14 @@ func (p *responsesStreamWriter) handleToolCalls(toolCalls []adapteropenai.ToolCa
 		state, isNew := p.getOrCreateTool(tc)
 		if isNew {
 			item := adapteropenai.ResponsesOutputItem{
-				Type:      "function_call",
+				Type:      responseFunctionCall,
 				ID:        state.itemID,
 				Status:    adapteropenai.ResponsesOutputItemStatusInProgress,
 				Role:      "",
 				Content:   nil,
 				Summary:   nil,
 				CallID:    state.callID,
+				Namespace: "",
 				Name:      state.name,
 				Arguments: "",
 			}
@@ -775,11 +754,16 @@ func (p *responsesStreamWriter) closeTools(status adapteropenai.ResponsesOutputI
 	for _, idx := range p.toolOrder {
 		state := p.toolStates[idx]
 		args := state.args.String()
+		var function adapteropenai.ResponsesOutputItem
+		function.Type = responseFunctionCall
+		function.Name = state.name
+		p.echo.RestoreFunction(&function)
+
 		done := adapteropenai.ResponsesFunctionArgsDoneEvent{
 			Type:           adapteropenai.ResponsesEventFunctionArgsDone,
 			ItemID:         state.itemID,
 			OutputIndex:    state.outputIndex,
-			Name:           state.name,
+			Name:           function.Name,
 			Arguments:      args,
 			SequenceNumber: p.nextSeq(),
 		}
@@ -788,13 +772,14 @@ func (p *responsesStreamWriter) closeTools(status adapteropenai.ResponsesOutputI
 		}
 
 		item := adapteropenai.ResponsesOutputItem{
-			Type:      "function_call",
+			Type:      responseFunctionCall,
 			ID:        state.itemID,
 			Status:    status,
 			Role:      "",
 			Content:   nil,
 			Summary:   nil,
 			CallID:    state.callID,
+			Namespace: "",
 			Name:      state.name,
 			Arguments: args,
 		}
@@ -856,9 +841,8 @@ func (p *responsesStreamWriter) buildResponse(
 		// Warnings ride on the response object only through begin(), which
 		// sets Clyde on the first snapshot; buildResponse leaves it unset so
 		// terminal frames stay warning-free.
-		Warnings:        nil,
-		Echo:            p.echo,
-		DocumentedUsage: p.documented,
+		Warnings: nil,
+		Echo:     p.echo,
 	})
 }
 
@@ -900,6 +884,7 @@ func (p *responsesStreamWriter) orderedOutput() []adapteropenai.ResponsesOutputI
 			Content:   content,
 			Summary:   nil,
 			CallID:    "",
+			Namespace: "",
 			Name:      "",
 			Arguments: "",
 		}
@@ -922,13 +907,14 @@ func (p *responsesStreamWriter) orderedOutput() []adapteropenai.ResponsesOutputI
 	for _, index := range p.toolOrder {
 		state := p.toolStates[index]
 		output[state.outputIndex] = adapteropenai.ResponsesOutputItem{
-			Type:      "function_call",
+			Type:      responseFunctionCall,
 			ID:        state.itemID,
 			Status:    state.status,
 			Role:      "",
 			Content:   nil,
 			Summary:   nil,
 			CallID:    state.callID,
+			Namespace: "",
 			Name:      state.name,
 			Arguments: state.args.String(),
 		}
@@ -937,11 +923,8 @@ func (p *responsesStreamWriter) orderedOutput() []adapteropenai.ResponsesOutputI
 	return output
 }
 
-// When separate is true, appendDelta starts a new reasoning item for a
-// reasoning segment after a finished segment. The documented contract sets
-// separate.
+// collectedReasoning starts a new item for each reasoning segment.
 type collectedReasoning struct {
-	separate bool
 	index    int
 	count    int
 	finished bool
@@ -963,7 +946,7 @@ func (r *collectedReasoning) appendDelta(
 		return output
 	}
 
-	startNew := r.index < 0 || (r.separate && r.finished)
+	startNew := r.index < 0 || r.finished
 	if !startNew {
 		output[r.index].Status = itemStatus
 		output[r.index].Summary[0].Text += text
@@ -990,27 +973,23 @@ func (r *collectedReasoning) appendDelta(
 			Content:   nil,
 			Summary:   []adapteropenai.ResponsesSummaryPart{{Type: "summary_text", Text: text}},
 			CallID:    "",
+			Namespace: "",
 			Name:      "",
 			Arguments: "",
 		},
 	)
 }
 
-// When separateReasoning is true, responsesOutputFromEvents writes one
-// reasoning item per reasoning segment. Otherwise it appends every
-// reasoning delta to the first reasoning item.
 func responsesOutputFromEvents(
 	responseID string,
 	events []adapterrender.Event,
 	status adapteropenai.ResponsesStatus,
-	separateReasoning bool,
 ) []adapteropenai.ResponsesOutputItem {
 	output := make([]adapteropenai.ResponsesOutputItem, 0)
 	base := responsesItemBase(responseID)
 	itemStatus := responsesTerminalItemStatus(status)
 	messageIndex := -1
 	reasoning := collectedReasoning{
-		separate: separateReasoning,
 		index:    -1,
 		count:    0,
 		finished: false,
@@ -1064,13 +1043,14 @@ func responsesOutputFromEvents(
 					output = append(
 						output,
 						adapteropenai.ResponsesOutputItem{
-							Type:      "function_call",
+							Type:      responseFunctionCall,
 							ID:        "fc_" + base + "_" + strconv.Itoa(toolCall.Index),
 							Status:    itemStatus,
 							Role:      "",
 							Content:   nil,
 							Summary:   nil,
 							CallID:    "call_" + base + "_" + strconv.Itoa(toolCall.Index),
+							Namespace: "",
 							Name:      toolCall.Function.Name,
 							Arguments: toolCall.Function.Arguments,
 						},
@@ -1115,6 +1095,7 @@ func appendCollectedMessagePart(
 				Content:   []adapteropenai.ResponsesContentPart{},
 				Summary:   nil,
 				CallID:    "",
+				Namespace: "",
 				Name:      "",
 				Arguments: "",
 			},
@@ -1156,6 +1137,8 @@ func (p *responsesStreamWriter) emitOutputItem(
 	outputIndex int,
 	item adapteropenai.ResponsesOutputItem,
 ) error {
+	p.echo.RestoreFunction(&item)
+
 	evt := adapteropenai.ResponsesOutputItemEvent{
 		Type:           name,
 		OutputIndex:    outputIndex,

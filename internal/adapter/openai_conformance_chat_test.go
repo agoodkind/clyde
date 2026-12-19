@@ -330,15 +330,18 @@ func TestOpenAIConformanceChatStreamWithoutUsageOptIn(t *testing.T) {
 	cursorUsageChunks := 0
 
 	for _, chunk := range requireSingleTrailingDone(t, sseDataFrames(t, cursor.body)) {
-		usage, present := decodeJSONObject(t, []byte(chunk))["usage"]
-		if !present {
+		usage := requireMember(t, decodeJSONObject(t, []byte(chunk)), "usage")
+		if string(usage) == "null" {
 			continue
 		}
 
 		cursorUsageChunks++
-		if strings.Contains(string(usage), "completion_tokens_details") ||
-			strings.Contains(string(usage), "cache_write_tokens") {
-			t.Fatalf("cursor stream usage gained new details: %s", usage)
+		details := decodeJSONObject(t, usage)
+		if string(details["completion_tokens_details"]) != `{"reasoning_tokens":7}` ||
+			string(
+				details["prompt_tokens_details"],
+			) != `{"cached_tokens":3,"cache_write_tokens":2}` {
+			t.Fatalf("Cursor stream did not preserve usage: %s", usage)
 		}
 	}
 
@@ -601,7 +604,9 @@ func TestOpenAIConformanceChatSendsStructuredFormatToCodex(t *testing.T) {
 		t.Fatalf("Cursor status = %d; body=%s", cursor.status, cursor.body)
 	}
 
-	if cursorRequest := drainConformanceRequest(t, upstream); len(cursorRequest.Text) != 0 {
-		t.Fatalf("Cursor upstream text format = %s, want absent", cursorRequest.Text)
+	if cursorRequest := drainConformanceRequest(t, upstream); string(cursorRequest.Text) != string(
+		request.Text,
+	) {
+		t.Fatalf("Cursor upstream text format = %s, want %s", cursorRequest.Text, request.Text)
 	}
 }

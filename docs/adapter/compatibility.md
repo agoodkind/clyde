@@ -11,14 +11,26 @@ records that contract.
 
 ## Native Codex boundary
 
-A request with valid `X-Codex-Turn-Metadata` uses authenticated native raw
-forwarding only when its top-level model resolves to Codex. That path does not
-project fields or emit compatibility warnings. It preserves unknown fields,
-tools, identifiers, and upstream status. It preserves response bytes unless
-native `responses` compaction is enabled and the request carries the exact
-compaction metadata. That v1 case mutates only the final assistant summary. Clyde
-supplies its configured Codex OAuth token and account identity instead of
-trusting inbound credentials.
+Normally, when Clyde receives a `/v1/responses` request, Clyde parses the JSON body into an internal format, checks each field against the target provider's capabilities, and either warns on or rejects unsupported fields.
+
+When the Codex CLI sends a `/v1/responses` request to a Codex model, it relies on Codex-specific fields, tools, and identifiers that normal field projection would drop or reject. To preserve those Codex features while still managing authentication and logging, Clyde skips field projection and forwards the raw request body directly to ChatGPT's Codex backend using Clyde's configured ChatGPT Codex OAuth token and account identity.
+
+Clyde uses this native forwarding path only when a request meets both conditions:
+
+- A valid `X-Codex-Turn-Metadata` header is present on the request.
+- The top-level `model` field resolves to Codex.
+
+How Clyde handles forwarded requests:
+
+- Clyde forwards request fields, unknown fields, tools, and identifiers unchanged.
+- Clyde does not emit compatibility warnings.
+- Clyde replaces inbound credentials with Clyde's configured ChatGPT Codex OAuth token and account identity.
+
+How Clyde handles forwarded responses:
+
+- Generic OpenAI listener keeps upstream error statuses and bodies unchanged.
+- Cursor BYOK listener ([error boundary](../cursor.md#error-boundary)) converts failed responses to HTTP 400 before HTTP headers.
+- Successful response bytes stay unchanged except when Clyde's opt-in `reorient_summary_injection` updates the final assistant summary during v1 compaction. See [reorient delivery overview](../reorient/overview.md) for Clyde's optional reorient behavior on Claude and Codex.
 
 Native compaction implementations use separate protocol handlers, and unknown
 implementations pass through unchanged. The encrypted response for
@@ -92,7 +104,45 @@ A field warns only when the request actually carries it. An absent field and an
 explicit `null` both suppress the warning, while a zero, `false`, or empty value
 still warns.
 
-## Unsupported Responses tools
+## Response tools projection
+
+Both listeners accept function tools organized in namespaces. Providers such as Anthropic Messages API and Chat Completions endpoints accept only one flat `name` string per tool and do not support nested namespace objects. When projecting to those providers, Clyde translates names automatically:
+
+- Clyde combines each namespace and function pair into one stable flat name.
+- Clyde prepends any namespace `description` to the function `description`.
+- Clyde restores the original namespace and function name in the response.
+- Clyde pairs each tool result with its original `call_id`.
+
+Example `/v1/responses` tool sent by a client:
+
+```json
+{
+  "type": "namespace",
+  "name": "github",
+  "description": "GitHub tools",
+  "tools": [
+    {
+      "type": "function",
+      "name": "list_issues",
+      "description": "List repository issues"
+    }
+  ]
+}
+```
+
+Example flattened tool Clyde sends to Anthropic or a Chat Completions provider:
+
+```json
+{
+  "type": "function",
+  "function": {
+    "name": "ns_<hash>_list_issues",
+    "description": "GitHub tools List repository issues"
+  }
+}
+```
+
+When the provider calls `ns_<hash>_list_issues`, Clyde restores `"namespace": "github"` and `"name": "list_issues"` in the response returned to the client.
 
 On the Cursor listener, a `/v1/responses` request with non-function tools in
 its `tools` array sends the function tools, drops the rest, and warns with code

@@ -4,6 +4,25 @@ Clyde routes adapter requests through one declarative model catalog. Exact
 entries describe known capabilities, while ordered routes claim future model
 IDs without advertising speculative details.
 
+## Select a listener
+
+Clyde runs two separate local HTTP listeners that accept OpenAI-format API requests. Run `clyde status` to print each listener's bound address from Clyde's running daemon.
+
+Listener ports, `clyde status` fields, and example base URLs:
+
+| Client | Config setting | Status field | Example base URL |
+| --- | --- | --- | --- |
+| Codex and other OpenAI-compatible clients | `adapter.port` | `adapter.openai.address` | `http://localhost:11434/v1` |
+| Cursor BYOK (bring your own key) | `adapter.cursor_ingress_port` | `adapter.cursor.address` | `http://localhost:11435/v1` |
+
+Each listener applies its own contract based only on which local port accepted a connection:
+
+- Cursor BYOK sends requests through its public HTTPS tunnel to `adapter.cursor_ingress_port` because Cursor requires client-specific behavior and hides real error messages on HTTP 429 or 5xx responses.
+- Codex and other OpenAI-compatible clients use a generic OpenAI listener on `adapter.port`, even when both clients request the same Codex, Claude, or Gemini model.
+- Native Anthropic routes (`/v1/messages` and `/v1/messages/count_tokens`) share `adapter.port` with a separate Anthropic envelope.
+- Clyde adds `X-Clyde-Listener: openai` or `X-Clyde-Listener: cursor` to every response so callers can confirm which listener handled a request before comparing usage counts or error statuses.
+- Clyde writes that listener label to request logs and includes `X-Clyde-Listener` inside captured responses.
+
 ## Authenticate adapter requests
 
 `adapter.require_token` supplies a literal inbound bearer token.
@@ -75,8 +94,12 @@ for `M-<effort>` that sets a different effort fails with an invalid request
 error. When the configuration already declares one of these names, Clyde
 resolves the name from the configuration and still lists it.
 
-An exact model uses its profile for context, output, reasoning, tool, vision,
-and thinking capabilities. Clyde validates caller values against that profile.
+An exact model entry defines a capability profile covering context window size, output token limit, reasoning levels, tool support, vision support, and thinking support. Reasoning effort values behave as follows:
+
+- Passing `none` explicitly requests disabled reasoning.
+- Omitting reasoning effort lets a model alias or target model supply its default effort.
+- On OpenAI-compatible passthrough routes, an upstream provider validates standard reasoning levels even when a local model profile lists only a subset.
+- A fixed-effort alias rejects a request that specifies a conflicting reasoning effort. This strict rejection is Clyde-specific behavior. For example, if `clyde-fable-5-high-thinking` is pinned to `high` and a request sends `"reasoning_effort": "low"`, Clyde rejects that request. If the request omits `"reasoning_effort"` or sends `"high"`, Clyde accepts it and uses `"high"`.
 The profile may map a public reasoning effort to a provider wire value without
 changing the caller-facing capability name.
 Transport-specific context limits report the same transport Clyde uses for the

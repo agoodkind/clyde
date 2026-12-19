@@ -272,7 +272,7 @@ func finalizeAnthropicExecution(
 			TokensOut:                  args.Usage.CompletionTokens,
 			CacheReadTokens:            args.AnthUsage.CacheReadInputTokens,
 			CacheCreationTokens:        args.AnthUsage.CacheCreationInputTokens,
-			CacheCreationReported:      true,
+			CacheCreationReported:      args.Usage.CacheWritesReported(),
 			CacheTTL:                   rt.CacheTTL(),
 			DurationMs:                 durationMs,
 			Stream:                     args.Stream,

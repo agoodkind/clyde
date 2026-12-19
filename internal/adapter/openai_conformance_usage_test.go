@@ -44,24 +44,9 @@ func TestOpenAIConformanceReportsUpstreamReasoningTokens(t *testing.T) {
 		)
 	}
 
-	// The Cursor listener sends its previous usage bytes without the
-	// reasoning and cache-write details.
 	cursorChat := postConformance(t, listeners.cursor+"/v1/chat/completions", chatBody)
 	drainConformanceRequest(t, upstream)
-	cursorUsage := decodeJSONObject(
-		t,
-		requireMember(t, decodeJSONObject(t, cursorChat.body), "usage"),
-	)
-	if _, present := cursorUsage["completion_tokens_details"]; present {
-		t.Fatalf("cursor chat usage gained completion_tokens_details: %s", cursorChat.body)
-	}
-
-	if string(cursorUsage["prompt_tokens_details"]) != `{"cached_tokens":3}` {
-		t.Fatalf(
-			"cursor chat prompt_tokens_details = %s, want {\"cached_tokens\":3}",
-			cursorUsage["prompt_tokens_details"],
-		)
-	}
+	requireEqualUsage(t, chat.body, cursorChat.body)
 
 	cursorResponses := postConformance(
 		t,
@@ -69,17 +54,6 @@ func TestOpenAIConformanceReportsUpstreamReasoningTokens(t *testing.T) {
 		`{"model":"gpt-future","input":"hi"}`,
 	)
 	drainConformanceRequest(t, upstream)
-	cursorResponsesUsage := decodeJSONObject(
-		t,
-		requireMember(t, decodeJSONObject(t, cursorResponses.body), "usage"),
-	)
-	if string(cursorResponsesUsage["input_tokens_details"]) != `{"cached_tokens":3}` ||
-		string(cursorResponsesUsage["output_tokens_details"]) != `{"reasoning_tokens":0}` {
-		t.Fatalf(
-			"cursor responses usage = %s, want the compatibility details",
-			cursorResponses.body,
-		)
-	}
 
 	responses := postConformance(
 		t,
@@ -91,6 +65,7 @@ func TestOpenAIConformanceReportsUpstreamReasoningTokens(t *testing.T) {
 	}
 
 	drainConformanceRequest(t, upstream)
+	requireEqualUsage(t, responses.body, cursorResponses.body)
 	var response adapteropenai.ResponsesResponse
 	if err := json.Unmarshal(responses.body, &response); err != nil {
 		t.Fatalf("decode responses object: %v", err)
@@ -102,6 +77,15 @@ func TestOpenAIConformanceReportsUpstreamReasoningTokens(t *testing.T) {
 			"responses usage = %s, want output_tokens_details.reasoning_tokens 7",
 			responses.body,
 		)
+	}
+}
+
+func requireEqualUsage(t *testing.T, standard, cursor []byte) {
+	t.Helper()
+	want := requireMember(t, decodeJSONObject(t, standard), "usage")
+	got := requireMember(t, decodeJSONObject(t, cursor), "usage")
+	if string(got) != string(want) {
+		t.Fatalf("Cursor usage = %s, want OpenAI usage %s", got, want)
 	}
 }
 
@@ -171,6 +155,10 @@ func TestOpenAIConformanceRejectsMissingResponsesUsageDetail(t *testing.T) {
 	}
 
 	drainConformanceRequest(t, upstream)
+	partial := decodeJSONObject(t, requireMember(t, decodeJSONObject(t, cursor.body), "usage"))
+	if partial["input_tokens_details"] != nil || partial["output_tokens_details"] != nil {
+		t.Fatalf("Cursor invented usage details: %s", cursor.body)
+	}
 
 	for _, test := range []struct {
 		name    string
