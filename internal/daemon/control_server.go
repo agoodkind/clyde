@@ -230,6 +230,7 @@ func (s *controlServer) SearchConversations(
 			return nil, status.Error(sourceFailure.grpcCode(), sourceFailure.Error())
 		}
 
+		failure := failedConversationSearchSourceError(err)
 		slog.WarnContext(
 			ctx,
 			"daemon.search_conversations.failed",
@@ -239,10 +240,11 @@ func (s *controlServer) SearchConversations(
 			"daemon",
 			"peer",
 			peerString(client),
-			"err",
-			err,
+			"failure_code",
+			string(failure.code),
+			"grpc_code",
+			failure.grpcCode().String(),
 		)
-		failure := failedConversationSearchSourceError(err)
 
 		return nil, status.Error(failure.grpcCode(), failure.Error())
 	}

@@ -74,11 +74,11 @@ func (routeProvider) DiagnoseExchange(
 		"concern_bucket",
 		resolveConcernBucket(exchange.Concern),
 		"request_id",
-		headers.RequestID,
+		sanitizeHeaderToken(headers.RequestID),
 		"original_request_id",
-		headers.OriginalRequestID,
+		sanitizeHeaderToken(headers.OriginalRequestID),
 		"session_id",
-		headers.SessionID,
+		sanitizeHeaderToken(headers.SessionID),
 		"trace_id",
 		captureTraceID(traceID, hasTraceparent),
 		"bidi_request_id",
@@ -115,4 +115,31 @@ func captureTraceID(traceID correlation.TraceID, ok bool) string {
 	}
 
 	return string(traceID)
+}
+
+const (
+	maxDiagnosticHeaderIDLen   = 128
+	diagnosticHeaderIDAlphabet = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz-_."
+)
+
+// sanitizeHeaderToken validates and reconstructs a correlation identifier from
+// an HTTP header using an explicit character allowlist so arbitrary or
+// sensitive header values are not emitted into structured logs.
+func sanitizeHeaderToken(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || len(trimmed) > maxDiagnosticHeaderIDLen {
+		return ""
+	}
+
+	out := make([]byte, 0, len(trimmed))
+	for i := range len(trimmed) {
+		idx := strings.IndexByte(diagnosticHeaderIDAlphabet, trimmed[i])
+		if idx < 0 {
+			return ""
+		}
+
+		out = append(out, diagnosticHeaderIDAlphabet[idx])
+	}
+
+	return string(out)
 }
