@@ -97,7 +97,7 @@ A field warns only when the request actually carries it. An absent field and an
 explicit `null` both suppress the warning, while a zero, `false`, or empty value
 still warns.
 
-## Responses tools
+## Response tools projection
 
 Both listeners accept function tools organized in namespaces. Providers such as Anthropic Messages API and Chat Completions endpoints accept only one flat `name` string per tool and do not support nested namespace objects. When projecting to those providers, Clyde translates names automatically:
 
