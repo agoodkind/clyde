@@ -18,9 +18,14 @@ import (
 const (
 	antigravityWireUpstream     = "antigravity"
 	antigravityWireFlavorPrefix = "antigravity"
+	cliUserAgentPrefix          = "antigravity/cli/"
 	hubUserAgentPrefix          = "antigravity/hub/"
 	sharedConsumerPoolExact     = "aicode-consumers"
 	sharedConsumerPoolPrefix    = "aicode-"
+
+	userAgentRankOther = 0
+	userAgentRankHub   = 1
+	userAgentRankCLI   = 2
 
 	wireHeaderUserAgent       = "user-agent"
 	wireHeaderGoogAPIClient   = "x-goog-api-client"
@@ -213,6 +218,27 @@ func selectAntigravityFlavor(flavors []mitm.FlavorShape) (mitm.FlavorShape, bool
 		return zero, false
 	}
 
+	var bestCLI mitm.FlavorShape
+	bestCLIUA := ""
+	hasCLI := false
+
+	for _, shape := range flavors {
+		userAgent := flavorUserAgent(shape)
+		if !strings.HasPrefix(userAgent, cliUserAgentPrefix) {
+			continue
+		}
+
+		if !hasCLI || isBetterCLIFlavor(shape, userAgent, bestCLI, bestCLIUA) {
+			bestCLI = shape
+			bestCLIUA = userAgent
+			hasCLI = true
+		}
+	}
+
+	if hasCLI {
+		return bestCLI, true
+	}
+
 	for _, shape := range flavors {
 		if strings.HasPrefix(shape.Slug, antigravityWireFlavorPrefix) {
 			return shape, true
@@ -226,16 +252,136 @@ func selectAntigravityFlavor(flavors []mitm.FlavorShape) (mitm.FlavorShape, bool
 	return zero, false
 }
 
+func flavorUserAgent(shape mitm.FlavorShape) string {
+	if value := userAgentHeaderValue(shape); value != "" {
+		return value
+	}
+
+	return strings.TrimSpace(shape.Signature.UserAgent)
+}
+
+func isBetterCLIFlavor(
+	candidate mitm.FlavorShape,
+	candidateUA string,
+	current mitm.FlavorShape,
+	currentUA string,
+) bool {
+	candidateVersion, candidateOK := extractPrefixedVersion(candidateUA, cliUserAgentPrefix)
+	currentVersion, currentOK := extractPrefixedVersion(currentUA, cliUserAgentPrefix)
+
+	if candidateOK && currentOK {
+		if cmp := compareDottedVersion(candidateVersion, currentVersion); cmp != 0 {
+			return cmp > 0
+		}
+	} else if candidateOK != currentOK {
+		return candidateOK
+	}
+
+	if candidate.RecordCount != current.RecordCount {
+		return candidate.RecordCount > current.RecordCount
+	}
+
+	return candidateUA > currentUA
+}
+
 func projectAntigravityIdentity(shape mitm.FlavorShape) WireIdentity {
 	return WireIdentity{
 		Slug:               shape.Slug,
-		UserAgent:          constantHeaderValue(shape, wireHeaderUserAgent),
+		UserAgent:          userAgentHeaderValue(shape),
 		GoogAPIClient:      constantHeaderValue(shape, wireHeaderGoogAPIClient),
 		ClientMetadata:     constantHeaderValue(shape, wireHeaderClientMetadata),
 		GoogUserProject:    constantHeaderValue(shape, wireHeaderGoogUserProject),
 		BodyFields:         copyStringSlice(shape.Signature.BodyKeys),
 		BodyFieldsRequired: requiredBodyFields(shape),
 	}
+}
+
+func userAgentHeaderValue(shape mitm.FlavorShape) string {
+	for _, header := range shape.Headers {
+		if !strings.EqualFold(header.Name, wireHeaderUserAgent) {
+			continue
+		}
+
+		if header.Classification == mitm.HeaderClassConstant && len(header.ObservedValues) == 1 {
+			return strings.TrimSpace(header.ObservedValues[0])
+		}
+
+		if header.Classification == mitm.HeaderClassEnum {
+			return selectBestUserAgent(header.ObservedValues)
+		}
+
+		return ""
+	}
+
+	return ""
+}
+
+func selectBestUserAgent(values []string) string {
+	best := ""
+	hasBest := false
+
+	for _, raw := range values {
+		trimmed := strings.TrimSpace(raw)
+		if trimmed == "" {
+			continue
+		}
+
+		if !hasBest || isBetterUserAgent(trimmed, best) {
+			best = trimmed
+			hasBest = true
+		}
+	}
+
+	return best
+}
+
+func isBetterUserAgent(candidate string, current string) bool {
+	candidateRank := userAgentPrefixRank(candidate)
+	currentRank := userAgentPrefixRank(current)
+	if candidateRank != currentRank {
+		return candidateRank > currentRank
+	}
+
+	prefix := userAgentPrefixForRank(candidateRank)
+	if prefix != "" {
+		if cmp, ok := comparePrefixedVersions(candidate, current, prefix); ok && cmp != 0 {
+			return cmp > 0
+		}
+	}
+
+	return candidate > current
+}
+
+func userAgentPrefixRank(userAgent string) int {
+	switch {
+	case strings.HasPrefix(userAgent, cliUserAgentPrefix):
+		return userAgentRankCLI
+	case strings.HasPrefix(userAgent, hubUserAgentPrefix):
+		return userAgentRankHub
+	default:
+		return userAgentRankOther
+	}
+}
+
+func userAgentPrefixForRank(rank int) string {
+	switch rank {
+	case userAgentRankCLI:
+		return cliUserAgentPrefix
+	case userAgentRankHub:
+		return hubUserAgentPrefix
+	default:
+		return ""
+	}
+}
+
+func comparePrefixedVersions(left string, right string, prefix string) (int, bool) {
+	leftVersion, leftOK := extractPrefixedVersion(left, prefix)
+	rightVersion, rightOK := extractPrefixedVersion(right, prefix)
+	if !leftOK || !rightOK {
+		return 0, false
+	}
+
+	return compareDottedVersion(leftVersion, rightVersion), true
 }
 
 func constantHeaderValue(shape mitm.FlavorShape, name string) string {
@@ -310,7 +456,7 @@ func selectWireUserAgent(baselineUA string, resolvedVersion string) string {
 		return ClientUserAgent(resolvedVersion)
 	}
 
-	baselineVersion, ok := extractHubVersion(trimmed)
+	baselineVersion, ok := extractPrefixedVersion(trimmed, hubUserAgentPrefix)
 	if !ok {
 		return trimmed
 	}
@@ -322,8 +468,8 @@ func selectWireUserAgent(baselineUA string, resolvedVersion string) string {
 	return ClientUserAgent(resolvedVersion)
 }
 
-func extractHubVersion(userAgent string) (string, bool) {
-	rest, ok := strings.CutPrefix(strings.TrimSpace(userAgent), hubUserAgentPrefix)
+func extractPrefixedVersion(userAgent string, prefix string) (string, bool) {
+	rest, ok := strings.CutPrefix(strings.TrimSpace(userAgent), prefix)
 	if !ok {
 		return "", false
 	}
