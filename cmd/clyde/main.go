@@ -15,6 +15,7 @@ import (
 	cliRoot "goodkind.io/clyde/internal/cli/root"
 	"goodkind.io/clyde/internal/config"
 	"goodkind.io/clyde/internal/logpolicy"
+	_ "goodkind.io/clyde/internal/providers/antigravity/mitmcontrib"
 	_ "goodkind.io/clyde/internal/providers/claude/mitmcontrib"
 	_ "goodkind.io/clyde/internal/providers/codex/mitmcontrib"
 	_ "goodkind.io/clyde/internal/providers/conductor/mitmcontrib"

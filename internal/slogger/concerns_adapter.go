@@ -19,6 +19,7 @@ const (
 	ConcernAdapterProviderAntigravity      = "adapter.providers.antigravity.request"
 	ConcernAdapterProviderAntigravityOAuth = "adapter.providers.antigravity.oauth"
 	ConcernAdapterProviderAntigravityErr   = "adapter.providers.antigravity.errors"
+	ConcernAdapterProviderAntigravityWire  = "adapter.providers.antigravity.wire"
 	ConcernAdapterProviderAnthReq          = "adapter.providers.anthropic.request"
 	ConcernAdapterProviderAnthSSE          = "adapter.providers.anthropic.sse"
 	ConcernAdapterProviderAnthOAuth        = "adapter.providers.anthropic.oauth"

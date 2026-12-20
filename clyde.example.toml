@@ -218,7 +218,7 @@ indexed_content = ["chat", "tool_calls"]
 # ============================================================================
 
 [mitm]
-providers = ["claude", "codex", "conductor", "cursor"]
+providers = ["claude", "codex", "conductor", "cursor", "gemini"]
 
 # Inject pre-compaction transcript content into Claude MITM summaries and
 # authenticated native Codex Responses summaries. Both paths read the transcript
@@ -321,6 +321,9 @@ include_ua = ["claude-cli"]
 [mitm.drift.upstreams.codex-cli]
 reference = "~/.local/state/clyde/mitm-baselines/codex-cli/baseline-reference.toml"
 include_ua = ["codex_cli_rs", "codex-tui"]
+
+[mitm.drift.upstreams.antigravity]
+include_ua = ["antigravity/hub/"]
 
 # ============================================================================
 # Logging
