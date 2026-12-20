@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
+	"os"
+	"sync"
 	"time"
 
 	"goodkind.io/clyde/internal/clock"
@@ -28,34 +30,84 @@ type connectDialRead struct {
 	err  error
 }
 
+type pendingConnectRead struct {
+	mu      sync.Mutex
+	conn    net.Conn
+	stopped bool
+	readCh  chan connectByteRead
+}
+
+func (pending *pendingConnectRead) results() <-chan connectByteRead {
+	if pending == nil {
+		return nil
+	}
+
+	return pending.readCh
+}
+
+func (pending *pendingConnectRead) readFirstByte(timeout time.Duration) connectByteRead {
+	pending.mu.Lock()
+	if pending.stopped {
+		pending.mu.Unlock()
+		return connectByteRead{value: 0, ok: false, err: os.ErrDeadlineExceeded}
+	}
+
+	if err := pending.conn.SetReadDeadline(clock.Now().Add(timeout)); err != nil {
+		pending.mu.Unlock()
+		return connectByteRead{value: 0, ok: false, err: err}
+	}
+
+	pending.mu.Unlock()
+
+	var firstByte [1]byte
+	readCount, readErr := pending.conn.Read(firstByte[:])
+
+	// Clear the deadline regardless of the read result. If clearing fails the
+	// connection is left with an active deadline that would spuriously time out
+	// later reads (the TLS handshake or the splice), so treat that as a read
+	// failure even when a byte arrived rather than hand back a broken conn.
+	pending.mu.Lock()
+	clearErr := pending.conn.SetReadDeadline(time.Time{})
+	pending.mu.Unlock()
+	if clearErr != nil {
+		return connectByteRead{value: 0, ok: false, err: clearErr}
+	}
+
+	if readCount == 0 {
+		return connectByteRead{value: 0, ok: false, err: readErr}
+	}
+
+	return connectByteRead{value: firstByte[0], ok: true, err: nil}
+}
+
 func (p *Proxy) classifyUnclaimedConnectStart(
 	ctx context.Context,
 	clientConn net.Conn,
 	cleanTarget string,
 ) (unclaimedConnectStart, bool) {
-	clientCh := p.startConnectByteRead(ctx, clientConn)
+	clientPending := p.startConnectByteRead(ctx, clientConn)
 
 	dialCtx, cancelDial := context.WithTimeout(ctx, 30*time.Second)
 	defer cancelDial()
 	dialCh := p.startConnectDial(ctx, dialCtx, cleanTarget)
 
 	var upstream net.Conn
-	var upstreamCh <-chan connectByteRead
+	var upstreamPending *pendingConnectRead
 	var dialErr error
 
 	for {
 		select {
-		case clientRead := <-clientCh:
+		case clientRead := <-clientPending.results():
 			return p.unclaimedStartFromClientRead(
 				ctx,
 				clientStartInput{
-					clientRead: clientRead,
-					upstream:   upstream,
-					upstreamCh: upstreamCh,
-					dialCh:     dialCh,
-					cancelDial: cancelDial,
-					target:     cleanTarget,
-					dialErr:    dialErr,
+					clientRead:      clientRead,
+					upstream:        upstream,
+					upstreamPending: upstreamPending,
+					dialCh:          dialCh,
+					cancelDial:      cancelDial,
+					target:          cleanTarget,
+					dialErr:         dialErr,
 				},
 			)
 		case dialRead := <-dialCh:
@@ -66,12 +118,11 @@ func (p *Proxy) classifyUnclaimedConnectStart(
 			}
 
 			upstream = dialRead.conn
-			upstreamCh = p.startConnectByteRead(ctx, upstream)
-		case upstreamRead := <-upstreamCh:
+			upstreamPending = p.startConnectByteRead(ctx, upstream)
+		case upstreamRead := <-upstreamPending.results():
 			return p.unclaimedStartFromUpstreamRead(
 				ctx,
-				clientConn,
-				clientCh,
+				clientPending,
 				upstream,
 				upstreamRead,
 				dialErr,
@@ -82,13 +133,13 @@ func (p *Proxy) classifyUnclaimedConnectStart(
 }
 
 type clientStartInput struct {
-	clientRead connectByteRead
-	upstream   net.Conn
-	upstreamCh <-chan connectByteRead
-	dialCh     <-chan connectDialRead
-	cancelDial context.CancelFunc
-	target     string
-	dialErr    error
+	clientRead      connectByteRead
+	upstream        net.Conn
+	upstreamPending *pendingConnectRead
+	dialCh          <-chan connectDialRead
+	cancelDial      context.CancelFunc
+	target          string
+	dialErr         error
 }
 
 func (p *Proxy) unclaimedStartFromClientRead(
@@ -117,7 +168,7 @@ func (p *Proxy) unclaimedStartFromClientRead(
 		}, true
 	}
 
-	upstreamRead := stopPendingConnectRead(input.upstream, input.upstreamCh)
+	upstreamRead := stopPendingConnectRead(input.upstreamPending)
 	upstreamPrefix := connectBytePrefix(upstreamRead)
 	upstream := input.upstream
 	if upstream == nil {
@@ -145,14 +196,13 @@ func (p *Proxy) unclaimedStartFromClientRead(
 
 func (p *Proxy) unclaimedStartFromUpstreamRead(
 	ctx context.Context,
-	clientConn net.Conn,
-	clientCh <-chan connectByteRead,
+	clientPending *pendingConnectRead,
 	upstream net.Conn,
 	upstreamRead connectByteRead,
 	dialErr error,
 	target string,
 ) (unclaimedConnectStart, bool) {
-	clientRead := stopPendingConnectRead(clientConn, clientCh)
+	clientRead := stopPendingConnectRead(clientPending)
 	if clientRead.ok && clientRead.value == transparentTLSHandshakeRecord {
 		closeConnectUpstream(upstream)
 
@@ -186,8 +236,13 @@ func (p *Proxy) unclaimedStartFromUpstreamRead(
 	}, true
 }
 
-func (p *Proxy) startConnectByteRead(ctx context.Context, conn net.Conn) <-chan connectByteRead {
-	readCh := make(chan connectByteRead, 1)
+func (p *Proxy) startConnectByteRead(ctx context.Context, conn net.Conn) *pendingConnectRead {
+	pending := &pendingConnectRead{
+		mu:      sync.Mutex{},
+		conn:    conn,
+		stopped: false,
+		readCh:  make(chan connectByteRead, 1),
+	}
 	go func() {
 		defer func() {
 			if recovered := recover(); recovered != nil {
@@ -200,13 +255,13 @@ func (p *Proxy) startConnectByteRead(ctx context.Context, conn net.Conn) <-chan 
 					"err",
 					err,
 				)
-				readCh <- connectByteRead{value: 0, ok: false, err: err}
+				pending.readCh <- connectByteRead{value: 0, ok: false, err: err}
 			}
 		}()
-		readCh <- readConnectByte(conn, transparentSniffTimeout)
+		pending.readCh <- pending.readFirstByte(transparentSniffTimeout)
 	}()
 
-	return readCh
+	return pending
 }
 
 func (p *Proxy) startConnectDial(
@@ -237,28 +292,6 @@ func (p *Proxy) startConnectDial(
 	}()
 
 	return dialCh
-}
-
-func readConnectByte(conn net.Conn, timeout time.Duration) connectByteRead {
-	if err := conn.SetReadDeadline(clock.Now().Add(timeout)); err != nil {
-		return connectByteRead{value: 0, ok: false, err: err}
-	}
-
-	var firstByte [1]byte
-	n, readErr := conn.Read(firstByte[:])
-	// Clear the deadline regardless of the read result. If clearing fails the
-	// connection is left with an active deadline that would spuriously time out
-	// later reads (the TLS handshake or the splice), so treat that as a read
-	// failure even when a byte arrived rather than hand back a broken conn.
-	if clearErr := conn.SetReadDeadline(time.Time{}); clearErr != nil {
-		return connectByteRead{value: 0, ok: false, err: clearErr}
-	}
-
-	if n == 0 {
-		return connectByteRead{value: 0, ok: false, err: readErr}
-	}
-
-	return connectByteRead{value: firstByte[0], ok: true, err: nil}
 }
 
 func (p *Proxy) logConnectSniffReadFailure(ctx context.Context, target string, err error) {
@@ -352,18 +385,26 @@ func waitForConnectDial(
 	return <-dialCh, true
 }
 
-func stopPendingConnectRead(conn net.Conn, readCh <-chan connectByteRead) connectByteRead {
-	if readCh == nil {
+func stopPendingConnectRead(pending *pendingConnectRead) connectByteRead {
+	if pending == nil {
 		return connectByteRead{value: 0, ok: false, err: nil}
 	}
 
-	// Expire the deadline to interrupt the pending read, collect its result,
-	// then clear the deadline so the connection is usable for the splice or the
-	// terminated TLS handshake that follows. Leaving the past deadline set would
-	// make every later read on this connection time out immediately.
-	_ = conn.SetReadDeadline(clock.Now())
-	read := <-readCh
-	_ = conn.SetReadDeadline(time.Time{})
+	// Mark stopped and expire the deadline under the mutex so a goroutine that
+	// has not yet entered readFirstByte cannot overwrite the expired deadline
+	// with a fresh sniff timeout. Collect the result, then clear the deadline so
+	// the connection is usable for the splice or terminated TLS handshake that
+	// follows.
+	pending.mu.Lock()
+	pending.stopped = true
+	_ = pending.conn.SetReadDeadline(clock.Now())
+	pending.mu.Unlock()
+
+	read := <-pending.readCh
+
+	pending.mu.Lock()
+	_ = pending.conn.SetReadDeadline(time.Time{})
+	pending.mu.Unlock()
 
 	return read
 }

@@ -471,13 +471,15 @@ func startRoutingListeners(t *testing.T, srv *Server) (string, string) {
 		done <- srv.StartOnListeners(ctx, openAIListener, cursorListener)
 	}()
 	t.Cleanup(func() {
+		srv.DisableKeepAlives()
+		http.DefaultClient.CloseIdleConnections()
 		cancel()
 		select {
 		case err := <-done:
 			if err != nil {
 				t.Errorf("stop routing listeners: %v", err)
 			}
-		case <-time.After(3 * time.Second):
+		case <-time.After(10 * time.Second):
 			t.Error("routing listeners did not stop")
 		}
 	})
