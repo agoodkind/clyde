@@ -121,7 +121,7 @@ func requireSDKShape[T any](t *testing.T, label string, value T) {
 // connections stalled that drain past its 3 second limit.
 func newConformanceSDKClient(t *testing.T, baseURL string) openai.Client {
 	t.Helper()
-	transport := &http.Transport{}
+	transport := &http.Transport{DisableKeepAlives: true}
 	t.Cleanup(transport.CloseIdleConnections)
 
 	return openai.NewClient(
@@ -208,6 +208,8 @@ func checkCodexSDK(t *testing.T, client openai.Client, cursor bool) {
 	}
 
 	chatStream := client.Chat.Completions.NewStreaming(ctx, chatParams)
+	defer func() { _ = chatStream.Close() }()
+
 	for chatStream.Next() {
 		requireSDKShape(t, "chat.completion.chunk", chatStream.Current())
 	}
@@ -244,6 +246,8 @@ func checkCodexSDK(t *testing.T, client openai.Client, cursor bool) {
 	requireSDKShape(t, "response", *response)
 
 	responseStream := client.Responses.NewStreaming(ctx, responseParams)
+	defer func() { _ = responseStream.Close() }()
+
 	for responseStream.Next() {
 		event := responseStream.Current()
 		requireSDKShape(t, "response stream "+event.Type, event)
@@ -265,6 +269,8 @@ func checkCodexSDK(t *testing.T, client openai.Client, cursor bool) {
 	requireSDKShape(t, "text_completion", *completion)
 
 	completionStream := client.Completions.NewStreaming(ctx, completionParams)
+	defer func() { _ = completionStream.Close() }()
+
 	for completionStream.Next() {
 		requireSDKShape(t, "text_completion chunk", completionStream.Current())
 	}

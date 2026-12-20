@@ -138,8 +138,12 @@ func TestStopPendingConnectReadClearsDeadline(t *testing.T) {
 
 	readCh := make(chan connectByteRead, 1)
 	readCh <- connectByteRead{value: transparentTLSHandshakeRecord, ok: true}
+	pending := &pendingConnectRead{
+		conn:   local,
+		readCh: readCh,
+	}
 
-	got := stopPendingConnectRead(local, readCh)
+	got := stopPendingConnectRead(pending)
 	if !got.ok || got.value != transparentTLSHandshakeRecord {
 		t.Fatalf("stopPendingConnectRead = %+v, want the buffered byte", got)
 	}
@@ -157,6 +161,55 @@ func TestStopPendingConnectReadClearsDeadline(t *testing.T) {
 		t.Fatalf("read returned early (%v); stopPendingConnectRead left a stale deadline", err)
 	case <-time.After(150 * time.Millisecond):
 		// Blocked as expected: the deadline was cleared.
+	}
+}
+
+// TestStopPendingConnectReadDoesNotWaitForSniffTimeout guards against the race
+// where stopPendingConnectRead runs before the sniff goroutine installs its
+// 2s read deadline. Stopping immediately across repeated iterations must never
+// block for transparentSniffTimeout and must leave the connection readable.
+func TestStopPendingConnectReadDoesNotWaitForSniffTimeout(t *testing.T) {
+	proxy := &Proxy{log: slog.New(slog.NewTextHandler(io.Discard, nil))}
+	const iterations = 50
+
+	start := time.Now()
+
+	for range iterations {
+		local, remote := net.Pipe()
+		pending := proxy.startConnectByteRead(context.Background(), local)
+		got := stopPendingConnectRead(pending)
+		if got.ok {
+			_ = local.Close()
+			_ = remote.Close()
+			t.Fatalf("unexpected byte read from silent peer: %+v", got)
+		}
+
+		writeErrCh := make(chan error, 1)
+		go func() {
+			_, err := remote.Write([]byte("ok"))
+			writeErrCh <- err
+		}()
+
+		buf := make([]byte, 2)
+		if _, err := io.ReadFull(local, buf); err != nil {
+			_ = local.Close()
+			_ = remote.Close()
+			t.Fatalf("read after stopPendingConnectRead failed: %v", err)
+		}
+
+		if err := <-writeErrCh; err != nil {
+			_ = local.Close()
+			_ = remote.Close()
+			t.Fatalf("write to peer failed: %v", err)
+		}
+
+		_ = local.Close()
+		_ = remote.Close()
+	}
+
+	elapsed := time.Since(start)
+	if elapsed >= 500*time.Millisecond {
+		t.Fatalf("50 immediate stopPendingConnectRead calls took %s, want < 500ms", elapsed)
 	}
 }
 
