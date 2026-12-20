@@ -1,0 +1,388 @@
+package authprofile
+
+import (
+	"context"
+	"fmt"
+	"log/slog"
+	"sync"
+)
+
+// TokenSource retrieves the active bearer token for one login profile.
+type TokenSource interface {
+	Token(ctx context.Context) (string, error)
+}
+
+// RefreshableTokenSource extends TokenSource with forced token rotation
+// when an upstream provider rejects a cached token.
+type RefreshableTokenSource interface {
+	TokenSource
+	ForceRefresh(ctx context.Context) (string, error)
+}
+
+// TokenSourceFunc adapts a plain function to TokenSource.
+type TokenSourceFunc func(ctx context.Context) (string, error)
+
+// Token invokes the wrapped token lookup function.
+//
+// Callers use this adapter when a token source does not need separate
+// forced-refresh behavior.
+//
+// Results:
+//   - token: bearer token string returned by fn.
+//   - error: error returned by fn.
+func (fn TokenSourceFunc) Token(ctx context.Context) (string, error) {
+	return fn(ctx)
+}
+
+// ProfileLoader constructs the TokenSource for one provider profile.
+type ProfileLoader func(profile ProfileID) (TokenSource, error)
+
+// ProviderNotExposedError reports that a custom adapter listener port
+// omitted the requested provider from its configured login bindings.
+type ProviderNotExposedError struct {
+	Port     int
+	Provider ProviderKey
+}
+
+// Error formats the unexposed provider diagnostic with port and provider.
+//
+// Callers surface this message through the adapter error boundary when a
+// client targets an omitted provider on a custom listener port.
+//
+// Results:
+//   - message: human-readable diagnostic naming the provider and port.
+func (err *ProviderNotExposedError) Error() string {
+	return fmt.Sprintf("provider %q is not exposed on adapter port %d", err.Provider, err.Port)
+}
+
+// Unwrap returns ErrProviderNotExposed for [errors.Is] checks.
+//
+// Error mappers match ErrProviderNotExposed without parsing message text.
+//
+// Results:
+//   - target: ErrProviderNotExposed sentinel error.
+func (*ProviderNotExposedError) Unwrap() error {
+	return ErrProviderNotExposed
+}
+
+// DispatcherOptions configures per-provider profile loaders and custom
+// listener port login bindings.
+type DispatcherOptions struct {
+	Loaders    map[ProviderKey]ProfileLoader
+	PortLogins map[int]map[ProviderKey]ProfileID
+}
+
+type profileCacheKey struct {
+	provider ProviderKey
+	profile  ProfileID
+}
+
+// Dispatcher maps accepted adapter listener ports to per-provider login
+// profiles and caches one TokenSource per (provider, profile) pair.
+type Dispatcher struct {
+	loaders    map[ProviderKey]ProfileLoader
+	portLogins map[int]map[ProviderKey]ProfileID
+	mu         sync.Mutex
+	sources    map[profileCacheKey]TokenSource
+}
+
+// NewDispatcher validates and copies loader and port-binding tables into a
+// port-scoped auth dispatcher.
+//
+// Ports listed in PortLogins are restricted to their explicitly bound
+// providers. Ports absent from PortLogins default every provider to
+// DefaultProfile.
+//
+// Results:
+//   - dispatcher: ready port-scoped auth dispatcher.
+//   - error: validation error on invalid port, provider, profile, or loader.
+func NewDispatcher(options DispatcherOptions) (*Dispatcher, error) {
+	loaders := make(map[ProviderKey]ProfileLoader, len(options.Loaders))
+	for provider, loader := range options.Loaders {
+		parsedProvider, err := ParseProviderKey(provider.String())
+		if err != nil {
+			return nil, err
+		}
+
+		if loader == nil {
+			return nil, ErrProviderLoaderMissing
+		}
+
+		loaders[parsedProvider] = loader
+	}
+
+	portLogins := make(map[int]map[ProviderKey]ProfileID, len(options.PortLogins))
+	for port, bindings := range options.PortLogins {
+		if !isValidPort(port) {
+			return nil, ErrInvalidPort
+		}
+
+		copiedBindings := make(map[ProviderKey]ProfileID, len(bindings))
+		for provider, profile := range bindings {
+			parsedProvider, err := ParseProviderKey(provider.String())
+			if err != nil {
+				return nil, err
+			}
+
+			parsedProfile, err := ParseProfileID(profile.String())
+			if err != nil {
+				return nil, err
+			}
+
+			copiedBindings[parsedProvider] = parsedProfile
+		}
+
+		portLogins[port] = copiedBindings
+	}
+
+	return &Dispatcher{
+		loaders:    loaders,
+		portLogins: portLogins,
+		mu:         sync.Mutex{},
+		sources:    make(map[profileCacheKey]TokenSource),
+	}, nil
+}
+
+// AllowsProvider reports whether the listener port in ctx exposes provider.
+//
+// Unrestricted default ports and contexts without an ingress port allow
+// every valid provider. Custom ports listed in PortLogins allow only their
+// explicitly configured providers.
+//
+// Results:
+//   - allowed: true when provider is exposed on the request's listener port.
+func (dispatcher *Dispatcher) AllowsProvider(ctx context.Context, provider ProviderKey) bool {
+	if dispatcher == nil {
+		return false
+	}
+
+	parsedProvider, err := ParseProviderKey(provider.String())
+	if err != nil {
+		return false
+	}
+
+	port, hasPort := IngressPortFromContext(ctx)
+	if !hasPort {
+		return true
+	}
+
+	bindings, isCustom := dispatcher.portLogins[port]
+	if !isCustom {
+		return true
+	}
+
+	_, exposed := bindings[parsedProvider]
+
+	return exposed
+}
+
+// ResolveProfile selects the login profile for provider from the request's
+// accepted listener port.
+//
+// Default ports and contexts without a port return DefaultProfile. Custom
+// ports return their mapped profile or ProviderNotExposedError when omitted.
+//
+// Results:
+//   - profile: resolved ProfileID for the request.
+//   - error: ErrInvalidProviderKey or *ProviderNotExposedError.
+func (dispatcher *Dispatcher) ResolveProfile(
+	ctx context.Context,
+	provider ProviderKey,
+) (ProfileID, error) {
+	if dispatcher == nil {
+		return "", ErrProviderLoaderMissing
+	}
+
+	parsedProvider, err := ParseProviderKey(provider.String())
+	if err != nil {
+		return "", err
+	}
+
+	port, hasPort := IngressPortFromContext(ctx)
+	if !hasPort {
+		return DefaultProfile, nil
+	}
+
+	bindings, isCustom := dispatcher.portLogins[port]
+	if !isCustom {
+		return DefaultProfile, nil
+	}
+
+	profile, exposed := bindings[parsedProvider]
+	if !exposed {
+		return "", &ProviderNotExposedError{
+			Port:     port,
+			Provider: parsedProvider,
+		}
+	}
+
+	return profile, nil
+}
+
+// ProviderAuth returns a port-scoped credential handle for one registered
+// provider.
+//
+// Callers receive nil when no loader is registered for provider so disabled
+// providers remain nil at adapter startup.
+//
+// Results:
+//   - auth: *ScopedAuth satisfying Token and ForceRefresh, or nil.
+func (dispatcher *Dispatcher) ProviderAuth(provider ProviderKey) *ScopedAuth {
+	if dispatcher == nil {
+		return nil
+	}
+
+	parsedProvider, err := ParseProviderKey(provider.String())
+	if err != nil {
+		return nil
+	}
+
+	if _, ok := dispatcher.loaders[parsedProvider]; !ok {
+		return nil
+	}
+
+	return &ScopedAuth{
+		dispatcher: dispatcher,
+		provider:   parsedProvider,
+	}
+}
+
+type cachedTokenSource struct {
+	source TokenSource
+}
+
+func (dispatcher *Dispatcher) sourceForContext(
+	ctx context.Context,
+	provider ProviderKey,
+) (cachedTokenSource, error) {
+	profile, err := dispatcher.ResolveProfile(ctx, provider)
+	if err != nil {
+		return cachedTokenSource{source: nil}, err
+	}
+
+	loader, ok := dispatcher.loaders[provider]
+	if !ok {
+		return cachedTokenSource{source: nil}, ErrProviderLoaderMissing
+	}
+
+	key := profileCacheKey{
+		provider: provider,
+		profile:  profile,
+	}
+
+	dispatcher.mu.Lock()
+	defer dispatcher.mu.Unlock()
+	if cached, found := dispatcher.sources[key]; found {
+		return cachedTokenSource{source: cached}, nil
+	}
+
+	source, err := loader(profile)
+	if err != nil {
+		return cachedTokenSource{source: nil}, err
+	}
+
+	if source == nil {
+		return cachedTokenSource{source: nil}, ErrProviderLoaderMissing
+	}
+
+	dispatcher.sources[key] = source
+
+	return cachedTokenSource{source: source}, nil
+}
+
+// ScopedAuth resolves and invokes one provider's per-port TokenSource.
+//
+// Its Token and ForceRefresh methods satisfy adapter provider auth
+// interfaces without importing internal/adapter/provider.
+type ScopedAuth struct {
+	dispatcher *Dispatcher
+	provider   ProviderKey
+}
+
+// Token returns the bearer token for the request's resolved login profile.
+//
+// Custom listener ports that omit the provider fail with
+// ProviderNotExposedError before loading credentials.
+//
+// Results:
+//   - token: bearer access token from the profile's TokenSource.
+//   - error: port exposure error, loader error, or token fetch error.
+func (auth *ScopedAuth) Token(ctx context.Context) (string, error) {
+	if auth == nil || auth.dispatcher == nil {
+		return "", ErrProviderLoaderMissing
+	}
+
+	cached, err := auth.dispatcher.sourceForContext(ctx, auth.provider)
+	if err != nil {
+		return "", err
+	}
+
+	token, err := cached.source.Token(ctx)
+	if err != nil {
+		slog.WarnContext(
+			ctx,
+			"authprofile.dispatcher.token_failed",
+			"provider",
+			auth.provider.String(),
+			"err",
+			err,
+		)
+
+		return "", fmt.Errorf("fetch token for provider %s: %w", auth.provider, err)
+	}
+
+	return token, nil
+}
+
+// ForceRefresh rotates the bearer token for the request's resolved profile.
+//
+// When the underlying TokenSource does not implement RefreshableTokenSource,
+// ForceRefresh falls back to Token.
+//
+// Results:
+//   - token: refreshed bearer token string.
+//   - error: port exposure error, loader error, or token refresh error.
+func (auth *ScopedAuth) ForceRefresh(ctx context.Context) (string, error) {
+	if auth == nil || auth.dispatcher == nil {
+		return "", ErrProviderLoaderMissing
+	}
+
+	cached, err := auth.dispatcher.sourceForContext(ctx, auth.provider)
+	if err != nil {
+		return "", err
+	}
+
+	if refresher, ok := cached.source.(RefreshableTokenSource); ok {
+		token, refreshErr := refresher.ForceRefresh(ctx)
+		if refreshErr != nil {
+			slog.WarnContext(
+				ctx,
+				"authprofile.dispatcher.refresh_failed",
+				"provider",
+				auth.provider.String(),
+				"err",
+				refreshErr,
+			)
+
+			return "", fmt.Errorf("refresh token for provider %s: %w", auth.provider, refreshErr)
+		}
+
+		return token, nil
+	}
+
+	token, err := cached.source.Token(ctx)
+	if err != nil {
+		slog.WarnContext(
+			ctx,
+			"authprofile.dispatcher.token_failed",
+			"provider",
+			auth.provider.String(),
+			"err",
+			err,
+		)
+
+		return "", fmt.Errorf("fetch token for provider %s: %w", auth.provider, err)
+	}
+
+	return token, nil
+}

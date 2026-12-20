@@ -202,6 +202,18 @@ func TestHardResetProtectsManagedAntigravityTokenFile(t *testing.T) {
 	}
 }
 
+func TestHardResetProtectsAuthProfileStoreRoot(t *testing.T) {
+	resetTestRoots(t)
+	state := config.DefaultStateDir()
+	profileDir := filepath.Join(state, "auth", "antigravity", "profiles")
+	cfg := config.NewConfigWithDefaults()
+	target := resetLogTarget(profileDir, state, true)
+	if err := validateResetTarget(t.Context(), target, cfg); err == nil ||
+		!strings.Contains(err.Error(), "protected") {
+		t.Fatalf("validateResetTarget error = %v, want protected auth profile rejection", err)
+	}
+}
+
 func TestHardResetRejectsProtectedTargetsBeforeServiceRemoval(t *testing.T) {
 	root := resetTestRoots(t)
 

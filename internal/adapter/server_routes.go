@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"time"
 
+	"goodkind.io/clyde/internal/authprofile"
 	"goodkind.io/clyde/internal/livetrack"
 )
 
@@ -58,16 +59,23 @@ func ingressLabelFromContext(ctx context.Context) string {
 	return ""
 }
 
+func localTCPPort(conn net.Conn) int {
+	if conn == nil {
+		return 0
+	}
+
+	if tcpAddr, ok := conn.LocalAddr().(*net.TCPAddr); ok {
+		return tcpAddr.Port
+	}
+
+	return 0
+}
+
 // ingressLabel maps an accepted connection to its ingress label by the
 // local port it landed on: the configured Cursor ingress port is tagged
 // "cursor", every other adapter port is tagged "openai".
 func (s *Server) ingressLabel(c net.Conn) string {
-	localPort := 0
-	if tcpAddr, ok := c.LocalAddr().(*net.TCPAddr); ok {
-		localPort = tcpAddr.Port
-	}
-
-	return ingressLabelForPort(s.cfg.CursorIngressPort, localPort)
+	return ingressLabelForPort(s.cfg.CursorIngressPort, localTCPPort(c))
 }
 
 // ingressLabelForPort returns "cursor" when localPort matches the configured
@@ -102,9 +110,13 @@ func (s *Server) StartOnListeners(ctx context.Context, listeners ...net.Listener
 		Addr:              listeners[0].Addr().String(),
 		Handler:           s.mux,
 		ReadHeaderTimeout: 5 * time.Second,
-		ConnContext: func(connCtx context.Context, c net.Conn) context.Context {
-			connCtx = context.WithValue(connCtx, ingressConnKey{}, c)
-			return context.WithValue(connCtx, ingressLabelKey{}, s.ingressLabel(c))
+		ConnContext: func(connCtx context.Context, conn net.Conn) context.Context {
+			connCtx = context.WithValue(connCtx, ingressConnKey{}, conn)
+			if port := localTCPPort(conn); port > 0 {
+				connCtx = authprofile.WithIngressPort(connCtx, port)
+			}
+
+			return context.WithValue(connCtx, ingressLabelKey{}, s.ingressLabel(conn))
 		},
 	}
 	s.httpSrvMu.Lock()

@@ -13,6 +13,7 @@ import (
 
 	"goodkind.io/clyde/internal/adapter/anthropic"
 	adaptercodex "goodkind.io/clyde/internal/adapter/codex"
+	"goodkind.io/clyde/internal/authprofile"
 	"goodkind.io/clyde/internal/config"
 	"goodkind.io/clyde/internal/conversation"
 	"goodkind.io/clyde/internal/daemonsupervisor"
@@ -755,6 +756,7 @@ func resetProtectedCredentialFiles(cfg *config.Config) ([]string, error) {
 	}
 
 	paths := []string{
+		authprofile.RootDir(config.DefaultStateDir()),
 		antigravityoauthcredentials.ManagedTokenPath(config.DefaultStateDir()),
 		filepath.Join(home, antigravityoauthcredentials.CLITokenFile),
 		filepath.Join(home, antigravityoauthcredentials.DesktopTokenFile),
