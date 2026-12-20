@@ -755,6 +755,7 @@ func resetProtectedCredentialFiles(cfg *config.Config) ([]string, error) {
 	}
 
 	paths := []string{
+		antigravityoauthcredentials.ManagedTokenPath(config.DefaultStateDir()),
 		filepath.Join(home, antigravityoauthcredentials.CLITokenFile),
 		filepath.Join(home, antigravityoauthcredentials.DesktopTokenFile),
 		homedir.Expand(cfg.Adapter.Antigravity.CredentialsFile),

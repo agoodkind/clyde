@@ -66,6 +66,7 @@ enabled = true
 # enabled = true
 # client_id_file = "secrets/google-client-id"
 # client_secret_file = "secrets/google-client-secret"
+# redirect_uri = "http://localhost:51121/oauth-callback"
 
 # ============================================================================
 # Model routing

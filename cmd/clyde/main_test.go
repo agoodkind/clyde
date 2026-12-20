@@ -67,6 +67,9 @@ func TestRootRegistersOperationalPackages(t *testing.T) {
 	root := newRoot(factory)
 
 	expected := [][]string{
+		{"auth", "antigravity", "login"},
+		{"auth", "antigravity", "status"},
+		{"auth", "antigravity", "logout"},
 		{"daemon", "run"},
 		{"daemon", "fingerprint"},
 		{"mcp", "serve"},

@@ -17,7 +17,7 @@ func TestRootListsAllTopLevelCommands(t *testing.T) {
 
 	out := stdout.String()
 
-	for _, name := range []string{"conversation", "daemon", "logs", "mitm", "mcp"} {
+	for _, name := range []string{"auth", "conversation", "daemon", "logs", "mitm", "mcp"} {
 		if !strings.Contains(out, name) {
 			t.Errorf("root help missing %q:\n%s", name, out)
 		}

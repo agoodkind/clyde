@@ -12,6 +12,8 @@ type AdapterAntigravity struct {
 	Enabled bool `json:"enabled,omitempty" toml:"enabled,omitempty"`
 	// BaseURL overrides the default Code Assist API origin.
 	BaseURL string `json:"baseUrl,omitempty" toml:"base_url,omitempty"`
+	// RedirectURI overrides the loopback OAuth callback URL during login.
+	RedirectURI string `json:"redirectUri,omitempty" toml:"redirect_uri,omitempty"`
 	// CredentialsFile overrides the token file paths Clyde checks after
 	// Keychain.
 	CredentialsFile string `json:"credentialsFile,omitempty" toml:"credentials_file,omitempty"`
