@@ -61,8 +61,8 @@ func BuildGenerateContent(
 	includeThoughts bool,
 ) (GenerateContentRequest, error) {
 	var result GenerateContentRequest
-	if !strings.HasPrefix(request.Model, "gemini-") {
-		return result, invalid("Antigravity requires a Gemini model")
+	if strings.TrimSpace(request.Model) == "" {
+		return result, invalid("Antigravity requires a model name")
 	}
 
 	var system content

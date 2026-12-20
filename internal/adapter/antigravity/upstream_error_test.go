@@ -131,3 +131,80 @@ func TestParseUpstreamError(t *testing.T) {
 		)
 	}
 }
+
+func TestParseUpstreamErrorWithHeaders(t *testing.T) {
+	t.Run(
+		"integer seconds fallback",
+		func(t *testing.T) {
+			headers := http.Header{"Retry-After": []string{"7"}}
+			got := antigravity.ParseUpstreamErrorWithHeaders(
+				http.StatusTooManyRequests,
+				[]byte(
+					`{"error":{"code":429,"message":"rate limited","status":"RESOURCE_EXHAUSTED"}}`,
+				),
+				headers,
+			)
+			if got.RetryAfter != 7*time.Second {
+				t.Fatalf("RetryAfter = %v, want 7s", got.RetryAfter)
+			}
+		},
+	)
+
+	t.Run(
+		"http date fallback",
+		func(t *testing.T) {
+			target := time.Now().UTC().Add(12 * time.Second).Truncate(time.Second)
+			headers := http.Header{"Retry-After": []string{target.Format(http.TimeFormat)}}
+			got := antigravity.ParseUpstreamErrorWithHeaders(
+				http.StatusTooManyRequests,
+				[]byte(
+					`{"error":{"code":429,"message":"rate limited","status":"RESOURCE_EXHAUSTED"}}`,
+				),
+				headers,
+			)
+			if got.RetryAfter <= 0 || got.RetryAfter > 13*time.Second {
+				t.Fatalf("RetryAfter = %v, want positive delay up to 13s", got.RetryAfter)
+			}
+		},
+	)
+
+	t.Run(
+		"json retry info takes precedence",
+		func(t *testing.T) {
+			headers := http.Header{"Retry-After": []string{"30"}}
+			got := antigravity.ParseUpstreamErrorWithHeaders(
+				http.StatusTooManyRequests,
+				[]byte(
+					`{"error":{"code":429,"details":[`+
+						`{"@type":"type.googleapis.com/google.rpc.RetryInfo","retryDelay":"2s"}]}}`,
+				),
+				headers,
+			)
+			if got.RetryAfter != 2*time.Second {
+				t.Fatalf("RetryAfter = %v, want 2s", got.RetryAfter)
+			}
+		},
+	)
+
+	t.Run(
+		"invalid or non-positive header ignored",
+		func(t *testing.T) {
+			for _, value := range []string{
+				"0",
+				"-3",
+				"not-a-date",
+				time.Now().UTC().Add(-10 * time.Second).Format(http.TimeFormat),
+			} {
+				headers := http.Header{"Retry-After": []string{value}}
+				got := antigravity.ParseUpstreamErrorWithHeaders(
+					http.StatusTooManyRequests,
+					[]byte(`{"error":{"code":429,"message":"rate limited"}}`),
+					headers,
+				)
+				if got.RetryAfter != 0 {
+					t.Fatalf("Retry-After %q produced %v, want 0", value, got.RetryAfter)
+				}
+			}
+		},
+	)
+}

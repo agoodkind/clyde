@@ -10,9 +10,6 @@ import (
 )
 
 var (
-	errAntigravityRoutePattern = errors.New(
-		"antigravity wildcard match must start with gemini-",
-	)
 	errSyntheticThinkingStyle        = errors.New("must be blockquote, details, or off")
 	errPassthroughOverrideUnset      = errors.New("passthrough_override requires an override name")
 	errPassthroughOverrideUndeclared = errors.New(
@@ -797,11 +794,6 @@ func validateAdapterModelRoute(adapter AdapterConfig, index int, route AdapterMo
 			routePath,
 			route.Provider,
 		)
-	}
-
-	if route.Provider == AdapterModelProviderAntigravity &&
-		!strings.HasPrefix(route.Match, "gemini-") {
-		return fmt.Errorf("%w: %s.match", errAntigravityRoutePattern, routePath)
 	}
 
 	if err := validatePassthroughOverrideReference(

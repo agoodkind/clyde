@@ -13,12 +13,40 @@ import (
 
 	"goodkind.io/clyde/internal/adapter/provider"
 	"goodkind.io/clyde/internal/adapter/resolver"
+	"goodkind.io/clyde/internal/adapter/retry"
 	"goodkind.io/clyde/internal/clock"
 	"goodkind.io/clyde/internal/clydeingress"
 	"goodkind.io/clyde/internal/mitm/capture"
 )
 
 var errMissingAuth = errors.New("antigravity requires an OAuth credential source")
+
+const (
+	maxStreamRetries   = 2
+	maxRetryWait       = 15 * time.Second
+	initialBackoffWait = 500 * time.Millisecond
+	backoffMultiplier  = 2.0
+	backoffJitter      = 0.2
+)
+
+var defaultStreamRetryPolicy = retry.Policy{
+	Name:                     "antigravity_stream",
+	Enabled:                  true,
+	MaxAttempts:              maxStreamRetries + 1,
+	InitialDelay:             initialBackoffWait,
+	MaxDelay:                 maxRetryWait,
+	Multiplier:               backoffMultiplier,
+	JitterFraction:           backoffJitter,
+	RetryWhenResponseStarted: false,
+	Match: retry.Matchers{
+		Backends:          nil,
+		Operations:        nil,
+		Statuses:          nil,
+		ErrorClasses:      nil,
+		ErrorCodes:        nil,
+		MessageSubstrings: nil,
+	},
+}
 
 // Provider executes Gemini requests and translates the upstream response.
 type Provider struct {
@@ -201,13 +229,88 @@ func (p *Provider) Execute(
 		return result, err
 	}
 
-	response, err := p.client.Stream(ctx, token, envelope, headers)
+	response, err := p.openStream(ctx, token, envelope, headers)
 	if err != nil {
 		return result, err
 	}
 	defer response.Body.Close()
 
 	return ReadStream(ctx, response.Body, writer)
+}
+
+func (p *Provider) openStream(
+	ctx context.Context,
+	token string,
+	envelope CodeAssistEnvelope,
+	headers http.Header,
+) (*http.Response, error) {
+	var lastErr error
+
+	for attempt := range maxStreamRetries + 1 {
+		response, err := p.client.Stream(ctx, token, envelope, headers)
+		if err == nil {
+			return response, nil
+		}
+
+		lastErr = err
+
+		var upstream *UpstreamError
+		if !errors.As(err, &upstream) {
+			return nil, err
+		}
+
+		delay, shouldRetry := streamRetryDelay(attempt, upstream)
+		if !shouldRetry {
+			return nil, err
+		}
+
+		slog.DebugContext(
+			ctx,
+			"adapter.antigravity.stream_retry",
+			"attempt",
+			attempt+1,
+			"status",
+			upstream.Status,
+			"code",
+			upstream.Code,
+			"delay_ms",
+			delay.Milliseconds(),
+		)
+
+		if sleepErr := retry.Sleep(ctx, delay); sleepErr != nil {
+			slog.WarnContext(
+				ctx,
+				"adapter.antigravity.stream_retry_interrupted",
+				"attempt",
+				attempt+1,
+				"err",
+				sleepErr,
+			)
+
+			return nil, fmt.Errorf("wait for Antigravity stream retry: %w", sleepErr)
+		}
+	}
+
+	return nil, lastErr
+}
+
+func streamRetryDelay(attempt int, upstream *UpstreamError) (time.Duration, bool) {
+	if upstream == nil || !upstream.Retryable || attempt >= maxStreamRetries {
+		return 0, false
+	}
+
+	if upstream.RetryAfter > maxRetryWait {
+		return 0, false
+	}
+
+	if upstream.RetryAfter > 0 {
+		return upstream.RetryAfter, true
+	}
+
+	delay := defaultStreamRetryPolicy.DelayForAttempt(attempt+1, nil)
+	delay = min(delay, maxRetryWait)
+
+	return delay, true
 }
 
 func (p *Provider) outboundHeaders(ctx context.Context, project string) (http.Header, error) {

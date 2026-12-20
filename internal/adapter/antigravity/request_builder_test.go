@@ -139,15 +139,59 @@ func TestNewCodeAssistEnvelope(t *testing.T) {
 	}
 }
 
-func TestNewCodeAssistEnvelopeRejectsNonGeminiModel(t *testing.T) {
-	_, err := antigravity.NewCodeAssistEnvelope(
+func TestBuildGenerateContentAcceptsNonGeminiModel(t *testing.T) {
+	request := resolver.ResolvedRequest{Model: "claude-opus-5-5-high"}
+	request.OpenAI.Messages = []openai.ChatMessage{
+		{Role: "user", Content: json.RawMessage(`"hello"`)},
+	}
+
+	built, err := antigravity.BuildGenerateContent(request, false)
+	if err != nil {
+		t.Fatalf("BuildGenerateContent: %v", err)
+	}
+
+	if len(built.Contents) != 1 {
+		t.Fatalf("contents = %+v, want 1 message", built.Contents)
+	}
+}
+
+func TestBuildGenerateContentRejectsEmptyModel(t *testing.T) {
+	for _, model := range []string{"", "   "} {
+		_, err := antigravity.BuildGenerateContent(resolver.ResolvedRequest{Model: model}, false)
+		var invalid *antigravity.InvalidRequestError
+		if !errors.As(err, &invalid) {
+			t.Fatalf("model %q error = %v, want InvalidRequestError", model, err)
+		}
+	}
+}
+
+func TestNewCodeAssistEnvelopeAcceptsNonGeminiModel(t *testing.T) {
+	envelope, err := antigravity.NewCodeAssistEnvelope(
 		antigravity.GenerateContentRequest{},
 		antigravity.EnvelopeMetadata{
-			Model: "claude-opus-4",
+			Model: "claude-opus-5-5-high",
 		},
 	)
-	var invalid *antigravity.InvalidRequestError
-	if !errors.As(err, &invalid) {
-		t.Fatalf("error = %v, want InvalidRequestError", err)
+	if err != nil {
+		t.Fatalf("NewCodeAssistEnvelope: %v", err)
+	}
+
+	if envelope.Model != "claude-opus-5-5-high" {
+		t.Fatalf("envelope.Model = %q, want claude-opus-5-5-high", envelope.Model)
+	}
+}
+
+func TestNewCodeAssistEnvelopeRejectsEmptyModel(t *testing.T) {
+	for _, model := range []string{"", "   "} {
+		_, err := antigravity.NewCodeAssistEnvelope(
+			antigravity.GenerateContentRequest{},
+			antigravity.EnvelopeMetadata{
+				Model: model,
+			},
+		)
+		var invalid *antigravity.InvalidRequestError
+		if !errors.As(err, &invalid) {
+			t.Fatalf("model %q error = %v, want InvalidRequestError", model, err)
+		}
 	}
 }
