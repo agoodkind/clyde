@@ -403,6 +403,8 @@ func renderPolicyForEvent(kind EventKind) string {
 		return "tool_call_delta"
 	case EventAssistantTextDelta, EventAssistantRefusalDelta:
 		return "content_delta"
+	case EventReplayMetadata:
+		return "replay_metadata"
 	}
 
 	return "content_delta"
