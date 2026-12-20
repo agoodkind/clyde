@@ -21,6 +21,7 @@ import (
 	"goodkind.io/clyde/internal/adapter/replay"
 	adapterresolver "goodkind.io/clyde/internal/adapter/resolver"
 	"goodkind.io/clyde/internal/agentgateaction"
+	"goodkind.io/clyde/internal/authprofile"
 	"goodkind.io/clyde/internal/clock"
 	"goodkind.io/clyde/internal/compactiondeclaration"
 	"goodkind.io/clyde/internal/config"
@@ -863,23 +864,15 @@ func getAuth(
 	cfg *config.Config,
 	log *slog.Logger,
 ) func(adapterresolver.ProviderID) adapterprovider.AuthLookup {
-	var antigravityAuth adapterprovider.AuthLookup
-	if cfg.Adapter.Antigravity.Enabled {
-		manager, err := newAntigravityAuth(cfg.Adapter.Antigravity)
-		if err != nil {
-			antigravityAuth = unavailableProviderAuth{err: err}
-		} else {
-			antigravityAuth = manager
-		}
-	}
-
-	return func(provider adapterresolver.ProviderID) adapterprovider.AuthLookup {
-		switch provider {
-		case adapterresolver.ProviderUnknown:
-			return nil
-		case adapterresolver.ProviderAnthropic:
-			return anthropic.NewAuthManager(cfg.Adapter.Anthropic.OAuth, "")
-		case adapterresolver.ProviderCodex:
+	loaders := map[authprofile.ProviderKey]authprofile.ProfileLoader{
+		authprofile.ProviderKey(adapterresolver.ProviderAnthropic): func(
+			authprofile.ProfileID,
+		) (authprofile.TokenSource, error) {
+			return anthropic.NewAuthManager(cfg.Adapter.Anthropic.OAuth, ""), nil
+		},
+		authprofile.ProviderKey(adapterresolver.ProviderCodex): func(
+			authprofile.ProfileID,
+		) (authprofile.TokenSource, error) {
 			return adaptercodex.NewAuthManager(
 				cfg.Adapter.Codex.AuthFile,
 				adaptercodex.AuthManagerOptions{
@@ -888,14 +881,52 @@ func getAuth(
 					Now:        nil,
 					RefreshURL: "",
 				},
-			)
-		case adapterresolver.ProviderAntigravity:
-			return antigravityAuth
-		case adapter.BackendClaude, adapter.BackendPassthroughOverride:
-			fallthrough
-		default:
+			), nil
+		},
+	}
+	if cfg.Adapter.Antigravity.Enabled {
+		var antigravityAuth authprofile.TokenSource
+		manager, err := newAntigravityAuth(cfg.Adapter.Antigravity)
+		if err != nil {
+			// Retain the failing auth source so requests report the setup error
+			// instead of retrying broken static configuration.
+			antigravityAuth = unavailableProviderAuth{err: err}
+		} else {
+			antigravityAuth = manager
+		}
+
+		loaders[authprofile.ProviderKey(adapterresolver.ProviderAntigravity)] = func(
+			authprofile.ProfileID,
+		) (authprofile.TokenSource, error) {
+			return antigravityAuth, nil
+		}
+	}
+
+	dispatcher, err := authprofile.NewDispatcher(authprofile.DispatcherOptions{
+		Loaders:    loaders,
+		PortLogins: nil,
+	})
+	if err != nil {
+		log.Warn(
+			"daemon.authprofile.dispatcher_init_failed",
+			"concern",
+			"process.daemon.lifecycle",
+			"err",
+			err,
+		)
+
+		return func(adapterresolver.ProviderID) adapterprovider.AuthLookup {
 			return nil
 		}
+	}
+
+	return func(provider adapterresolver.ProviderID) adapterprovider.AuthLookup {
+		scoped := dispatcher.ProviderAuth(authprofile.ProviderKey(provider.String()))
+		if scoped == nil {
+			return nil
+		}
+
+		return scoped
 	}
 }
 

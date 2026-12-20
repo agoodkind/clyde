@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"goodkind.io/clyde/internal/authprofile"
 	"goodkind.io/clyde/internal/config"
 	"goodkind.io/clyde/internal/livetrack"
 )
@@ -298,4 +299,76 @@ func TestIngressContextCancelCloserClose(t *testing.T) {
 	}
 
 	cancel()
+}
+
+// TestStartOnListenersStampsAcceptedIngressPortInContext verifies that each
+// listener bound through StartOnListeners records its accepted local TCP port
+// on the request context via authprofile.WithIngressPort.
+func TestStartOnListenersStampsAcceptedIngressPortInContext(t *testing.T) {
+	srv, _ := newTestServer(t)
+
+	gotPortCh := make(chan int, 2)
+	srv.mux.HandleFunc(
+		"/_test_port",
+		func(w http.ResponseWriter, r *http.Request) {
+			port, ok := authprofile.IngressPortFromContext(r.Context())
+			if !ok {
+				w.WriteHeader(http.StatusInternalServerError)
+
+				return
+			}
+
+			gotPortCh <- port
+			w.WriteHeader(http.StatusOK)
+		},
+	)
+
+	firstListener, err := net.Listen("tcp", "[::1]:0")
+	if err != nil {
+		t.Fatalf("listen first: %v", err)
+	}
+
+	secondListener, err := net.Listen("tcp", "[::1]:0")
+	if err != nil {
+		_ = firstListener.Close()
+		t.Fatalf("listen second: %v", err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	srvDone := make(chan error, 1)
+	go func() {
+		srvDone <- srv.StartOnListeners(ctx, firstListener, secondListener)
+	}()
+	t.Cleanup(func() {
+		srv.DisableKeepAlives()
+		cancel()
+		select {
+		case err := <-srvDone:
+			if err != nil {
+				t.Errorf("StartOnListeners exit: %v", err)
+			}
+		case <-time.After(5 * time.Second):
+			t.Error("StartOnListeners did not stop")
+		}
+	})
+
+	client := &http.Client{Transport: &http.Transport{DisableKeepAlives: true}}
+
+	for _, listener := range []net.Listener{firstListener, secondListener} {
+		wantPort := listener.Addr().(*net.TCPAddr).Port
+		resp, err := client.Get("http://" + listener.Addr().String() + "/_test_port")
+		if err != nil {
+			t.Fatalf("GET %s: %v", listener.Addr(), err)
+		}
+
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("status = %d, want 200", resp.StatusCode)
+		}
+
+		gotPort := <-gotPortCh
+		if gotPort != wantPort {
+			t.Fatalf("IngressPortFromContext = %d, want %d", gotPort, wantPort)
+		}
+	}
 }
