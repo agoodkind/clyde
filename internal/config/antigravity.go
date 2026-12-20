@@ -87,6 +87,23 @@ func (cfg AdapterAntigravity) ResolvedBaseURL() string {
 
 // AdapterAntigravityReasoning configures the reasoning content of the response.
 type AdapterAntigravityReasoning struct {
-	// IncludeThoughts requests the model's reasoning text in the response.
-	IncludeThoughts bool `json:"includeThoughts,omitempty" toml:"include_thoughts,omitempty"`
+	// IncludeThoughts requests plaintext reasoning text. Omitting this field
+	// defaults to true so OpenAI endpoints expose readable thinking text.
+	IncludeThoughts *bool `json:"includeThoughts,omitempty" toml:"include_thoughts,omitempty"`
+}
+
+// ResolvedIncludeThoughts reports whether Antigravity requests plaintext
+// reasoning text.
+//
+// Omitting include_thoughts enables plaintext reasoning by default so OpenAI
+// chat and Responses endpoints expose readable thinking text.
+//
+// Results:
+//   - enabled: true when unset, or the explicit configured boolean value.
+func (cfg AdapterAntigravityReasoning) ResolvedIncludeThoughts() bool {
+	if cfg.IncludeThoughts == nil {
+		return true
+	}
+
+	return *cfg.IncludeThoughts
 }
