@@ -52,6 +52,9 @@ the running adapter and its inbound token.
 
 ## Resolve a model
 
+The [Antigravity backend](antigravity.md) serves Gemini models through the
+OpenAI-compatible adapter.
+
 Clyde resolves one model request across the Cursor, generic OpenAI-compatible,
 and native Anthropic ingress surfaces. Each route rule names the surfaces where
 its claim applies.

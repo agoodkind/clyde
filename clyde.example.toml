@@ -94,6 +94,13 @@ provider = "anthropic"
 wire_model_policy = "preserve"
 capability_policy = "passthrough"
 
+# [[adapter.model_routes]]
+# match = "gemini-*"
+# surfaces = ["cursor", "openai"]
+# provider = "antigravity"
+# wire_model_policy = "preserve"
+# capability_policy = "passthrough"
+
 # ============================================================================
 # Provider settings
 # ============================================================================

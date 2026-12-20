@@ -21,6 +21,7 @@ Shape knowledge stays in these packages and never moves above them into the gene
 
 - Claude transcript parsing, credentials, and MITM identity stay in `internal/providers/claude`. Anthropic Messages types, thinking blocks, OAuth, and error envelopes stay in `internal/adapter/anthropic`.
 - Codex websocket, Responses, and tool handlers stay in `internal/adapter/codex`. Rollout artifacts stay in `internal/providers/codex`.
+- Antigravity Code Assist requests and responses stay in `internal/adapter/antigravity`. Antigravity login storage stays in `internal/providers/antigravity`.
 - Cursor generation ids, BYOK ingress quirks, and workspace identity stay in `internal/adapter/cursor`. Cursor conversation stores stay in `internal/providers/cursor`.
 - Zed threads stay in `internal/providers/zed`. Copilot conversations stay in `internal/providers/copilot`.
 - OpenAI-compatible chat and Responses envelopes stay in `internal/adapter/openai`. That package is the route-family wire, not a place to dump vendor UX.
