@@ -135,6 +135,7 @@ include_thoughts = true
 	}
 
 	got := cfg.Adapter.Antigravity
+	wantIncludeThoughts := true
 	want := AdapterAntigravity{
 		Enabled:         true,
 		BaseURL:         "",
@@ -144,10 +145,28 @@ include_thoughts = true
 		ClientVersion:   "1.2.3",
 		ClientID:        "fixture-client",
 		ClientSecretEnv: "CLYDE_TEST_ANTIGRAVITY_CLIENT_SECRET",
-		Reasoning:       AdapterAntigravityReasoning{IncludeThoughts: true},
+		Reasoning:       AdapterAntigravityReasoning{IncludeThoughts: &wantIncludeThoughts},
 	}
+	if got.Reasoning.IncludeThoughts == nil ||
+		*got.Reasoning.IncludeThoughts != *want.Reasoning.IncludeThoughts ||
+		!got.Reasoning.ResolvedIncludeThoughts() {
+		t.Fatalf("IncludeThoughts = %v, want true", got.Reasoning.IncludeThoughts)
+	}
+
+	got.Reasoning.IncludeThoughts = nil
+	want.Reasoning.IncludeThoughts = nil
 	if got != want {
 		t.Fatalf("Antigravity config = %+v, want %+v", got, want)
+	}
+
+	if !got.Reasoning.ResolvedIncludeThoughts() {
+		t.Fatal("ResolvedIncludeThoughts() with nil value = false, want true")
+	}
+
+	wantFalse := false
+	disabledReasoning := AdapterAntigravityReasoning{IncludeThoughts: &wantFalse}
+	if disabledReasoning.ResolvedIncludeThoughts() {
+		t.Fatal("ResolvedIncludeThoughts() with false value = true, want false")
 	}
 
 	clientID, secret, err := got.ResolveOAuthClient()

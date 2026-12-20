@@ -64,6 +64,11 @@ replays the matching reply. The client receives the function call and its
 arguments. The signature remains in Clyde's replay store. Reasoning from
 another provider remains plain text.
 
+Clyde sets `include_thoughts` under `[adapter.antigravity.reasoning]` to
+`true` by default so Code Assist returns plaintext thought parts for OpenAI
+chat and Responses endpoints. Set `include_thoughts = false` to omit
+plaintext thought text.
+
 ## Wire baseline
 
 Clyde's MITM proxy intercepts native Code Assist requests to

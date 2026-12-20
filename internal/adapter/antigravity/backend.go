@@ -105,7 +105,7 @@ func NewProvider(deps provider.Deps, options ...ProviderOption) (*Provider, erro
 		captureStore:      captureStore,
 		wireBaseline:      NewWireBaselineLoader(),
 		now:               now,
-		includeThoughts:   settings.Reasoning.IncludeThoughts,
+		includeThoughts:   settings.Reasoning.ResolvedIncludeThoughts(),
 	}
 	instance.projects = NewProjectManager(ProjectManagerOptions{
 		HTTPClient: client.httpClient,
