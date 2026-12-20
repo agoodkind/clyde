@@ -62,6 +62,11 @@ enabled = true
 [adapter.codex]
 enabled = true
 
+# [adapter.antigravity]
+# enabled = true
+# client_id_file = "secrets/google-client-id"
+# client_secret_file = "secrets/google-client-secret"
+
 # ============================================================================
 # Model routing
 # ============================================================================

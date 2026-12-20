@@ -19,6 +19,7 @@ import (
 	"goodkind.io/clyde/internal/deploy"
 	"goodkind.io/clyde/internal/homedir"
 	"goodkind.io/clyde/internal/mitm/capture"
+	antigravityoauthcredentials "goodkind.io/clyde/internal/providers/antigravity/oauthcredentials"
 	"goodkind.io/clyde/internal/providers/claude/oauthcredentials"
 	codexstore "goodkind.io/clyde/internal/providers/codex/store"
 	cursorstore "goodkind.io/clyde/internal/providers/cursor/store"
@@ -35,6 +36,8 @@ type resetTarget struct {
 	RemoveTree     bool
 	AllowProtected bool
 }
+
+var errProtectedCredentialReset = errors.New("reset target overlaps protected credential data")
 
 // HardResetScope names one Clyde-owned local data group.
 type HardResetScope string
@@ -628,6 +631,10 @@ func validateResetTarget(ctx context.Context, target resetTarget, cfg *config.Co
 		return err
 	}
 
+	if err := validateResetCredentialPaths(target.Path, resolvedTarget, cfg); err != nil {
+		return err
+	}
+
 	if target.AllowProtected {
 		return nil
 	}
@@ -698,6 +705,69 @@ func resetProtectedFiles(cfg *config.Config) []string {
 	}
 
 	return protected
+}
+
+func validateResetCredentialPaths(target, resolvedTarget string, cfg *config.Config) error {
+	if cfg == nil {
+		return nil
+	}
+
+	paths, err := resetProtectedCredentialFiles(cfg)
+	if err != nil {
+		return err
+	}
+
+	for _, path := range paths {
+		if path == "" {
+			continue
+		}
+
+		resolved, err := resolvedResetPath(homedir.Expand(path))
+		if err != nil {
+			return err
+		}
+
+		if resolved == resolvedTarget ||
+			withinResetRoot(resolved, resolvedTarget) ||
+			withinResetRoot(resolvedTarget, resolved) {
+			slog.Warn("daemon.hard_reset.credential_overlap", "concern", "process.daemon.lifecycle")
+
+			return fmt.Errorf("%w: %s", errProtectedCredentialReset, target)
+		}
+	}
+
+	return nil
+}
+
+func resetProtectedCredentialFiles(cfg *config.Config) ([]string, error) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		wrapped := fmt.Errorf("resolve Antigravity credential home directory: %w", err)
+		slog.Warn(
+			"daemon.hard_reset.credential_home_failed",
+			"concern",
+			"process.daemon.lifecycle",
+			"err",
+			wrapped,
+		)
+
+		return nil, wrapped
+	}
+
+	paths := []string{
+		filepath.Join(home, antigravityoauthcredentials.CLITokenFile),
+		filepath.Join(home, antigravityoauthcredentials.DesktopTokenFile),
+		homedir.Expand(cfg.Adapter.Antigravity.CredentialsFile),
+	}
+	if path := cfg.Adapter.Antigravity.ClientIDFile; path != nil {
+		paths = append(paths, *path)
+	}
+
+	if path := cfg.Adapter.Antigravity.ClientSecretFile; path != nil {
+		paths = append(paths, *path)
+	}
+
+	return paths, nil
 }
 
 func resolvedResetPath(path string) (_ string, err error) {

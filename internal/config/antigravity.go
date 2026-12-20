@@ -1,0 +1,90 @@
+package config
+
+import (
+	"strings"
+)
+
+const defaultAntigravityBaseURL = "https://daily-cloudcode-pa.googleapis.com"
+
+// AdapterAntigravity configures the Antigravity backend.
+type AdapterAntigravity struct {
+	// Enabled allows model declarations and routes to select Antigravity.
+	Enabled bool `json:"enabled,omitempty" toml:"enabled,omitempty"`
+	// BaseURL overrides the default Code Assist API origin.
+	BaseURL string `json:"baseUrl,omitempty" toml:"base_url,omitempty"`
+	// CredentialsFile overrides the token file paths Clyde checks after
+	// Keychain.
+	CredentialsFile string `json:"credentialsFile,omitempty" toml:"credentials_file,omitempty"`
+	// Project overrides project discovery.
+	Project string `json:"project,omitempty" toml:"project,omitempty"`
+	// ClientVersion supplies the version when the local Antigravity app is absent.
+	ClientVersion string `json:"clientVersion,omitempty" toml:"client_version,omitempty"`
+	// ClientID supplies a literal Google OAuth client ID from local configuration.
+	ClientID string `json:"clientId,omitempty" toml:"client_id,omitempty"`
+	// ClientIDEnv identifies the environment variable with the OAuth client ID.
+	ClientIDEnv string `json:"clientIdEnv,omitempty" toml:"client_id_env,omitempty"`
+	// ClientIDFile identifies a file with the OAuth client ID.
+	ClientIDFile *string `json:"clientIdFile,omitempty" toml:"client_id_file,omitempty"`
+	// ClientSecret supplies a literal from the local configuration.
+	ClientSecret string `json:"-" toml:"client_secret,omitempty"`
+	// ClientSecretEnv identifies the environment variable with the secret.
+	ClientSecretEnv string `json:"clientSecretEnv,omitempty" toml:"client_secret_env,omitempty"`
+	// ClientSecretFile identifies a file with the client secret.
+	ClientSecretFile *string `json:"clientSecretFile,omitempty" toml:"client_secret_file,omitempty"`
+	// Reasoning controls whether Clyde requests reasoning text.
+	Reasoning AdapterAntigravityReasoning `json:"reasoning,omitzero" toml:"reasoning,omitempty"`
+}
+
+// ResolveOAuthClient reads the configured Google OAuth client values.
+//
+// Configuration must supply one client ID source and one client secret source.
+//
+// Results:
+//   - client ID and secret: trimmed OAuth client credentials.
+//   - error: missing source, conflicting sources, or unreadable secret file.
+func (cfg AdapterAntigravity) ResolveOAuthClient() (string, string, error) {
+	clientID, err := resolveCredentialSources(
+		"adapter.antigravity.client_id",
+		strings.TrimSpace(cfg.ClientID),
+		cfg.ClientIDEnv,
+		cfg.ClientIDFile,
+		true,
+	)
+	if err != nil {
+		return "", "", err
+	}
+
+	secret, err := resolveCredentialSources(
+		"adapter.antigravity.client_secret",
+		strings.TrimSpace(cfg.ClientSecret),
+		cfg.ClientSecretEnv,
+		cfg.ClientSecretFile,
+		true,
+	)
+	if err != nil {
+		return "", "", err
+	}
+
+	return clientID, secret, nil
+}
+
+// ResolvedBaseURL returns the configured Code Assist origin or default.
+//
+// An empty BaseURL selects the default Code Assist endpoint.
+//
+// Results:
+//   - configured URL: returned when BaseURL has a non-empty value.
+//   - default URL: https://daily-cloudcode-pa.googleapis.com when empty.
+func (cfg AdapterAntigravity) ResolvedBaseURL() string {
+	if cfg.BaseURL == "" {
+		return defaultAntigravityBaseURL
+	}
+
+	return cfg.BaseURL
+}
+
+// AdapterAntigravityReasoning configures the reasoning content of the response.
+type AdapterAntigravityReasoning struct {
+	// IncludeThoughts requests the model's reasoning text in the response.
+	IncludeThoughts bool `json:"includeThoughts,omitempty" toml:"include_thoughts,omitempty"`
+}
