@@ -915,7 +915,14 @@ func newAntigravityAuth(
 		return nil, fmt.Errorf("resolve Antigravity OAuth client settings: %w", err)
 	}
 
-	source, err := antigravityoauthcredentials.NewSource(settings.CredentialsFile)
+	source, err := antigravityoauthcredentials.NewSourceWithOptions(
+		antigravityoauthcredentials.SourceOptions{
+			ConfiguredFile: settings.CredentialsFile,
+			Platform:       "",
+			StateDir:       config.DefaultStateDir(),
+			ClientID:       clientID,
+		},
+	)
 	if err != nil {
 		slog.Warn(
 			"daemon.antigravity.credential_source_failed",

@@ -190,6 +190,18 @@ func TestHardResetProtectsConfiguredAntigravityCredentialFile(t *testing.T) {
 	}
 }
 
+func TestHardResetProtectsManagedAntigravityTokenFile(t *testing.T) {
+	resetTestRoots(t)
+	state := config.DefaultStateDir()
+	managedPath := filepath.Join(state, "antigravity", "oauth-token.json")
+	cfg := config.NewConfigWithDefaults()
+	target := resetLogTarget(filepath.Dir(managedPath), state, true)
+	if err := validateResetTarget(t.Context(), target, cfg); err == nil ||
+		!strings.Contains(err.Error(), "protected") {
+		t.Fatalf("validateResetTarget error = %v, want protected managed token rejection", err)
+	}
+}
+
 func TestHardResetRejectsProtectedTargetsBeforeServiceRemoval(t *testing.T) {
 	root := resetTestRoots(t)
 

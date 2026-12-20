@@ -53,6 +53,14 @@ type Source struct {
 
 var _ antigravity.CredentialSource = (*Source)(nil)
 
+// SourceOptions configures ordered Antigravity credential lookup.
+type SourceOptions struct {
+	ConfiguredFile string
+	Platform       string
+	StateDir       string
+	ClientID       string
+}
+
 // NewSource resolves the local Keychain and token file locations.
 //
 // On macOS, the source checks Keychain before reading local token files.
@@ -73,11 +81,38 @@ func NewSource(configuredFile string) (*Source, error) {
 //   - source: ordered credential reader for the requested platform.
 //   - error: home directory lookup failed for default or tilde paths.
 func NewSourceWithPlatform(configuredFile string, platform string) (*Source, error) {
+	return NewSourceWithOptions(SourceOptions{
+		ConfiguredFile: configuredFile,
+		Platform:       platform,
+		StateDir:       "",
+		ClientID:       "",
+	})
+}
+
+// NewSourceWithOptions resolves Clyde-managed, Keychain, and file stores.
+//
+// When a state directory is provided, Clyde checks its own managed token
+// file before reading Keychain or provider-owned token files.
+//
+// Results:
+//   - source: ordered credential reader honoring configured precedence.
+//   - error: home directory lookup failed for default or tilde paths.
+func NewSourceWithOptions(options SourceOptions) (*Source, error) {
+	platform := strings.TrimSpace(options.Platform)
+	if platform == "" {
+		platform = runtime.GOOS
+	}
+
 	var stores []Store
+	if strings.TrimSpace(options.StateDir) != "" {
+		stores = append(stores, NewManagedStore(options.StateDir, options.ClientID))
+	}
+
 	if platform == "darwin" {
 		stores = append(stores, keychainStore{run: runSecurity})
 	}
 
+	configuredFile := options.ConfiguredFile
 	if configuredFile != "" && configuredFile != "~" && !strings.HasPrefix(configuredFile, "~/") {
 		stores = append(stores, fileStore{path: filepath.Clean(configuredFile)})
 
@@ -222,11 +257,41 @@ func ReadCandidates(ctx context.Context, stores []Store) (*Document, string, err
 	return nil, "", errMissingCredentials
 }
 
+// Inspect returns the first available Antigravity login document and label.
+//
+// Callers use this method to report credential status without exposing
+// secret token values.
+//
+// Results:
+//   - document and location: parsed login payload and matching store label.
+//   - error: missing login, canceled context, or unreadable payload.
+func (s *Source) Inspect(ctx context.Context) (*Document, string, error) {
+	document, source, err := ReadCandidates(ctx, s.stores)
+	if err != nil {
+		wrapped := fmt.Errorf("inspect Antigravity credential source: %w", err)
+		slog.WarnContext(
+			ctx,
+			"antigravity.credential_source.inspect_failed",
+			"concern",
+			"adapter.providers.antigravity.oauth",
+			"err",
+			wrapped,
+		)
+
+		return nil, "", wrapped
+	}
+
+	return document, source, nil
+}
+
 // Document is the stored Antigravity OAuth login.
 type Document struct {
-	Token      *Token `json:"token"`
-	AuthMethod string `json:"auth_method"`
-	IDToken    string `json:"id_token"`
+	Token          *Token `json:"token"`
+	AuthMethod     string `json:"auth_method"`
+	IDToken        string `json:"id_token,omitempty"`
+	ClientIDSHA256 string `json:"client_id_sha256,omitempty"`
+	Email          string `json:"email,omitempty"`
+	ProjectID      string `json:"project_id,omitempty"`
 }
 
 // Token is the stored OAuth access and refresh token pair.

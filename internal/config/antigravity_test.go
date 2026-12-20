@@ -123,6 +123,7 @@ client_secret_env = "CLYDE_TEST_ANTIGRAVITY_CLIENT_SECRET"
 credentials_file = "/example/token"
 project = "example-project"
 client_version = "1.2.3"
+redirect_uri = "http://localhost:51121/oauth-callback"
 
 [adapter.antigravity.reasoning]
 include_thoughts = true
@@ -137,6 +138,7 @@ include_thoughts = true
 	want := AdapterAntigravity{
 		Enabled:         true,
 		BaseURL:         "",
+		RedirectURI:     "http://localhost:51121/oauth-callback",
 		CredentialsFile: "/example/token",
 		Project:         "example-project",
 		ClientVersion:   "1.2.3",

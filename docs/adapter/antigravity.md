@@ -9,10 +9,27 @@ IDs that do not have an advertised catalog entry.
 
 ## Login and project
 
-Clyde reads the existing Antigravity login from Keychain on macOS. If the
-item is absent, Clyde checks the configured credential file or the default
-Antigravity token files. Clyde refreshes access tokens in memory. It leaves
-the original login unchanged.
+Clyde checks its own managed token file before reading provider-owned logins.
+The managed file path is `$XDG_STATE_HOME/clyde/antigravity/oauth-token.json`.
+When configuration supplies a client ID, Clyde verifies `client_id_sha256` in
+that file before using the stored tokens.
+
+If Clyde's managed token file is absent or does not match the configured
+client ID, Clyde checks Keychain item `agy-auth` on macOS. If Keychain omits
+that item, Clyde checks `credentials_file` or the default Antigravity token
+files. Clyde refreshes access tokens in memory and leaves provider-owned
+logins unchanged.
+
+| Command | Flags | Behavior |
+| --- | --- | --- |
+| `clyde auth antigravity login` | `--callback-port` (default `51121`, `0` for ephemeral), `--no-browser` | Opens Google OAuth consent, exchanges the authorization code, verifies Code Assist onboarding, and saves tokens |
+| `clyde auth antigravity status` | none | Reports credential source, account email, project ID, and token expiry without printing secret values |
+| `clyde auth antigravity logout` | none | Deletes Clyde's managed token file and leaves Keychain and `~/.gemini` files unchanged |
+
+By default, browser sign-in binds `http://localhost:51121/oauth-callback`.
+Setting `redirect_uri` under `[adapter.antigravity]` overrides that callback
+URL. Passing `--no-browser` prints the consent URL and reads a pasted redirect
+URL or authorization code from standard input.
 
 Clyde reads one OAuth client ID source and one OAuth client secret source
 from `[adapter.antigravity]`.
