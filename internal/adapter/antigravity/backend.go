@@ -22,12 +22,15 @@ var errMissingAuth = errors.New("antigravity requires an OAuth credential source
 
 // Provider executes Gemini requests and translates the upstream response.
 type Provider struct {
-	auth            provider.AuthLookup
-	client          *Client
-	projects        *ProjectManager
-	versions        *VersionResolver
-	now             func() time.Time
-	includeThoughts bool
+	auth              provider.AuthLookup
+	client            *Client
+	projects          *ProjectManager
+	versions          *VersionResolver
+	configuredVersion string
+	captureStore      *capture.Store
+	wireBaseline      *WireBaselineLoader
+	now               func() time.Time
+	includeThoughts   bool
 }
 
 var _ provider.Provider = (*Provider)(nil)
@@ -94,12 +97,15 @@ func NewProvider(deps provider.Deps, options ...ProviderOption) (*Provider, erro
 	})
 
 	instance := &Provider{
-		auth:            deps.Auth,
-		client:          client,
-		projects:        nil,
-		versions:        versions,
-		now:             now,
-		includeThoughts: settings.Reasoning.IncludeThoughts,
+		auth:              deps.Auth,
+		client:            client,
+		projects:          nil,
+		versions:          versions,
+		configuredVersion: strings.TrimSpace(settings.ClientVersion),
+		captureStore:      captureStore,
+		wireBaseline:      NewWireBaselineLoader(),
+		now:               now,
+		includeThoughts:   settings.Reasoning.IncludeThoughts,
 	}
 	instance.projects = NewProjectManager(ProjectManagerOptions{
 		HTTPClient: client.httpClient,
@@ -204,7 +210,7 @@ func (p *Provider) Execute(
 	return ReadStream(ctx, response.Body, writer)
 }
 
-func (p *Provider) outboundHeaders(ctx context.Context, _ string) (http.Header, error) {
+func (p *Provider) outboundHeaders(ctx context.Context, project string) (http.Header, error) {
 	version, err := p.versions.Resolve(ctx)
 	if err != nil {
 		slog.WarnContext(ctx, "adapter.antigravity.client_version_failed", "err", err)
@@ -212,7 +218,24 @@ func (p *Provider) outboundHeaders(ctx context.Context, _ string) (http.Header, 
 		return nil, fmt.Errorf("resolve Antigravity client version: %w", err)
 	}
 
-	return CodeAssistHeaders(ClientUserAgent(version)), nil
+	if p.configuredVersion != "" || p.wireBaseline == nil || p.captureStore == nil {
+		return CodeAssistHeaders(ClientUserAgent(version)), nil
+	}
+
+	return p.resolveBaselineHeaders(ctx, version, project), nil
+}
+
+func (p *Provider) resolveBaselineHeaders(
+	ctx context.Context,
+	version string,
+	project string,
+) http.Header {
+	identity, err := p.wireBaseline.Load(ctx, p.captureStore)
+	if err != nil {
+		return CodeAssistHeaders(ClientUserAgent(version))
+	}
+
+	return mergeWireIdentityHeaders(identity, version, project)
 }
 
 func (p *Provider) authorization(ctx context.Context) (string, string, error) {

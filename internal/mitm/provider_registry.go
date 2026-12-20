@@ -26,6 +26,8 @@ const (
 	ProviderIDCursor ProviderID = ProviderID(providerid.ProviderCursor)
 	// ProviderIDConductor identifies Conductor MITM traffic.
 	ProviderIDConductor ProviderID = ProviderID(providerid.ProviderConductor)
+	// ProviderIDAntigravity identifies Antigravity/Gemini Code Assist MITM traffic.
+	ProviderIDAntigravity ProviderID = ProviderID(providerid.ProviderGemini)
 )
 
 // String returns the stable provider label used in capture logs.

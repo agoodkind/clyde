@@ -23,6 +23,8 @@ const (
 	driftUpstreamClaudeCode driftUpstreamName = "claude-code"
 	// driftUpstreamCodexCLI is the drift slug for the codex provider.
 	driftUpstreamCodexCLI driftUpstreamName = "codex-cli"
+	// driftUpstreamAntigravity is the drift slug for Antigravity Code Assist.
+	driftUpstreamAntigravity driftUpstreamName = "antigravity"
 )
 
 // driftProviderFamily is the typed routed-provider label the drift writer maps
@@ -31,8 +33,10 @@ const (
 type driftProviderFamily string
 
 const (
-	driftProviderClaude driftProviderFamily = "claude"
-	driftProviderCodex  driftProviderFamily = "codex"
+	driftProviderClaude      driftProviderFamily = "claude"
+	driftProviderCodex       driftProviderFamily = "codex"
+	driftProviderGemini      driftProviderFamily = "gemini"
+	driftProviderAntigravity driftProviderFamily = "antigravity"
 )
 
 // driftUpstreamForProvider maps a routed provider family to its drift-upstream
@@ -45,6 +49,8 @@ func driftUpstreamForProvider(provider string) (driftUpstreamName, bool) {
 		return driftUpstreamClaudeCode, true
 	case driftProviderCodex:
 		return driftUpstreamCodexCLI, true
+	case driftProviderGemini, driftProviderAntigravity:
+		return driftUpstreamAntigravity, true
 	}
 
 	return "", false

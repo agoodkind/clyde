@@ -63,3 +63,18 @@ stores the signature with that call and restores it when the client
 replays the matching reply. The client receives the function call and its
 arguments. The signature remains in Clyde's replay store. Reasoning from
 another provider remains plain text.
+
+## Wire baseline
+
+Clyde's MITM proxy intercepts native Code Assist requests to
+`daily-cloudcode-pa.googleapis.com` and `cloudcode-pa.googleapis.com` under
+the `antigravity` drift upstream. On startup, the daemon seeds an initial
+`antigravity` baseline when the capture store does not contain one.
+
+When `client_version` is unset, the Antigravity adapter replays the learned
+`User-Agent`, `X-Goog-Api-Client`, and `Client-Metadata` headers from that
+baseline. Clyde omits `X-Goog-User-Project` on shared consumer projects such
+as `aicode-consumers`. When the Antigravity Hub manifest reports a newer
+version than the stored baseline, Clyde uses the newer Hub version. Run
+`clyde mitm baseline seed --upstream antigravity` to rebuild the baseline
+from captured shapes on demand.

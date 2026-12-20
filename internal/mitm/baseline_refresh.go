@@ -465,6 +465,8 @@ func ProviderForUpstream(upstream string) string {
 		return "claude"
 	case strings.HasPrefix(name, "codex-"):
 		return "codex"
+	case name == "antigravity" || strings.HasPrefix(name, "antigravity-"):
+		return "gemini"
 	}
 
 	return ""

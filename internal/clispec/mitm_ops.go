@@ -236,7 +236,7 @@ func mitmBaselineSeedOp() Operation[mitmBaselineSeedInput, mitmBaselineSeedPaylo
 		Params: []Param[mitmBaselineSeedInput]{
 			StringParam(
 				"upstream",
-				"Upstream name, e.g. claude-code or codex-cli.",
+				"Upstream name, e.g. claude-code, codex-cli, or antigravity.",
 				"",
 				true,
 				func(in *mitmBaselineSeedInput, v string) { in.Upstream = v },

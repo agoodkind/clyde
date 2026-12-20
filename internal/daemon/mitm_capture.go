@@ -12,6 +12,7 @@ import (
 	"goodkind.io/clyde/internal/config"
 	"goodkind.io/clyde/internal/mitm"
 	"goodkind.io/clyde/internal/mitm/capture"
+	antigravitymitm "goodkind.io/clyde/internal/providers/antigravity/mitmcontrib"
 	claudemitm "goodkind.io/clyde/internal/providers/claude/mitmcontrib"
 	"goodkind.io/clyde/internal/wireseed"
 )
@@ -98,6 +99,7 @@ func openCaptureWriter(
 func seedBuiltinBaselines(ctx context.Context, store *capture.Store, log *slog.Logger) {
 	seeds := wireseed.Registry{}
 	seeds.Register(claudemitm.WireSeed)
+	seeds.Register(antigravitymitm.WireSeed)
 
 	if err := mitm.SeedBuiltinBaselines(ctx, store, seeds.Seeds()); err != nil {
 		log.WarnContext(
