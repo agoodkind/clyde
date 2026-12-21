@@ -78,9 +78,10 @@ type CatalogTruncationPolicy struct {
 // while MaxContextWindow retains the advertised ceiling. Websocket preference
 // is enabled only for Codex backend entries when mode.WebsocketEnabled is true.
 //
-//	catalog := codex.BuildModelsCatalog(entries, codex.CapabilityMode{WebsocketEnabled: true})
-//	// Returns ModelsCatalogResponse{Models: []CatalogModel{...}} ready for JSON marshaling.
-//	data, err := json.Marshal(catalog)
+// For example, the catalog includes these fields for Carbon with a
+// 262,144-token context window and medium reasoning effort by default.
+//
+//	{"slug":"Carbon","context_window":262144,"default_reasoning_level":"medium"}
 func BuildModelsCatalog(
 	entries []adaptermodel.ResolvedAlias,
 	mode CapabilityMode,
