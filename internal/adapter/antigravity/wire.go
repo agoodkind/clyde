@@ -1,6 +1,11 @@
 package antigravity
 
-import "encoding/json"
+import (
+	"encoding/json"
+	"fmt"
+	"strconv"
+	"strings"
+)
 
 // GenerateContentRequest contains the Gemini input and generation options.
 type GenerateContentRequest struct {
@@ -91,8 +96,29 @@ type generationConfig struct {
 	Thinking         *thinkingConfig `json:"thinkingConfig,omitempty"`
 }
 
+type thinkingLevelValue string
+
+func (value thinkingLevelValue) MarshalJSON() ([]byte, error) {
+	trimmed := strings.TrimSpace(string(value))
+	if numeric, err := strconv.Atoi(trimmed); err == nil {
+		encoded, marshalErr := json.Marshal(numeric)
+		if marshalErr != nil {
+			return nil, fmt.Errorf("marshal numeric thinking level: %w", marshalErr)
+		}
+
+		return encoded, nil
+	}
+
+	encoded, err := json.Marshal(trimmed)
+	if err != nil {
+		return nil, fmt.Errorf("marshal thinking level: %w", err)
+	}
+
+	return encoded, nil
+}
+
 type thinkingConfig struct {
-	Level           string `json:"thinkingLevel,omitempty"`
-	Budget          int    `json:"thinkingBudget,omitempty"`
-	IncludeThoughts bool   `json:"includeThoughts"`
+	Level           thinkingLevelValue `json:"thinkingLevel,omitempty"`
+	Budget          int                `json:"thinkingBudget,omitempty"`
+	IncludeThoughts bool               `json:"includeThoughts"`
 }

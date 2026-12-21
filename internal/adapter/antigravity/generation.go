@@ -103,7 +103,7 @@ func mapGeneration(request resolver.ResolvedRequest, includeThoughts bool) (gene
 	}
 	if request.ThinkingLevel != "" || request.ThinkingBudgetTokens > 0 || includeThoughts {
 		options.Thinking = &thinkingConfig{
-			Level:           request.ThinkingLevel,
+			Level:           thinkingLevelValue(request.ThinkingLevel),
 			Budget:          request.ThinkingBudgetTokens,
 			IncludeThoughts: includeThoughts,
 		}
