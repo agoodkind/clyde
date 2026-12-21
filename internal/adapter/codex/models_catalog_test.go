@@ -3,6 +3,7 @@ package codex
 import (
 	"encoding/json"
 	"slices"
+	"strings"
 	"testing"
 
 	adaptermodel "goodkind.io/clyde/internal/adapter/model"
@@ -55,6 +56,20 @@ func TestBuildModelsCatalogShapesEntriesAndCapabilities(t *testing.T) {
 		t.Fatalf("models count = %d, want 2", len(decoded.Models))
 	}
 
+	rawText := string(raw)
+
+	for _, wantSnippet := range []string{
+		`"priority":0`,
+		`"priority":1`,
+		`"support_verbosity":false`,
+		`"experimental_supported_tools":[]`,
+		`"model_messages":{"instructions_template":""}`,
+	} {
+		if !strings.Contains(rawText, wantSnippet) {
+			t.Fatalf("catalog json missing %s: %s", wantSnippet, rawText)
+		}
+	}
+
 	codexModel := decoded.Models[0]
 	if codexModel.Slug != "gpt-codex" ||
 		codexModel.DisplayName != "gpt-codex" ||
@@ -63,6 +78,11 @@ func TestBuildModelsCatalogShapesEntriesAndCapabilities(t *testing.T) {
 		codexModel.ContextWindow != 272_000 ||
 		codexModel.MaxContextWindow != 372_000 ||
 		codexModel.MaxTokens != 128_000 ||
+		codexModel.Priority != 0 ||
+		codexModel.SupportVerbosity ||
+		codexModel.ExperimentalSupportedTools == nil ||
+		len(codexModel.ExperimentalSupportedTools) != 0 ||
+		codexModel.ModelMessages.InstructionsTemplate != "" ||
 		!codexModel.SupportsParallelTools ||
 		!codexModel.SupportsReasoningSummary ||
 		!codexModel.SupportedInAPI ||
@@ -94,6 +114,11 @@ func TestBuildModelsCatalogShapesEntriesAndCapabilities(t *testing.T) {
 
 	geminiModel := decoded.Models[1]
 	if geminiModel.DefaultReasoningLevel != "low" ||
+		geminiModel.Priority != 1 ||
+		geminiModel.SupportVerbosity ||
+		geminiModel.ExperimentalSupportedTools == nil ||
+		len(geminiModel.ExperimentalSupportedTools) != 0 ||
+		geminiModel.ModelMessages.InstructionsTemplate != "" ||
 		!slices.Equal(geminiModel.InputModalities, []string{"text"}) ||
 		geminiModel.PreferWebsockets ||
 		geminiModel.ContextWindow != 1_000_000 ||
