@@ -54,6 +54,13 @@ jobs:
         with:
           cache: false
           go-version-file: go.mod
+      - name: Cache staticembed model files
+        uses: actions/cache@v6
+        with:
+          path: |
+            internal/conversation/staticembed/model/model.safetensors
+            internal/conversation/staticembed/model/tokenizer.json
+          key: staticembed-model-v1-${{ hashFiles('internal/conversation/staticembed/model/manifest.json') }}
       - name: Prepare embedded model
         run: go run ./cmd/staticembed-model
       - name: Test automatic update
