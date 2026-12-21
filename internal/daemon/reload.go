@@ -416,45 +416,58 @@ func daemonSocketInheritFile(
 	return files, specs, cleanup, nil
 }
 
-func inheritedListenerFiles(
-	runtime *runtimeServices,
-) ([]*os.File, []daemonsupervisor.ListenerSpec, func(), error) {
-	if runtime == nil || runtime.listener == nil {
-		return nil, nil, func() {}, fmt.Errorf("daemon listener is not available for reload")
-	}
+type namedReloadListener struct {
+	name string
+	lis  net.Listener
+}
 
-	if err := validateReloadListenerConfig(runtime); err != nil {
-		return nil, nil, func() {}, err
-	}
+type namedReloadPacketConn struct {
+	name string
+	conn net.PacketConn
+}
 
-	type namedListener struct {
-		name string
-		lis  net.Listener
-	}
-	type namedPacketConn struct {
-		name string
-		conn net.PacketConn
-	}
-	listeners := []namedListener{{name: listenerNameDaemon, lis: runtime.listener}}
-	packetConns := make([]namedPacketConn, 0)
+func collectInheritedReloadListeners(runtime *runtimeServices) []namedReloadListener {
+	listeners := []namedReloadListener{{name: listenerNameDaemon, lis: runtime.listener}}
 	if runtime.adapterListener != nil {
 		listeners = append(
 			listeners,
-			namedListener{name: listenerNameAdapter, lis: runtime.adapterListener},
+			namedReloadListener{name: listenerNameAdapter, lis: runtime.adapterListener},
 		)
 	}
 
 	if runtime.adapterCursorListener != nil {
 		listeners = append(
 			listeners,
-			namedListener{name: listenerNameAdapterCursor, lis: runtime.adapterCursorListener},
+			namedReloadListener{
+				name: listenerNameAdapterCursor,
+				lis:  runtime.adapterCursorListener,
+			},
+		)
+	}
+
+	adapterExtraNames := make([]string, 0, len(runtime.adapterExtraListeners))
+	for name := range runtime.adapterExtraListeners {
+		adapterExtraNames = append(adapterExtraNames, name)
+	}
+
+	slices.Sort(adapterExtraNames)
+
+	for _, name := range adapterExtraNames {
+		extra := runtime.adapterExtraListeners[name]
+		if extra == nil {
+			continue
+		}
+
+		listeners = append(
+			listeners,
+			namedReloadListener{name: adapterCustomListenerKey(name), lis: extra},
 		)
 	}
 
 	if runtime.pprofListener != nil {
 		listeners = append(
 			listeners,
-			namedListener{name: listenerNamePProf, lis: runtime.pprofListener},
+			namedReloadListener{name: listenerNamePProf, lis: runtime.pprofListener},
 		)
 	}
 
@@ -469,11 +482,15 @@ func inheritedListenerFiles(
 		for _, socket := range runtime.mitmListeners[id] {
 			listeners = append(
 				listeners,
-				namedListener{name: mitmSocketKey(id, socket.Addr().String()), lis: socket},
+				namedReloadListener{name: mitmSocketKey(id, socket.Addr().String()), lis: socket},
 			)
 		}
 	}
 
+	return listeners
+}
+
+func collectInheritedReloadPacketConns(runtime *runtimeServices) []namedReloadPacketConn {
 	mitmUDPIDs := make([]string, 0, len(runtime.mitmPacketConns))
 	for id := range runtime.mitmPacketConns {
 		mitmUDPIDs = append(mitmUDPIDs, id)
@@ -481,15 +498,36 @@ func inheritedListenerFiles(
 
 	slices.Sort(mitmUDPIDs)
 
+	packetConns := make([]namedReloadPacketConn, 0)
+
 	for _, id := range mitmUDPIDs {
 		for _, conn := range runtime.mitmPacketConns[id] {
 			packetConns = append(
 				packetConns,
-				namedPacketConn{name: mitmUDPSocketKey(id, conn.LocalAddr().String()), conn: conn},
+				namedReloadPacketConn{
+					name: mitmUDPSocketKey(id, conn.LocalAddr().String()),
+					conn: conn,
+				},
 			)
 		}
 	}
 
+	return packetConns
+}
+
+func inheritedListenerFiles(
+	runtime *runtimeServices,
+) ([]*os.File, []daemonsupervisor.ListenerSpec, func(), error) {
+	if runtime == nil || runtime.listener == nil {
+		return nil, nil, func() {}, fmt.Errorf("daemon listener is not available for reload")
+	}
+
+	if err := validateReloadListenerConfig(runtime); err != nil {
+		return nil, nil, func() {}, err
+	}
+
+	listeners := collectInheritedReloadListeners(runtime)
+	packetConns := collectInheritedReloadPacketConns(runtime)
 	files := make([]*os.File, 0, len(listeners)+len(packetConns))
 	specs := make([]daemonsupervisor.ListenerSpec, 0, len(listeners)+len(packetConns))
 	cleanup := func() {

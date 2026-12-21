@@ -54,6 +54,15 @@ func (r *runtimeServices) statusSnapshot() *clydev1.GetDaemonStatusResponse {
 		}
 	}
 
+	for name, listener := range r.adapterExtraListeners {
+		if listener != nil {
+			listeners = append(
+				listeners,
+				boundListenerStatus(adapterCustomListenerKey(name), listener.Addr()),
+			)
+		}
+	}
+
 	for id, sockets := range r.mitmListeners {
 		for _, socket := range sockets {
 			listeners = append(listeners, boundListenerStatus("mitm."+id, socket.Addr()))

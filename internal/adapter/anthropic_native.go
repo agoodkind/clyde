@@ -33,6 +33,10 @@ func (s *Server) handleAnthropicMessages(ctx context.Context, hctx *handlerCtx) 
 		return newAdapterError(adapterErrorMethodNotAllowed, "POST required")
 	}
 
+	if providerErr := s.ensureProviderAllowed(ctx, BackendAnthropic); providerErr != nil {
+		return providerErr
+	}
+
 	if s.anthropicProvider == nil {
 		err := newAdapterError(
 			adapterErrorUpstreamUnavailable,
@@ -277,6 +281,10 @@ func (s *Server) handleAnthropicCountTokens(ctx context.Context, hctx *handlerCt
 	r := hctx.Request
 	if r.Method != http.MethodPost {
 		return newAdapterError(adapterErrorMethodNotAllowed, "POST required")
+	}
+
+	if providerErr := s.ensureProviderAllowed(ctx, BackendAnthropic); providerErr != nil {
+		return providerErr
 	}
 
 	apiKey := strings.TrimSpace(os.Getenv(anthropicCountEnvVar))

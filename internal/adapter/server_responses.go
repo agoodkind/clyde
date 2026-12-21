@@ -104,12 +104,7 @@ func (s *Server) handleResponses(ctx context.Context, hctx *handlerCtx) (err err
 		adapterresolver.NewModelRegistryAdapter(s.modelRegistry()),
 	)
 	if resolverErr != nil {
-		var invalidRequestErr *adapterresolver.InvalidRequestError
-		if errors.As(resolverErr, &invalidRequestErr) {
-			return adapterErrInvalidRequest(invalidRequestErr.Error(), resolverErr)
-		}
-
-		return adapterErrModelNotFound(resolverErr.Error())
+		return nativeResponsesResolverError(resolverErr)
 	}
 
 	resolvedReq.RequestID = reqID
@@ -117,22 +112,16 @@ func (s *Server) handleResponses(ctx context.Context, hctx *handlerCtx) (err err
 	resolvedReq.Responses = &rr
 	resolvedReq.ResponsesFields = rr.Fields
 
-	if overrideErr := s.applyBackendOverride(r, req, &resolvedReq, reqID); overrideErr != nil {
-		return overrideErr
-	}
-
-	if listenerFollowsDocumentedContract(ctx) {
-		if rejectErr := documentedResponsesRejection(
-			rr,
-			resolvedReq.Provider,
-			droppedTools,
-		); rejectErr != nil {
-			return rejectErr
-		}
-	}
-
-	if preErr := s.preflightChat(ctx, &req, &resolvedReq, reqID); preErr != nil {
-		return preErr
+	if validateErr := s.validateResponsesDispatch(
+		ctx,
+		r,
+		&req,
+		&rr,
+		droppedTools,
+		&resolvedReq,
+		reqID,
+	); validateErr != nil {
+		return validateErr
 	}
 
 	if resolvedReq.Provider == adapterresolver.ProviderPassthrough {
@@ -140,24 +129,65 @@ func (s *Server) handleResponses(ctx context.Context, hctx *handlerCtx) (err err
 		return nil
 	}
 
-	// The Cursor listener warns about request fields that the resolved
-	// provider omits or overrides and about built-in or custom tool types
-	// that the Chat translation drops. The warning code reads top-level field
-	// presence and never removes a field. The generic OpenAI listener
-	// already rejected those fields and computes no warnings.
-	var warnings adaptercompat.WarningSet
-	if !listenerFollowsDocumentedContract(ctx) {
-		warningValues := adaptercompat.ResponsesWarningValues{N: rr.N, ToolChoice: rr.ToolChoice}
-		warnings = adaptercompat.ComputeWarningsFromResponsesPresence(
-			func(param string) int { return int(rr.Fields.Presence(param)) },
-			warningValues,
-			resolvedReq.Provider,
-			adaptercompat.EndpointResponses,
-			droppedTools,
-		)
+	warnings := responsesCompatibilityWarnings(ctx, rr, resolvedReq.Provider, droppedTools)
+	s.dispatchResolvedResponsesWithID(w, r, req, reqID, responseID, body, resolvedReq, warnings)
+
+	return nil
+}
+
+// responsesCompatibilityWarnings computes compatibility warnings for the Cursor
+// listener. The generic OpenAI listener rejects those fields before dispatch.
+func responsesCompatibilityWarnings(
+	ctx context.Context,
+	rr adapteropenai.ResponsesRequest,
+	provider adapterresolver.ProviderID,
+	droppedTools []string,
+) adaptercompat.WarningSet {
+	if listenerFollowsDocumentedContract(ctx) {
+		return adaptercompat.WarningSet{}
 	}
 
-	s.dispatchResolvedResponsesWithID(w, r, req, reqID, responseID, body, resolvedReq, warnings)
+	warningValues := adaptercompat.ResponsesWarningValues{N: rr.N, ToolChoice: rr.ToolChoice}
+
+	return adaptercompat.ComputeWarningsFromResponsesPresence(
+		func(param string) int { return int(rr.Fields.Presence(param)) },
+		warningValues,
+		provider,
+		adaptercompat.EndpointResponses,
+		droppedTools,
+	)
+}
+
+func (s *Server) validateResponsesDispatch(
+	ctx context.Context,
+	r *http.Request,
+	req *ChatRequest,
+	rr *adapteropenai.ResponsesRequest,
+	droppedTools []string,
+	resolvedReq *adapterresolver.ResolvedRequest,
+	reqID string,
+) error {
+	if overrideErr := s.applyBackendOverride(r, *req, resolvedReq, reqID); overrideErr != nil {
+		return overrideErr
+	}
+
+	if providerErr := s.ensureProviderAllowed(ctx, resolvedReq.Provider); providerErr != nil {
+		return providerErr
+	}
+
+	if listenerFollowsDocumentedContract(ctx) {
+		if rejectErr := documentedResponsesRejection(
+			*rr,
+			resolvedReq.Provider,
+			droppedTools,
+		); rejectErr != nil {
+			return rejectErr
+		}
+	}
+
+	if preErr := s.preflightChat(ctx, req, resolvedReq, reqID); preErr != nil {
+		return preErr
+	}
 
 	return nil
 }
@@ -255,6 +285,10 @@ func (s *Server) tryDispatchNativeCodexResponses(
 		return false, overrideErr
 	}
 
+	if providerErr := s.ensureProviderAllowed(ctx, resolvedReq.Provider); providerErr != nil {
+		return false, providerErr
+	}
+
 	if resolvedReq.Provider != adapterresolver.ProviderCodex {
 		return false, nil
 	}
@@ -263,28 +297,15 @@ func (s *Server) tryDispatchNativeCodexResponses(
 		return false, preErr
 	}
 
-	resolvedRaw := raw
-	resolvedBody := decodedBody
-	if model != resolvedReq.Model {
-		rewrittenRaw, rawErr := decodedRaw.MarshalWithModel(resolvedReq.Model)
-		if rawErr != nil {
-			return false, adapterErrInvalidRequest(rawErr.Error(), rawErr)
-		}
-
-		resolvedBody = rewrittenRaw.Body
-		forwardBody, encoded := encodeNativeResponsesBody(
-			resolvedBody,
-			raw.Header.Get("Content-Encoding"),
-		)
-		if !encoded {
-			return false, adapterErrInvalidRequest(
-				"failed to encode resolved Responses request",
-				nil,
-			)
-		}
-
-		resolvedRaw = rewrittenRaw
-		resolvedRaw.Body = forwardBody
+	resolvedRaw, resolvedBody, rewriteErr := rewriteNativeCodexResponsesModel(
+		raw,
+		decodedRaw,
+		decodedBody,
+		model,
+		resolvedReq.Model,
+	)
+	if rewriteErr != nil {
+		return false, rewriteErr
 	}
 
 	transformedRaw, compactionTransformer, v2Plan, v2Recovery := prepareNativeCodexResponsesCompaction(
@@ -305,6 +326,42 @@ func (s *Server) tryDispatchNativeCodexResponses(
 	)
 
 	return true, nil
+}
+
+func rewriteNativeCodexResponsesModel(
+	raw adaptercodex.RawResponsesRequest,
+	decodedRaw adaptercodex.RawResponsesRequest,
+	decodedBody []byte,
+	model string,
+	resolvedModel string,
+) (adaptercodex.RawResponsesRequest, []byte, error) {
+	if model == resolvedModel {
+		return raw, decodedBody, nil
+	}
+
+	rewrittenRaw, rawErr := decodedRaw.MarshalWithModel(resolvedModel)
+	if rawErr != nil {
+		return adaptercodex.RawResponsesRequest{}, nil, adapterErrInvalidRequest(
+			rawErr.Error(),
+			rawErr,
+		)
+	}
+
+	resolvedBody := rewrittenRaw.Body
+	forwardBody, encoded := encodeNativeResponsesBody(
+		resolvedBody,
+		raw.Header.Get("Content-Encoding"),
+	)
+	if !encoded {
+		return adaptercodex.RawResponsesRequest{}, nil, adapterErrInvalidRequest(
+			"failed to encode resolved Responses request",
+			nil,
+		)
+	}
+
+	rewrittenRaw.Body = forwardBody
+
+	return rewrittenRaw, resolvedBody, nil
 }
 
 func nativeResponsesResolverError(resolverErr error) *adapterError {

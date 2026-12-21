@@ -44,6 +44,7 @@ type runtimeServices struct {
 	adapter               *adapter.Server
 	adapterListener       net.Listener
 	adapterCursorListener net.Listener
+	adapterExtraListeners map[string]net.Listener
 	// mitmProxies holds one running proxy per configured MITM listener,
 	// keyed by listener id. mitmListeners holds the matching bound sockets
 	// keyed by the same id; a "localhost" listener binds two loopback sockets
@@ -139,7 +140,7 @@ func startRuntime(
 	}
 
 	if cfg.Adapter.Enabled {
-		server, adapterListener, adapterCursorListener, err := startAdapter(
+		server, adapterListener, adapterCursorListener, adapterExtraListeners, err := startAdapter(
 			ctx,
 			cfg,
 			log,
@@ -147,8 +148,7 @@ func startRuntime(
 			runtime.captureStore,
 			runtime.group,
 			runtime.errors,
-			inherited.listeners[listenerNameAdapter],
-			inherited.listeners[listenerNameAdapterCursor],
+			inherited.listeners,
 		)
 		if err != nil {
 			runtime.shutdown(context.WithoutCancel(ctx))
@@ -158,8 +158,9 @@ func startRuntime(
 		runtime.adapter = server
 		runtime.adapterListener = adapterListener
 		runtime.adapterCursorListener = adapterCursorListener
+		runtime.adapterExtraListeners = adapterExtraListeners
 		runtime.addAdapterLifecycleHooks(server)
-	} else if inherited.listeners[listenerNameAdapter] != nil || inherited.listeners[listenerNameAdapterCursor] != nil {
+	} else if hasInheritedAdapterListener(inherited) {
 		runtime.shutdown(context.WithoutCancel(ctx))
 
 		return nil, fmt.Errorf(
@@ -198,6 +199,7 @@ func newRuntimeServices(
 		adapter:               nil,
 		adapterListener:       nil,
 		adapterCursorListener: nil,
+		adapterExtraListeners: map[string]net.Listener{},
 		mitmProxies:           map[string]*mitm.Proxy{},
 		mitmListeners:         map[string][]net.Listener{},
 		mitmPacketConns:       map[string][]net.PacketConn{},
@@ -680,9 +682,23 @@ func startAdapter(
 	store *capture.Store,
 	group *livetrack.Group,
 	errCh chan<- error,
-	inherited net.Listener,
-	inheritedCursor net.Listener,
-) (*adapter.Server, net.Listener, net.Listener, error) {
+	inheritedListeners map[string]net.Listener,
+) (*adapter.Server, net.Listener, net.Listener, map[string]net.Listener, error) {
+	if _, err := buildPortLogins(cfg.Adapter.Listeners); err != nil {
+		log.WarnContext(
+			ctx,
+			"daemon.adapter.port_logins_invalid",
+			"concern",
+			"process.daemon.lifecycle",
+			"component",
+			"daemon",
+			"err",
+			err,
+		)
+
+		return nil, nil, nil, nil, fmt.Errorf("adapter port logins: %w", err)
+	}
+
 	deps := adapter.Deps{
 		ScratchDir:             ensureScratchDir,
 		RequestEvents:          stats.record,
@@ -706,38 +722,17 @@ func startAdapter(
 			err,
 		)
 
-		return nil, nil, nil, fmt.Errorf("adapter init: %w", err)
+		return nil, nil, nil, nil, fmt.Errorf("adapter init: %w", err)
 	}
 
-	primary, err := bindOrInheritTCPListener(
+	primary, cursor, extraListeners, listeners, err := bindAdapterListeners(
 		ctx,
 		log,
-		server.Addr(),
-		inherited,
-		listenerNameAdapter,
+		server,
+		inheritedListeners,
 	)
 	if err != nil {
-		return nil, nil, nil, err
-	}
-
-	var cursor net.Listener
-	if cursorAddr := server.CursorIngressAddr(); cursorAddr != "" {
-		cursor, err = bindOrInheritTCPListener(
-			ctx,
-			log,
-			cursorAddr,
-			inheritedCursor,
-			listenerNameAdapterCursor,
-		)
-		if err != nil {
-			_ = primary.Close()
-			return nil, nil, nil, err
-		}
-	}
-
-	listeners := []net.Listener{primary}
-	if cursor != nil {
-		listeners = append(listeners, cursor)
+		return nil, nil, nil, nil, err
 	}
 
 	go func() {
@@ -769,9 +764,11 @@ func startAdapter(
 		"daemon",
 		"addr",
 		primary.Addr().String(),
+		"extra_listeners",
+		len(extraListeners),
 	)
 
-	return server, primary, cursor, nil
+	return server, primary, cursor, extraListeners, nil
 }
 
 // bindOrInheritTCPListener returns the inherited listener when its address
@@ -890,9 +887,24 @@ func getAuth(
 		)] = newAntigravityProfileLoader(cfg.Adapter.Antigravity, config.DefaultStateDir())
 	}
 
+	portLogins, err := buildPortLogins(cfg.Adapter.Listeners)
+	if err != nil {
+		log.Warn(
+			"daemon.authprofile.port_logins_invalid",
+			"concern",
+			"process.daemon.lifecycle",
+			"err",
+			err,
+		)
+
+		return func(adapterresolver.ProviderID) adapterprovider.AuthLookup {
+			return nil
+		}
+	}
+
 	dispatcher, err := authprofile.NewDispatcher(authprofile.DispatcherOptions{
 		Loaders:    loaders,
-		PortLogins: nil,
+		PortLogins: portLogins,
 	})
 	if err != nil {
 		log.Warn(

@@ -34,7 +34,7 @@ func (s *Server) handleModels(ctx context.Context, hctx *handlerCtx) error {
 	corr := hctx.Correlation
 	clydeingress.SetHTTPHeaders(corr, w.Header())
 	registry := s.modelRegistry()
-	entries := registry.List()
+	entries := s.filterModelsForContext(ctx, registry.List())
 
 	fingerprint := modelCatalogFingerprint(entries)
 	if strings.TrimSpace(r.URL.Query().Get("client_version")) != "" {
@@ -159,7 +159,8 @@ func (s *Server) handleModel(ctx context.Context, hctx *handlerCtx) error {
 	registry := s.modelRegistry()
 	entry, found := s.lookupModelEntry(ctx, registry, requestedModel)
 	if !found {
-		if fallback, ok := fallbackOnlyModel(ctx, registry, requestedModel); ok {
+		if fallback, ok := fallbackOnlyModel(ctx, registry, requestedModel); ok &&
+			s.allowsProvider(ctx, fallback.Backend) {
 			return s.forwardPassthroughModel(ctx, w, fallback, requestedModel)
 		}
 
@@ -215,14 +216,15 @@ func (s *Server) lookupModelEntry(
 		return notFound, false
 	}
 
-	for _, m := range registry.List() {
+	for _, m := range s.filterModelsForContext(ctx, registry.List()) {
 		if m.Alias == requestedModel {
 			return s.advertisedModelEntry(registry, m), true
 		}
 	}
 
 	resolved, _, err := registry.Resolve(openAIIngressSurface(ctx), requestedModel, "")
-	if err != nil || resolved.Backend == adaptermodel.BackendPassthroughOverride {
+	if err != nil || resolved.Backend == adaptermodel.BackendPassthroughOverride ||
+		!s.allowsProvider(ctx, resolved.Backend) {
 		return notFound, false
 	}
 
@@ -359,20 +361,17 @@ func (s *Server) handleChat(ctx context.Context, hctx *handlerCtx) (err error) {
 
 	effort := resolvedReq.Effort.String()
 
-	if err := s.applyBackendOverride(r, req, &resolvedReq, reqID); err != nil {
-		recorder.EmitError(ctx, "backend_override_failed", err.Error())
-		return err
-	}
-
-	if contractErr := prepareDocumentedChat(
+	if err := s.validateAndPrepareChatDispatch(
 		ctx,
+		r,
 		recorder,
 		body,
 		&req,
 		discovery,
 		&resolvedReq,
-	); contractErr != nil {
-		return contractErr
+		reqID,
+	); err != nil {
+		return err
 	}
 
 	s.logChatReceived(ctx, corr, reqID, req, ingressCtx, ingress, &resolvedReq, chatToolNames(req))
@@ -390,6 +389,29 @@ func (s *Server) handleChat(ctx context.Context, hctx *handlerCtx) (err error) {
 	s.completeChatDispatchLegs(ctx, recorder, corr, req, &resolvedReq, effort, bodyFacets)
 
 	return nil
+}
+
+func (s *Server) validateAndPrepareChatDispatch(
+	ctx context.Context,
+	r *http.Request,
+	recorder *logevent.Recorder,
+	body []byte,
+	req *ChatRequest,
+	discovery RequestDiscovery,
+	resolved *adapterresolver.ResolvedRequest,
+	reqID string,
+) error {
+	if err := s.applyBackendOverride(r, *req, resolved, reqID); err != nil {
+		recorder.EmitError(ctx, "backend_override_failed", err.Error())
+		return err
+	}
+
+	if providerErr := s.ensureProviderAllowed(ctx, resolved.Provider); providerErr != nil {
+		recorder.EmitError(ctx, "provider_not_exposed", providerErr.Error())
+		return providerErr
+	}
+
+	return prepareDocumentedChat(ctx, recorder, body, req, discovery, resolved)
 }
 
 func prepareDocumentedChat(

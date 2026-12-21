@@ -39,6 +39,9 @@ const (
 	// listenerNameAdapterCursor keys the optional second adapter listener
 	// (Cursor BYOK ingress) for reload file-descriptor inheritance.
 	listenerNameAdapterCursor = "adapter.cursor"
+	// listenerNameAdapterCustomPrefix prefixes each named
+	// [adapter.listeners.<name>] reload key and status name.
+	listenerNameAdapterCustomPrefix = "adapter.listener."
 	// listenerNameMITMPrefix prefixes each per-listener MITM reload key. The
 	// daemon keys inherited file descriptors and per-listener proxies by
 	// listenerNameMITMPrefix+<listener id> so a reload restores one FD per

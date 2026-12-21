@@ -3,16 +3,31 @@ package daemon
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"net"
 	"os"
 	"path/filepath"
+	"strconv"
 	"time"
 
+	"goodkind.io/clyde/internal/adapter"
 	"goodkind.io/clyde/internal/config"
 	"goodkind.io/clyde/internal/daemonsupervisor"
+)
+
+var (
+	errAdapterCustomListenerSetChanged = errors.New(
+		"adapter custom listener set changed; full daemon restart required",
+	)
+	errAdapterCustomListenerRemoved = errors.New(
+		"adapter custom listener removed; full daemon restart required",
+	)
+	errAdapterCustomListenerAddrChanged = errors.New(
+		"adapter custom listener address changed; full daemon restart required",
+	)
 )
 
 // listenerFile duplicates a listener's underlying socket into an [os.File] so the
@@ -120,6 +135,10 @@ func validateReloadListenerConfig(runtime *runtimeServices) error {
 		}
 	}
 
+	if err := validateAdapterExtraListenerSet(runtime, cfg); err != nil {
+		return err
+	}
+
 	if len(runtime.mitmListeners) > 0 && !cfg.MITM.EnabledDefault {
 		return fmt.Errorf("mitm listener set changed; full daemon restart required")
 	}
@@ -140,6 +159,67 @@ func validateReloadListenerConfig(runtime *runtimeServices) error {
 	}
 
 	return validateMITMListenerSet(runtime, cfg)
+}
+
+func validateAdapterExtraListenerSet(runtime *runtimeServices, cfg *config.Config) error {
+	if runtime.adapterListener == nil && len(runtime.adapterExtraListeners) == 0 {
+		return nil
+	}
+
+	if len(runtime.adapterExtraListeners) != len(cfg.Adapter.Listeners) {
+		return errAdapterCustomListenerSetChanged
+	}
+
+	host := cfg.Adapter.Host
+	if host == "" {
+		host = adapter.DefaultHost
+	}
+
+	normalizedHost := normalizeListenHost(host)
+
+	for name, lis := range runtime.adapterExtraListeners {
+		listenerCfg, ok := cfg.Adapter.Listeners[name]
+		if !ok {
+			slog.Warn(
+				"daemon.reload.adapter_custom_listener_removed",
+				"concern",
+				"daemon.workers.reload",
+				"listener",
+				name,
+			)
+
+			return fmt.Errorf(
+				"adapter custom listener %q: %w",
+				name,
+				errAdapterCustomListenerRemoved,
+			)
+		}
+
+		wantAddr := net.JoinHostPort(normalizedHost, strconv.Itoa(listenerCfg.Port))
+		if got := lis.Addr().String(); got != wantAddr {
+			slog.Warn(
+				"daemon.reload.adapter_custom_listener_address_changed",
+				"concern",
+				"daemon.workers.reload",
+				"listener",
+				name,
+				"old_addr",
+				got,
+				"new_addr",
+				wantAddr,
+			)
+
+			return fmt.Errorf(
+				"adapter custom listener %q address changed from %s to %s: %w",
+				name,
+				got,
+				wantAddr,
+				errAdapterCustomListenerAddrChanged,
+			)
+		}
+	}
+
+	return nil
 }
 
 // waitForReplacementDaemon blocks until the replacement worker writes "ready\n"

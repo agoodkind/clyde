@@ -102,6 +102,7 @@ type Server struct {
 	// per-Server ChatIdentityResolver so branch/fork state is isolated
 	// per Server rather than shared through the package-level registry.
 	ingress      ingresscontract.IngressContract
+	portPolicies map[int]listenerPolicy
 	compactionV2 *adaptercodex.RawResponsesCompactionV2Registry
 }
 
@@ -194,6 +195,7 @@ func New(
 		errorRenderers:       defaultBoundaryRegistry.snapshotRenderers(),
 		streamErrorRenderers: defaultBoundaryRegistry.snapshotStreamErrorRenderers(),
 		ingress:              newServerIngress(),
+		portPolicies:         buildListenerPolicies(cfg.Listeners),
 		compactionV2:         adaptercodex.NewRawResponsesCompactionV2Registry(nil),
 	}
 	s.setConfigRegistry(registry)
