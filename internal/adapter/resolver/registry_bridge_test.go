@@ -279,9 +279,9 @@ func TestModelRegistryAdapterClearsWireEffortForEffortWireModels(t *testing.T) {
 	}
 
 	if !resolved.WireModelEncodesEffort || resolved.WireEffort != EffortUnset ||
-		resolved.ThinkingLevel != "" || resolved.ProviderEffort() != EffortUnset {
+		resolved.ThinkingLevel != "LOW" || resolved.ProviderEffort() != EffortUnset {
 		t.Fatalf(
-			"wire effort not suppressed: encodes=%v wire=%q thinking=%q provider=%q",
+			"unexpected wire effort resolution: encodes=%v wire=%q thinking=%q provider=%q",
 			resolved.WireModelEncodesEffort,
 			resolved.WireEffort,
 			resolved.ThinkingLevel,

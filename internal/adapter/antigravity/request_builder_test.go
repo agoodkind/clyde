@@ -38,6 +38,14 @@ func TestBuildGenerateContent(t *testing.T) {
 			expected:      `{"contents":null,"toolConfig":{"functionCallingConfig":{"mode":"AUTO"}},"generationConfig":{"thinkingConfig":{"thinkingLevel":"HIGH","includeThoughts":true}}}`,
 		},
 		{
+			name:          "numeric catalog thinking level",
+			level:         "XHIGH",
+			thinkingLevel: "100",
+			include:       true,
+			input:         `{"tool_choice":"auto"}`,
+			expected:      `{"contents":null,"toolConfig":{"functionCallingConfig":{"mode":"AUTO"}},"generationConfig":{"thinkingConfig":{"thinkingLevel":100,"includeThoughts":true}}}`,
+		},
+		{
 			name:     "unmapped effort does not become thinking level",
 			level:    "HIGH",
 			input:    `{"tool_choice":"auto"}`,

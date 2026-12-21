@@ -22,16 +22,27 @@ type ModelRegistryAdapter struct {
 	inner *adaptermodel.Registry
 }
 
-// NewModelRegistryAdapter binds an existing model.Registry to the
-// resolver interface. A nil inner is allowed at construction so call
-// sites can wire the adapter early; Resolve returns a typed error if
-// invoked while the inner registry is nil.
+// NewModelRegistryAdapter binds an existing model.Registry to the resolver.
+//
+// A nil inner registry is allowed at construction so call sites can wire the
+// adapter early. Resolve returns ErrUnresolvedProvider if invoked while the
+// inner registry is nil.
+//
+// Results:
+//   - adapter: ModelRegistryAdapter backed by inner.
 func NewModelRegistryAdapter(inner *adaptermodel.Registry) *ModelRegistryAdapter {
 	return &ModelRegistryAdapter{inner: inner}
 }
 
-// Resolve satisfies the ModelRegistry interface. It calls
-// model.Registry.Resolve and projects the result.
+// Resolve resolves one model alias and projects it into a ResolvedModelView.
+//
+// Callers supply the ingress surface, alias name, and requested effort tier.
+// Configured reasoning_effort_wire_values remain populated in ThinkingLevel
+// even when effort_wire_models selects an effort-specific wire model.
+//
+// Results:
+//   - view: ResolvedModelView for the selected backend, model, and effort.
+//   - error: ErrUnresolvedProvider, InvalidRequestError, or registry error.
 func (a *ModelRegistryAdapter) Resolve(
 	surface IngressSurface,
 	alias string,
@@ -67,7 +78,6 @@ func (a *ModelRegistryAdapter) Resolve(
 	thinkingLevel := resolved.EffortWireValues[effort]
 	if wireModelEncodesEffort {
 		parsedWireEffort = EffortUnset
-		thinkingLevel = ""
 	} else if parsedWireEffort == EffortUnset {
 		parsedWireEffort = parsedEffort
 	}

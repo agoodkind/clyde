@@ -24,7 +24,7 @@ type capturedAntigravityRequest struct {
 	Request struct {
 		GenerationConfig struct {
 			ThinkingConfig struct {
-				ThinkingLevel string `json:"thinkingLevel"`
+				ThinkingLevel json.RawMessage `json:"thinkingLevel"`
 			} `json:"thinkingConfig"`
 		} `json:"generationConfig"`
 	} `json:"request"`
@@ -81,11 +81,12 @@ func TestEffortWireModelsRoutesChatAndResponsesOnBothListeners(t *testing.T) {
 			{Name: "default", Tokens: 1_000_000},
 		},
 		MaxOutputTokens:  64_000,
-		ReasoningEfforts: []config.AdapterReasoningEffort{"low", "medium", "high"},
+		ReasoningEfforts: []config.AdapterReasoningEffort{"low", "medium", "high", "xhigh"},
 		ReasoningEffortWireValues: map[config.AdapterReasoningEffort]config.AdapterReasoningEffort{
 			"low":    "LOW",
 			"medium": "MEDIUM",
 			"high":   "HIGH",
+			"xhigh":  "100",
 		},
 		DefaultEffort:  "medium",
 		SupportsTools:  &supportsTools,
@@ -100,6 +101,7 @@ func TestEffortWireModelsRoutesChatAndResponsesOnBothListeners(t *testing.T) {
 			"low":    "gemini-4-neon-low",
 			"medium": "gemini-4-neon-medium",
 			"high":   "gemini-4-neon-high",
+			"xhigh":  "gemini-4-neon-xhigh",
 		},
 	}
 	cfg.Models["gemini-4-neon-high"] = config.AdapterModelDeclaration{
@@ -129,46 +131,60 @@ func TestEffortWireModelsRoutesChatAndResponsesOnBothListeners(t *testing.T) {
 	}
 
 	tests := []struct {
-		name      string
-		surface   string
-		path      string
-		body      string
-		wantModel string
+		name              string
+		surface           string
+		path              string
+		body              string
+		wantModel         string
+		wantThinkingLevel string
 	}{
 		{
-			name:      "openai chat low",
-			surface:   "openai",
-			path:      "/v1/chat/completions",
-			body:      `{"model":"gemini-4-neon","reasoning_effort":"low","messages":[{"role":"user","content":"hi"}]}`,
-			wantModel: "gemini-4-neon-low",
+			name:              "openai chat low",
+			surface:           "openai",
+			path:              "/v1/chat/completions",
+			body:              `{"model":"gemini-4-neon","reasoning_effort":"low","messages":[{"role":"user","content":"hi"}]}`,
+			wantModel:         "gemini-4-neon-low",
+			wantThinkingLevel: `"LOW"`,
 		},
 		{
-			name:      "cursor chat medium",
-			surface:   "cursor",
-			path:      "/v1/chat/completions",
-			body:      `{"model":"gemini-4-neon","reasoning_effort":"medium","messages":[{"role":"user","content":"hi"}]}`,
-			wantModel: "gemini-4-neon-medium",
+			name:              "cursor chat medium",
+			surface:           "cursor",
+			path:              "/v1/chat/completions",
+			body:              `{"model":"gemini-4-neon","reasoning_effort":"medium","messages":[{"role":"user","content":"hi"}]}`,
+			wantModel:         "gemini-4-neon-medium",
+			wantThinkingLevel: `"MEDIUM"`,
 		},
 		{
-			name:      "openai chat default uses model override",
-			surface:   "openai",
-			path:      "/v1/chat/completions",
-			body:      `{"model":"gemini-4-neon","messages":[{"role":"user","content":"hi"}]}`,
-			wantModel: "gemini-4-neon-high",
+			name:              "openai chat default uses model override",
+			surface:           "openai",
+			path:              "/v1/chat/completions",
+			body:              `{"model":"gemini-4-neon","messages":[{"role":"user","content":"hi"}]}`,
+			wantModel:         "gemini-4-neon-high",
+			wantThinkingLevel: `"HIGH"`,
 		},
 		{
-			name:      "openai responses low",
-			surface:   "openai",
-			path:      "/v1/responses",
-			body:      `{"model":"gemini-4-neon","reasoning":{"effort":"low"},"input":"hi"}`,
-			wantModel: "gemini-4-neon-low",
+			name:              "openai responses low",
+			surface:           "openai",
+			path:              "/v1/responses",
+			body:              `{"model":"gemini-4-neon","reasoning":{"effort":"low"},"input":"hi"}`,
+			wantModel:         "gemini-4-neon-low",
+			wantThinkingLevel: `"LOW"`,
 		},
 		{
-			name:      "cursor responses medium",
-			surface:   "cursor",
-			path:      "/v1/responses",
-			body:      `{"model":"gemini-4-neon","reasoning":{"effort":"medium"},"input":"hi"}`,
-			wantModel: "gemini-4-neon-medium",
+			name:              "openai responses xhigh numeric",
+			surface:           "openai",
+			path:              "/v1/responses",
+			body:              `{"model":"gemini-4-neon","reasoning":{"effort":"xhigh"},"input":"hi"}`,
+			wantModel:         "gemini-4-neon-xhigh",
+			wantThinkingLevel: `100`,
+		},
+		{
+			name:              "cursor responses medium",
+			surface:           "cursor",
+			path:              "/v1/responses",
+			body:              `{"model":"gemini-4-neon","reasoning":{"effort":"medium"},"input":"hi"}`,
+			wantModel:         "gemini-4-neon-medium",
+			wantThinkingLevel: `"MEDIUM"`,
 		},
 		{
 			name:      "legacy direct wire id",
@@ -211,12 +227,11 @@ func TestEffortWireModelsRoutesChatAndResponsesOnBothListeners(t *testing.T) {
 					t.Fatalf("upstream model = %q, want %q", got.Model, test.wantModel)
 				}
 
-				if test.name != "legacy direct wire id" &&
-					got.Request.GenerationConfig.ThinkingConfig.ThinkingLevel != "" {
-					t.Fatalf(
-						"thinkingLevel = %q, want empty when wire model encodes effort",
-						got.Request.GenerationConfig.ThinkingConfig.ThinkingLevel,
-					)
+				gotThinking := strings.TrimSpace(
+					string(got.Request.GenerationConfig.ThinkingConfig.ThinkingLevel),
+				)
+				if test.name != "legacy direct wire id" && gotThinking != test.wantThinkingLevel {
+					t.Fatalf("thinkingLevel = %s, want %s", gotThinking, test.wantThinkingLevel)
 				}
 			},
 		)
