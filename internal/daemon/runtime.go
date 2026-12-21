@@ -885,21 +885,9 @@ func getAuth(
 		},
 	}
 	if cfg.Adapter.Antigravity.Enabled {
-		var antigravityAuth authprofile.TokenSource
-		manager, err := newAntigravityAuth(cfg.Adapter.Antigravity)
-		if err != nil {
-			// Retain the failing auth source so requests report the setup error
-			// instead of retrying broken static configuration.
-			antigravityAuth = unavailableProviderAuth{err: err}
-		} else {
-			antigravityAuth = manager
-		}
-
-		loaders[authprofile.ProviderKey(adapterresolver.ProviderAntigravity)] = func(
-			authprofile.ProfileID,
-		) (authprofile.TokenSource, error) {
-			return antigravityAuth, nil
-		}
+		loaders[authprofile.ProviderKey(
+			adapterresolver.ProviderAntigravity,
+		)] = newAntigravityProfileLoader(cfg.Adapter.Antigravity, config.DefaultStateDir())
 	}
 
 	dispatcher, err := authprofile.NewDispatcher(authprofile.DispatcherOptions{
@@ -930,8 +918,54 @@ func getAuth(
 	}
 }
 
-func newAntigravityAuth(
+func newAntigravityProfileLoader(
 	settings config.AdapterAntigravity,
+	stateDir string,
+) authprofile.ProfileLoader {
+	return func(profile authprofile.ProfileID) (authprofile.TokenSource, error) {
+		parsedProfile, err := authprofile.ParseProfileID(profile.String())
+		if err != nil {
+			slog.Warn(
+				"daemon.antigravity.invalid_profile",
+				"concern",
+				"adapter.providers.antigravity.oauth",
+				"profile",
+				profile.String(),
+				"err",
+				err,
+			)
+
+			return nil, fmt.Errorf("parse Antigravity profile ID: %w", err)
+		}
+
+		manager, unavailable := resolveAntigravityAuth(settings, stateDir, parsedProfile)
+		if unavailable != nil {
+			return *unavailable, nil
+		}
+
+		return manager, nil
+	}
+}
+
+func resolveAntigravityAuth(
+	settings config.AdapterAntigravity,
+	stateDir string,
+	profile authprofile.ProfileID,
+) (*adapterantigravity.AuthManager, *unavailableProviderAuth) {
+	manager, err := newAntigravityAuthWithStateDir(settings, stateDir, profile)
+	if err != nil {
+		// Retain the failing auth source so requests report the setup error
+		// instead of retrying broken static configuration.
+		return nil, &unavailableProviderAuth{err: err}
+	}
+
+	return manager, nil
+}
+
+func newAntigravityAuthWithStateDir(
+	settings config.AdapterAntigravity,
+	stateDir string,
+	profile authprofile.ProfileID,
 ) (*adapterantigravity.AuthManager, error) {
 	clientID, secret, err := settings.ResolveOAuthClient()
 	if err != nil {
@@ -950,8 +984,9 @@ func newAntigravityAuth(
 		antigravityoauthcredentials.SourceOptions{
 			ConfiguredFile: settings.CredentialsFile,
 			Platform:       "",
-			StateDir:       config.DefaultStateDir(),
+			StateDir:       stateDir,
 			ClientID:       clientID,
+			Profile:        profile,
 		},
 	)
 	if err != nil {

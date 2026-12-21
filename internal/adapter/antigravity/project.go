@@ -20,6 +20,7 @@ const (
 	DefaultClientVersion = "2.42.0"
 
 	projectResponseLimit = 1 << 20
+	maxCachedProjects    = 64
 	headerAuthorization  = "Authorization"
 	headerContentType    = "Content-Type"
 	headerUserAgent      = "User-Agent"
@@ -112,8 +113,7 @@ type ProjectManager struct {
 	baseURL     string
 	override    string
 	headersFunc func(context.Context) http.Header
-	project     string
-	fingerprint string
+	projects    map[string]string
 }
 
 // ProjectManagerOptions configures project discovery.
@@ -155,8 +155,7 @@ func NewProjectManager(options ProjectManagerOptions) *ProjectManager {
 		baseURL:     baseURL,
 		override:    strings.TrimSpace(options.Project),
 		headersFunc: options.HeadersFunc,
-		project:     "",
-		fingerprint: "",
+		projects:    make(map[string]string),
 	}
 }
 
@@ -186,8 +185,11 @@ func (manager *ProjectManager) Project(ctx context.Context, credential Credentia
 
 	manager.mu.Lock()
 	defer manager.mu.Unlock()
-	if manager.project != "" && manager.fingerprint == credential.Fingerprint {
-		return manager.project, nil
+	fingerprint := strings.TrimSpace(credential.Fingerprint)
+	if fingerprint != "" {
+		if cached, ok := manager.projects[fingerprint]; ok && cached != "" {
+			return cached, nil
+		}
 	}
 
 	requestBody := loadCodeAssistRequest{Metadata: defaultCodeAssistMetadata()}
@@ -233,10 +235,16 @@ func (manager *ProjectManager) Project(ctx context.Context, credential Credentia
 		return manager.failed(ctx, errNoCodeAssistProject)
 	}
 
-	manager.project = string(result.CloudAICodeProject)
-	manager.fingerprint = credential.Fingerprint
+	discoveredProject := string(result.CloudAICodeProject)
+	if fingerprint != "" {
+		if len(manager.projects) >= maxCachedProjects {
+			clear(manager.projects)
+		}
 
-	return manager.project, nil
+		manager.projects[fingerprint] = discoveredProject
+	}
+
+	return discoveredProject, nil
 }
 
 func (manager *ProjectManager) applyProjectHeaders(
