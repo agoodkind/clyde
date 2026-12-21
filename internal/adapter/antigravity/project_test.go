@@ -3,6 +3,7 @@ package antigravity
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -187,5 +188,108 @@ func TestProjectManagerRequiresAntigravityOnboarding(t *testing.T) {
 				}
 			},
 		)
+	}
+}
+
+func TestProjectManagerIsolatesMultipleFingerprints(t *testing.T) {
+	calls := make(map[string]int)
+	server := httptest.NewServer(
+		http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+			authHeader := request.Header.Get("Authorization")
+			calls[authHeader]++
+			switch authHeader {
+			case "Bearer token-a":
+				_, _ = writer.Write(
+					[]byte(
+						`{"currentTier":{"id":"free-tier"},"cloudaicompanionProject":"project-a"}`,
+					),
+				)
+			case "Bearer token-b":
+				_, _ = writer.Write(
+					[]byte(
+						`{"currentTier":{"id":"free-tier"},"cloudaicompanionProject":"project-b"}`,
+					),
+				)
+			default:
+				t.Errorf("unexpected Authorization = %q", authHeader)
+			}
+		}),
+	)
+	defer server.Close()
+
+	manager := NewProjectManager(ProjectManagerOptions{
+		HTTPClient:  server.Client(),
+		BaseURL:     server.URL,
+		Project:     "",
+		Logger:      nil,
+		HeadersFunc: nil,
+	})
+	credA := Credential{AccessToken: "token-a", Fingerprint: "fp-a"}
+	credB := Credential{AccessToken: "token-b", Fingerprint: "fp-b"}
+
+	for range 3 {
+		gotA, err := manager.Project(t.Context(), credA)
+		if err != nil || gotA != "project-a" {
+			t.Fatalf("Project(a) = (%q, %v), want (project-a, nil)", gotA, err)
+		}
+
+		gotB, err := manager.Project(t.Context(), credB)
+		if err != nil || gotB != "project-b" {
+			t.Fatalf("Project(b) = (%q, %v), want (project-b, nil)", gotB, err)
+		}
+	}
+
+	if calls["Bearer token-a"] != 1 || calls["Bearer token-b"] != 1 {
+		t.Fatalf("loadCodeAssist calls = %v, want 1 per token", calls)
+	}
+}
+
+func TestProjectManagerSkipsEmptyFingerprintAndBoundsCache(t *testing.T) {
+	var totalCalls int
+	server := httptest.NewServer(
+		http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {
+			totalCalls++
+			_, _ = fmt.Fprintf(
+				writer,
+				`{"currentTier":{"id":"free-tier"},"cloudaicompanionProject":"project-%d"}`,
+				totalCalls,
+			)
+		}),
+	)
+	defer server.Close()
+
+	manager := NewProjectManager(ProjectManagerOptions{
+		HTTPClient:  server.Client(),
+		BaseURL:     server.URL,
+		Project:     "",
+		Logger:      nil,
+		HeadersFunc: nil,
+	})
+
+	for range 2 {
+		if _, err := manager.Project(t.Context(), Credential{AccessToken: "tok"}); err != nil {
+			t.Fatalf("Project empty fingerprint: %v", err)
+		}
+	}
+
+	if totalCalls != 2 {
+		t.Fatalf("empty fingerprint calls = %d, want 2", totalCalls)
+	}
+
+	for index := range maxCachedProjects + 1 {
+		cred := Credential{
+			AccessToken: "tok",
+			Fingerprint: fmt.Sprintf("fp-%d", index),
+		}
+		if _, err := manager.Project(t.Context(), cred); err != nil {
+			t.Fatalf("Project bounded %d: %v", index, err)
+		}
+	}
+
+	manager.mu.Lock()
+	cacheLen := len(manager.projects)
+	manager.mu.Unlock()
+	if cacheLen > maxCachedProjects {
+		t.Fatalf("cache length = %d, want <= %d", cacheLen, maxCachedProjects)
 	}
 }

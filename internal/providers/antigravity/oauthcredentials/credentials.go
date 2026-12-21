@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"goodkind.io/clyde/internal/adapter/antigravity"
+	"goodkind.io/clyde/internal/authprofile"
 )
 
 const (
@@ -59,6 +60,7 @@ type SourceOptions struct {
 	Platform       string
 	StateDir       string
 	ClientID       string
+	Profile        authprofile.ProfileID
 }
 
 // NewSource resolves the local Keychain and token file locations.
@@ -86,18 +88,35 @@ func NewSourceWithPlatform(configuredFile string, platform string) (*Source, err
 		Platform:       platform,
 		StateDir:       "",
 		ClientID:       "",
+		Profile:        "",
 	})
 }
 
 // NewSourceWithOptions resolves Clyde-managed, Keychain, and file stores.
 //
-// When a state directory is provided, Clyde checks its own managed token
-// file before reading Keychain or provider-owned token files.
+// When a state directory is provided for the default profile, Clyde checks its
+// managed token file before reading Keychain or provider-owned token files.
+// Named profiles read only their own managed profile file and never fall back
+// to Keychain or provider-owned token files.
 //
 // Results:
 //   - source: ordered credential reader honoring configured precedence.
-//   - error: home directory lookup failed for default or tilde paths.
+//   - error: invalid profile, missing state dir, or home lookup error.
 func NewSourceWithOptions(options SourceOptions) (*Source, error) {
+	profile, err := resolveProfile(options.Profile)
+	if err != nil {
+		return nil, err
+	}
+
+	if profile != authprofile.DefaultProfile {
+		managed, storeErr := NewManagedProfileStore(options.StateDir, profile, options.ClientID)
+		if storeErr != nil {
+			return nil, storeErr
+		}
+
+		return &Source{stores: []Store{managed}}, nil
+	}
+
 	platform := strings.TrimSpace(options.Platform)
 	if platform == "" {
 		platform = runtime.GOOS
