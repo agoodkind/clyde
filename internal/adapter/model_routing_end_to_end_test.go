@@ -273,18 +273,15 @@ func newRoutingIntegrationServer(t *testing.T, fakes routingFakeEndpoints) *Serv
 	return newRoutingIntegrationServerWithConfig(t, fakes, baseConfig())
 }
 
-func newRoutingIntegrationServerWithConfig(
+func newRoutingAdapter(
 	t *testing.T,
-	fakes routingFakeEndpoints,
 	cfg config.AdapterConfig,
+	codexURL string,
 ) *Server {
 	t.Helper()
 	cfg.Codex.Enabled = true
-	cfg.Codex.BaseURL = fakes.codex.URL + "/backend-api/codex/responses"
+	cfg.Codex.BaseURL = codexURL + "/backend-api/codex/responses"
 	cfg.Codex.WebsocketEnabled = false
-	cfg.OpenAICompatPassthrough = config.AdapterOpenAICompatPassthrough{
-		BaseURL: fakes.fallback.URL + "/v1",
-	}
 	cfg.ModelRoutes = []config.AdapterModelRoute{
 		modelRouteForTest(
 			"gpt-*",
@@ -327,6 +324,20 @@ func newRoutingIntegrationServerWithConfig(
 	if err != nil {
 		t.Fatalf("New routing server: %v", err)
 	}
+
+	return srv
+}
+
+func newRoutingIntegrationServerWithConfig(
+	t *testing.T,
+	fakes routingFakeEndpoints,
+	cfg config.AdapterConfig,
+) *Server {
+	t.Helper()
+	cfg.OpenAICompatPassthrough = config.AdapterOpenAICompatPassthrough{
+		BaseURL: fakes.fallback.URL + "/v1",
+	}
+	srv := newRoutingAdapter(t, cfg, fakes.codex.URL)
 
 	srv.anthropicProvider = anthropic.NewProvider(
 		adapterprovider.Deps{},

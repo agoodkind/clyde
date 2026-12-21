@@ -54,6 +54,28 @@ func startConformanceServerWithConfig(
 	return startConformanceServerWithStore(t, upstream, cfg, testReplyStore(t))
 }
 
+func (upstream *conformanceUpstream) handler(t *testing.T) http.Handler {
+	t.Helper()
+
+	return http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		if request.URL.Path == "/backend-api/wham/usage" {
+			_, _ = writer.Write([]byte(`{}`))
+			return
+		}
+
+		var body adaptercodex.HTTPTransportRequest
+		if err := json.NewDecoder(request.Body).Decode(&body); err != nil {
+			t.Errorf("decode Codex request: %v", err)
+			writer.WriteHeader(http.StatusBadRequest)
+
+			return
+		}
+
+		upstream.requests <- body
+		upstream.reply(writer)
+	})
+}
+
 func startConformanceServerWithStore(
 	t *testing.T,
 	upstream *conformanceUpstream,
@@ -62,26 +84,7 @@ func startConformanceServerWithStore(
 ) conformanceListeners {
 	t.Helper()
 	fakes := newRoutingFakeEndpoints(t)
-	fakes.codex = newLoopbackHTTPServer(
-		t,
-		http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
-			if request.URL.Path == "/backend-api/wham/usage" {
-				_, _ = writer.Write([]byte(`{}`))
-				return
-			}
-
-			var body adaptercodex.HTTPTransportRequest
-			if err := json.NewDecoder(request.Body).Decode(&body); err != nil {
-				t.Errorf("decode Codex request: %v", err)
-				writer.WriteHeader(http.StatusBadRequest)
-
-				return
-			}
-
-			upstream.requests <- body
-			upstream.reply(writer)
-		}),
-	)
+	fakes.codex = newLoopbackHTTPServer(t, upstream.handler(t))
 	srv := newRoutingIntegrationServerWithConfig(t, fakes, cfg)
 	srv.deps.ReplyStore = store
 	openAIURL, cursorURL := startRoutingListeners(t, srv)

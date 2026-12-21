@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"net/http/httptest"
 	"reflect"
 	"strconv"
 	"strings"
@@ -23,11 +24,8 @@ import (
 	adapterresolver "goodkind.io/clyde/internal/adapter/resolver"
 )
 
-// These tests run the official OpenAI Go SDK against both listeners. After the SDK decodes each response and stream event, the shape
-// check reads the SDK schema tags. It fails when a field tagged
-// api:"required" is missing or when a present field does not decode into
-// its SDK type. It resolves each discriminated union with AsAny and fails
-// on an unrecognized variant.
+// The official SDK decodes Clyde's responses and stream events in memory.
+// The shape checks verify required fields, field types and union variants.
 
 const sdkRequiredTag = "required"
 
@@ -116,17 +114,42 @@ func requireSDKShape[T any](t *testing.T, label string, value T) {
 	}
 }
 
-// newConformanceSDKClient closes the idle keep-alive connections of its
-// own transport before the listener cleanup drains the adapter. Open idle
-// connections stalled that drain past its 3 second limit.
-func newConformanceSDKClient(t *testing.T, baseURL string) openai.Client {
+type sdkTransport struct {
+	handler http.Handler
+}
+
+func (transport sdkTransport) RoundTrip(request *http.Request) (*http.Response, error) {
+	if request.Body != nil {
+		defer func() { _ = request.Body.Close() }()
+	}
+
+	recorder := httptest.NewRecorder()
+	transport.handler.ServeHTTP(recorder, request)
+
+	return recorder.Result(), nil
+}
+
+func newSDKAdapter(t *testing.T) *Server {
 	t.Helper()
-	transport := &http.Transport{DisableKeepAlives: true}
-	t.Cleanup(transport.CloseIdleConnections)
+	srv := newRoutingAdapter(t, baseConfig(), "https://codex.invalid")
+	srv.deps.ReplyStore = testReplyStore(t)
+	srv.httpClient.Transport = sdkTransport{handler: http.NotFoundHandler()}
+
+	return srv
+}
+
+func sdkHandler(srv *Server, listener string) http.Handler {
+	return http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		ctx := context.WithValue(request.Context(), ingressLabelKey{}, listener)
+		srv.mux.ServeHTTP(writer, request.WithContext(ctx))
+	})
+}
+
+func newConformanceSDKClient(srv *Server, listener string) openai.Client {
+	transport := sdkTransport{handler: sdkHandler(srv, listener)}
 
 	return openai.NewClient(
-		option.WithBaseURL(baseURL+"/v1/"),
-		option.WithUnsafeAllowHTTP(),
+		option.WithBaseURL("https://clyde.invalid/v1/"),
 		option.WithAPIKey("clyde-conformance"),
 		option.WithMaxRetries(0),
 		option.WithHTTPClient(&http.Client{Transport: transport}),
@@ -163,9 +186,11 @@ func TestOpenAIGoSDKConformanceCodexProvider(t *testing.T) {
 		},
 	}
 
-	listeners := startConformanceServer(t, upstream)
-	for _, base := range []string{listeners.openAI, listeners.cursor} {
-		checkCodexSDK(t, newConformanceSDKClient(t, base), base == listeners.cursor)
+	srv := newSDKAdapter(t)
+	srv.httpClient.Transport = sdkTransport{handler: upstream.handler(t)}
+
+	for _, listener := range []string{"openai", "cursor"} {
+		checkCodexSDK(t, newConformanceSDKClient(srv, listener), listener == "cursor")
 	}
 }
 
@@ -282,10 +307,9 @@ func checkCodexSDK(t *testing.T, client openai.Client, cursor bool) {
 
 // The Anthropic provider in this server returns usage from
 // UsageFromAnthropic without a network request.
-func startAnthropicConformanceServer(t *testing.T, usage anthropic.Usage) conformanceListeners {
+func newAnthropicSDKAdapter(t *testing.T, usage anthropic.Usage) *Server {
 	t.Helper()
-	fakes := newRoutingFakeEndpoints(t)
-	srv := newRoutingIntegrationServer(t, fakes)
+	srv := newSDKAdapter(t)
 	srv.anthropicProvider = anthropic.NewProvider(
 		adapterprovider.Deps{},
 		anthropic.ProviderOptions{
@@ -335,9 +359,8 @@ func startAnthropicConformanceServer(t *testing.T, usage anthropic.Usage) confor
 		},
 	)
 	srv.providerRegistry.Register(srv.anthropicProvider)
-	openAIURL, cursorURL := startRoutingListeners(t, srv)
 
-	return conformanceListeners{openAI: openAIURL, cursor: cursorURL}
+	return srv
 }
 
 // A captured Anthropic stream reports both cache counts in message_start
@@ -357,9 +380,10 @@ func anthropicReportedUsage() anthropic.Usage {
 }
 
 func TestOpenAIGoSDKConformanceAnthropicProvider(t *testing.T) {
-	listeners := startAnthropicConformanceServer(t, anthropicReportedUsage())
-	for _, base := range []string{listeners.openAI, listeners.cursor} {
-		checkAnthropicSDK(t, newConformanceSDKClient(t, base))
+	srv := newAnthropicSDKAdapter(t, anthropicReportedUsage())
+
+	for _, listener := range []string{"openai", "cursor"} {
+		checkAnthropicSDK(t, newConformanceSDKClient(srv, listener))
 	}
 }
 
@@ -411,11 +435,18 @@ func checkAnthropicSDK(t *testing.T, client openai.Client) {
 }
 
 func TestAnthropicReportedUsagePreservesCursorDetails(t *testing.T) {
-	listeners := startAnthropicConformanceServer(t, anthropicReportedUsage())
+	handler := sdkHandler(newAnthropicSDKAdapter(t, anthropicReportedUsage()), "cursor")
+	post := func(path, body string) conformanceResponse {
+		req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
 
-	chat := postConformance(
-		t,
-		listeners.cursor+"/v1/chat/completions",
+		return conformanceResponse{status: rec.Code, header: rec.Header(), body: rec.Body.Bytes()}
+	}
+
+	chat := post(
+		"/v1/chat/completions",
 		`{"model":"claude-future","messages":[{"role":"user","content":"hi"}]}`,
 	)
 	if chat.status != http.StatusOK {
@@ -428,11 +459,7 @@ func TestAnthropicReportedUsagePreservesCursorDetails(t *testing.T) {
 		t.Errorf("cursor chat usage = %s, want %s", chatUsage, wantChatUsage)
 	}
 
-	collected := postConformance(
-		t,
-		listeners.cursor+"/v1/responses",
-		`{"model":"claude-future","input":"hi"}`,
-	)
+	collected := post("/v1/responses", `{"model":"claude-future","input":"hi"}`)
 	if collected.status != http.StatusOK {
 		t.Fatalf("cursor responses status = %d; body=%s", collected.status, collected.body)
 	}
