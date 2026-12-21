@@ -27,26 +27,35 @@ type ModelsCatalogResponse struct {
 	Models []CatalogModel `json:"models"`
 }
 
+// CatalogModelMessages configures instruction templates expected by Codex CLI.
+type CatalogModelMessages struct {
+	InstructionsTemplate string `json:"instructions_template"`
+}
+
 // CatalogModel describes one advertised model in the Codex CLI catalog.
 type CatalogModel struct {
-	Slug                     string                  `json:"slug"`
-	DisplayName              string                  `json:"display_name"`
-	Description              string                  `json:"description"`
-	DefaultReasoningLevel    string                  `json:"default_reasoning_level,omitempty"`
-	SupportedReasoningLevels []CatalogReasoningLevel `json:"supported_reasoning_levels"`
-	ContextWindow            int                     `json:"context_window"`
-	MaxContextWindow         int                     `json:"max_context_window"`
-	MaxTokens                int                     `json:"max_tokens"`
-	SupportsReasoningSummary bool                    `json:"supports_reasoning_summaries"`
-	SupportsParallelTools    bool                    `json:"supports_parallel_tool_calls"`
-	SupportsSearchTool       bool                    `json:"supports_search_tool"`
-	SupportedInAPI           bool                    `json:"supported_in_api"`
-	ShellType                string                  `json:"shell_type"`
-	Visibility               string                  `json:"visibility"`
-	InputModalities          []string                `json:"input_modalities"`
-	TruncationPolicy         CatalogTruncationPolicy `json:"truncation_policy"`
-	PreferWebsockets         bool                    `json:"prefer_websockets"`
-	MinimalClientVersion     string                  `json:"minimal_client_version"`
+	Slug                       string                  `json:"slug"`
+	DisplayName                string                  `json:"display_name"`
+	Description                string                  `json:"description"`
+	DefaultReasoningLevel      string                  `json:"default_reasoning_level,omitempty"`
+	SupportedReasoningLevels   []CatalogReasoningLevel `json:"supported_reasoning_levels"`
+	ContextWindow              int                     `json:"context_window"`
+	MaxContextWindow           int                     `json:"max_context_window"`
+	MaxTokens                  int                     `json:"max_tokens"`
+	Priority                   int                     `json:"priority"`
+	SupportVerbosity           bool                    `json:"support_verbosity"`
+	ExperimentalSupportedTools []string                `json:"experimental_supported_tools"`
+	ModelMessages              CatalogModelMessages    `json:"model_messages"`
+	SupportsReasoningSummary   bool                    `json:"supports_reasoning_summaries"`
+	SupportsParallelTools      bool                    `json:"supports_parallel_tool_calls"`
+	SupportsSearchTool         bool                    `json:"supports_search_tool"`
+	SupportedInAPI             bool                    `json:"supported_in_api"`
+	ShellType                  string                  `json:"shell_type"`
+	Visibility                 string                  `json:"visibility"`
+	InputModalities            []string                `json:"input_modalities"`
+	TruncationPolicy           CatalogTruncationPolicy `json:"truncation_policy"`
+	PreferWebsockets           bool                    `json:"prefer_websockets"`
+	MinimalClientVersion       string                  `json:"minimal_client_version"`
 }
 
 // CatalogReasoningLevel describes one selectable reasoning effort tier.
@@ -77,8 +86,8 @@ func BuildModelsCatalog(
 	mode CapabilityMode,
 ) ModelsCatalogResponse {
 	models := make([]CatalogModel, 0, len(entries))
-	for _, entry := range entries {
-		models = append(models, catalogModelFromAlias(entry, mode))
+	for idx, entry := range entries {
+		models = append(models, catalogModelFromAlias(entry, mode, idx))
 	}
 
 	return ModelsCatalogResponse{Models: models}
@@ -87,6 +96,7 @@ func BuildModelsCatalog(
 func catalogModelFromAlias(
 	entry adaptermodel.ResolvedAlias,
 	mode CapabilityMode,
+	priority int,
 ) CatalogModel {
 	contextWindow := entry.Context
 	maxContextWindow := entry.Context
@@ -141,21 +151,25 @@ func catalogModelFromAlias(
 	preferWebsockets := mode.WebsocketEnabled && entry.Backend == adaptermodel.BackendCodex
 
 	return CatalogModel{
-		Slug:                     entry.Alias,
-		DisplayName:              entry.Alias,
-		Description:              entry.Alias + " (" + entry.Backend.String() + ")",
-		DefaultReasoningLevel:    defaultReasoning,
-		SupportedReasoningLevels: levels,
-		ContextWindow:            contextWindow,
-		MaxContextWindow:         maxContextWindow,
-		MaxTokens:                entry.MaxOutputTokens,
-		SupportsReasoningSummary: len(levels) > 0,
-		SupportsParallelTools:    entry.SupportsTools,
-		SupportsSearchTool:       false,
-		SupportedInAPI:           true,
-		ShellType:                catalogShellCommand,
-		Visibility:               catalogVisibilityList,
-		InputModalities:          inputModalities,
+		Slug:                       entry.Alias,
+		DisplayName:                entry.Alias,
+		Description:                entry.Alias + " (" + entry.Backend.String() + ")",
+		DefaultReasoningLevel:      defaultReasoning,
+		SupportedReasoningLevels:   levels,
+		ContextWindow:              contextWindow,
+		MaxContextWindow:           maxContextWindow,
+		MaxTokens:                  entry.MaxOutputTokens,
+		Priority:                   priority,
+		SupportVerbosity:           false,
+		ExperimentalSupportedTools: []string{},
+		ModelMessages:              CatalogModelMessages{InstructionsTemplate: ""},
+		SupportsReasoningSummary:   len(levels) > 0,
+		SupportsParallelTools:      entry.SupportsTools,
+		SupportsSearchTool:         false,
+		SupportedInAPI:             true,
+		ShellType:                  catalogShellCommand,
+		Visibility:                 catalogVisibilityList,
+		InputModalities:            inputModalities,
 		TruncationPolicy: CatalogTruncationPolicy{
 			Mode:  catalogTruncationModeTokens,
 			Limit: truncationLimit,
