@@ -5,11 +5,14 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
+	"strconv"
 
 	adapteranthropic "goodkind.io/clyde/internal/adapter/anthropic"
 	"goodkind.io/clyde/internal/adapter/antigravity"
 	adaptercodex "goodkind.io/clyde/internal/adapter/codex"
 	adaptercursor "goodkind.io/clyde/internal/adapter/cursor"
+	"goodkind.io/clyde/internal/adapter/errcontract"
 	"goodkind.io/clyde/internal/adapter/ingresscontract"
 	adapterprovider "goodkind.io/clyde/internal/adapter/provider"
 	adapterresolver "goodkind.io/clyde/internal/adapter/resolver"
@@ -94,6 +97,17 @@ func antigravityProviderAdapterError(err error) *adapterError {
 			typed.Code,
 			typed.Message,
 		)
+		if typed.RetryAfter > 0 {
+			seconds := int(math.Ceil(typed.RetryAfter.Seconds()))
+			if seconds > 0 {
+				mapped.Original = &errcontract.UpstreamDetails{
+					Message:    "",
+					Code:       "",
+					Param:      "",
+					RetryAfter: strconv.Itoa(seconds),
+				}
+			}
+		}
 	case errors.As(err, &invalid):
 		mapped = adapterErrInvalidRequest(invalid.Error(), err)
 	case errors.As(err, &refresh) && refresh.Permanent:

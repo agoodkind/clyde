@@ -19,19 +19,19 @@ type EnvelopeMetadata struct {
 	Step           int
 }
 
-// NewCodeAssistEnvelope adds Code Assist identity fields to a Gemini request.
+// NewCodeAssistEnvelope adds Code Assist identity fields to a request body.
 //
-// It rejects non-Gemini wire models before generating the request identifier.
+// It rejects empty wire model names before generating the request identifier.
 //
 // Results:
 //   - envelope: CodeAssistEnvelope with model, project, agent ID, and session.
-//   - error: InvalidRequestError when metadata omits a gemini- wire model.
+//   - error: InvalidRequestError when metadata omits a model name.
 func NewCodeAssistEnvelope(
 	body GenerateContentRequest,
 	metadata EnvelopeMetadata,
 ) (CodeAssistEnvelope, error) {
-	if !strings.HasPrefix(metadata.Model, "gemini-") {
-		return CodeAssistEnvelope{}, invalid("Antigravity requires a Gemini model")
+	if strings.TrimSpace(metadata.Model) == "" {
+		return CodeAssistEnvelope{}, invalid("Antigravity requires a model name")
 	}
 
 	return CodeAssistEnvelope{

@@ -32,6 +32,21 @@ func TestErrorBoundaryAntigravityProviderAdapterError(t *testing.T) {
 	}
 }
 
+func TestErrorBoundaryAntigravityForwardsRoundedRetryAfter(t *testing.T) {
+	t.Parallel()
+	upstream := antigravity.ParseUpstreamError(
+		http.StatusTooManyRequests,
+		[]byte(
+			`{"error":{"code":429,"message":"fixture rate limit","details":[`+
+				`{"@type":"type.googleapis.com/google.rpc.RetryInfo","retryDelay":"1.2s"}]}}`,
+		),
+	)
+	mapped := antigravityProviderAdapterError(upstream)
+	if mapped.Original == nil || mapped.Original.RetryAfter != "2" {
+		t.Fatalf("Original = %+v, want RetryAfter 2", mapped.Original)
+	}
+}
+
 // errorBoundaryRouteFamily is the family-tag used by table-driven
 // rows in the contract test so each row's assertion can pick the
 // correct envelope shape to decode.

@@ -183,29 +183,48 @@ include_thoughts = true
 	}
 }
 
-func TestAntigravityWildcardMustRestrictModelsToGemini(t *testing.T) {
+func TestAntigravityWildcardAllowsNonGeminiPatterns(t *testing.T) {
 	t.Setenv("CLYDE_TEST_ANTIGRAVITY_CLIENT_SECRET", "fixture-secret")
 
-	const route = `
+	const backend = `
 [adapter.antigravity]
 enabled = true
 client_id = "fixture-client"
 client_secret_env = "CLYDE_TEST_ANTIGRAVITY_CLIENT_SECRET"
+`
 
+	for _, tc := range []struct {
+		name    string
+		pattern string
+		wantErr string
+	}{
+		{name: "claude wildcard", pattern: "claude-*", wantErr: ""},
+		{name: "catch-all wildcard", pattern: "*", wantErr: ""},
+		{name: "empty pattern", pattern: "", wantErr: "match must be set"},
+		{name: "invalid glob", pattern: "[", wantErr: "invalid glob"},
+	} {
+		t.Run(
+			tc.name,
+			func(t *testing.T) {
+				dir := t.TempDir()
+				route := `
 [[adapter.model_routes]]
-match = "*"
+match = "` + tc.pattern + `"
 surfaces = ["cursor", "openai"]
 provider = "antigravity"
 wire_model_policy = "preserve"
 capability_policy = "passthrough"
 `
-	dir := t.TempDir()
-	writeModelConfig(t, dir, route)
-	if _, err := loadConfig(dir); err == nil ||
-		!strings.Contains(err.Error(), "match must start with gemini-") {
-		t.Fatalf(
-			"loadConfig with unrestricted Antigravity route = %v, want Gemini prefix error",
-			err,
+				writeModelConfig(t, dir, backend+route)
+				_, err := loadConfig(dir)
+				if tc.wantErr == "" && err != nil {
+					t.Fatalf("loadConfig(%q) = %v, want nil", tc.pattern, err)
+				}
+
+				if tc.wantErr != "" && (err == nil || !strings.Contains(err.Error(), tc.wantErr)) {
+					t.Fatalf("loadConfig(%q) = %v, want %q", tc.pattern, err, tc.wantErr)
+				}
+			},
 		)
 	}
 }

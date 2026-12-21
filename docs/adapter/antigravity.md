@@ -1,11 +1,20 @@
 # Antigravity backend
 
-Antigravity serves Gemini models on the OpenAI-compatible adapter. Clyde
-validates the resolved Gemini model before sending a request.
+Antigravity serves configured models on the OpenAI-compatible adapter.
+Clyde requires a non-empty wire model name before sending a request.
 
-The model list includes an advertised Antigravity catalog entry only when
-the account lists its Gemini wire model. Wildcard routes can match model
-IDs that do not have an advertised catalog entry.
+The `/v1/models` endpoint lists all advertised Antigravity catalog entries
+from `[adapter.models.*]` without filtering them through
+`fetchAvailableModels`. Wildcard routes can match model IDs that do not
+have an advertised catalog entry.
+
+Before streaming begins, Clyde retries retryable upstream HTTP errors up to
+two times when the retry delay does not exceed 15 seconds. Clyde uses the
+upstream retry delay when present or exponential backoff with jitter
+starting at 500 milliseconds. Terminal errors such as `QUOTA_EXHAUSTED`,
+`MODEL_CAPACITY_EXHAUSTED`, and daily quota failures return immediately.
+On the generic OpenAI listener, Clyde forwards upstream retry delays in
+the `Retry-After` HTTP header.
 
 ## Login and project
 

@@ -176,3 +176,76 @@ func TestAntigravityGenericChatRestoresScopedToolSignature(t *testing.T) {
 		t.Fatal("adapter restored a signature after the tool call changed")
 	}
 }
+
+func TestAntigravityRateLimitForwardsRetryAfterOnOpenAIListener(t *testing.T) {
+	srv := newAntigravityRoutingServer(
+		t,
+		http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Retry-After", "30")
+			w.WriteHeader(http.StatusTooManyRequests)
+			_, _ = io.WriteString(
+				w,
+				`{"error":{"code":429,"message":"fixture rate limited","status":"RESOURCE_EXHAUSTED","details":[`+
+					`{"@type":"type.googleapis.com/google.rpc.ErrorInfo","reason":"RATE_LIMIT_EXCEEDED"}]}}`,
+			)
+		}),
+	)
+
+	tests := []struct {
+		path, body string
+	}{
+		{
+			path: "/v1/chat/completions",
+			body: `{"model":"gemini-fixture","messages":[{"role":"user","content":"hello"}],"stream":true}`,
+		},
+		{path: "/v1/responses", body: `{"model":"gemini-fixture","input":"hello","stream":true}`},
+	}
+	for _, test := range tests {
+		t.Run(
+			test.path,
+			func(t *testing.T) {
+				openAIReq := httptest.NewRequest(
+					http.MethodPost,
+					test.path,
+					strings.NewReader(test.body),
+				)
+				openAIReq.Header.Set("Content-Type", "application/json")
+				openAIReq = openAIReq.WithContext(
+					context.WithValue(openAIReq.Context(), ingressLabelKey{}, "openai"),
+				)
+				openAIRec := httptest.NewRecorder()
+				srv.mux.ServeHTTP(openAIRec, openAIReq)
+				if openAIRec.Code != http.StatusTooManyRequests ||
+					openAIRec.Header().Get("Retry-After") != "30" {
+					t.Fatalf(
+						"OpenAI status = %d Retry-After = %q body = %s",
+						openAIRec.Code,
+						openAIRec.Header().Get("Retry-After"),
+						openAIRec.Body.String(),
+					)
+				}
+
+				cursorReq := httptest.NewRequest(
+					http.MethodPost,
+					test.path,
+					strings.NewReader(test.body),
+				)
+				cursorReq.Header.Set("Content-Type", "application/json")
+				cursorReq = cursorReq.WithContext(
+					context.WithValue(cursorReq.Context(), ingressLabelKey{}, "cursor"),
+				)
+				cursorRec := httptest.NewRecorder()
+				srv.mux.ServeHTTP(cursorRec, cursorReq)
+				if cursorRec.Code != http.StatusBadRequest ||
+					cursorRec.Header().Get("Retry-After") != "" {
+					t.Fatalf(
+						"Cursor status = %d Retry-After = %q body = %s",
+						cursorRec.Code,
+						cursorRec.Header().Get("Retry-After"),
+						cursorRec.Body.String(),
+					)
+				}
+			},
+		)
+	}
+}

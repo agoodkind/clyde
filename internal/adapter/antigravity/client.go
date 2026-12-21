@@ -188,7 +188,7 @@ func (client *Client) Stream(
 			return nil, fmt.Errorf("read Code Assist rejection: %w", err)
 		}
 
-		return nil, ParseUpstreamError(response.StatusCode, rejection)
+		return nil, ParseUpstreamErrorWithHeaders(response.StatusCode, rejection, response.Header)
 	}
 
 	return response, nil

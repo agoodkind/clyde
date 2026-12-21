@@ -9,6 +9,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 )
@@ -29,12 +30,10 @@ type availableModel struct {
 	Model string `json:"model"`
 }
 
-// AvailableModels lists the account's Gemini wire model IDs.
-//
-// The adapter intersects these IDs with its advertised local catalog.
+// AvailableModels lists the account's wire model IDs from Code Assist.
 //
 // Results:
-//   - model IDs: Gemini wire names returned by fetchAvailableModels.
+//   - model IDs: sorted non-empty model names returned by fetchAvailableModels.
 //   - error: auth, project discovery, HTTP transport, or decode failure.
 func (p *Provider) AvailableModels(ctx context.Context) ([]string, error) {
 	token, fingerprint, err := p.authorization(ctx)
@@ -109,7 +108,7 @@ func (client *Client) availableModels(
 	}
 
 	if response.StatusCode < http.StatusOK || response.StatusCode >= http.StatusMultipleChoices {
-		return nil, ParseUpstreamError(response.StatusCode, data)
+		return nil, ParseUpstreamErrorWithHeaders(response.StatusCode, data, response.Header)
 	}
 
 	var result availableModelsResponse
@@ -126,10 +125,13 @@ func (client *Client) availableModels(
 	var ids []string
 
 	for id := range result.Models {
-		if strings.HasPrefix(id, "gemini-") {
-			ids = append(ids, id)
+		trimmed := strings.TrimSpace(id)
+		if trimmed != "" {
+			ids = append(ids, trimmed)
 		}
 	}
+
+	slices.Sort(ids)
 
 	return ids, nil
 }

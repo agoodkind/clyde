@@ -5,60 +5,94 @@ import (
 	"encoding/json"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strings"
+	"sync/atomic"
 	"testing"
 
 	adaptercodex "goodkind.io/clyde/internal/adapter/codex"
 	adaptermodel "goodkind.io/clyde/internal/adapter/model"
 	"goodkind.io/clyde/internal/adapter/modeldiscovery"
+	adapterprovider "goodkind.io/clyde/internal/adapter/provider"
+	adapterresolver "goodkind.io/clyde/internal/adapter/resolver"
 	"goodkind.io/clyde/internal/config"
 )
 
-func TestAvailableModelEntriesIntersectsAntigravityAccountAndCatalog(t *testing.T) {
-	server := newAntigravityRoutingServer(
-		t,
+func TestHandleModelsIncludesExplicitAntigravityCatalogEntries(t *testing.T) {
+	var discoveryCalls atomic.Int32
+	wire := httptest.NewServer(
 		http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
-			if request.URL.Path != "/v1internal:fetchAvailableModels" {
-				t.Errorf("unexpected model discovery request %s", request.URL.Path)
+			if request.URL.Path == "/v1internal:fetchAvailableModels" {
+				discoveryCalls.Add(1)
 			}
 
-			_, _ = io.WriteString(
-				writer,
-				`{"models":{"gemini-available":{},"gemini-unlisted":{},"claude-test":{}}}`,
-			)
+			_, _ = io.WriteString(writer, `{"models":{"gemini-available":{},"claude-test":{}}}`)
 		}),
 	)
+	t.Cleanup(wire.Close)
 
-	entries, err := server.availableModelEntries(
-		t.Context(),
-		[]adaptermodel.ResolvedAlias{
-			{
-				Alias:     "gemini-local-alias",
-				WireModel: "gemini-available",
-				Backend:   BackendAntigravity,
-			},
-			{
-				Alias:     "gemini-unavailable",
-				WireModel: "gemini-unavailable",
-				Backend:   BackendAntigravity,
-			},
-			{Alias: "claude-local", WireModel: "claude-test", Backend: BackendAnthropic},
+	_, port, err := net.SplitHostPort(strings.TrimPrefix(wire.URL, "http://"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	cfg := baseConfig()
+	cfg.Antigravity = config.AdapterAntigravity{
+		Enabled:       true,
+		BaseURL:       "http://" + net.JoinHostPort("localhost", port),
+		ClientVersion: "1.2.3",
+		ClientID:      "fixture-client",
+		ClientSecret:  "fixture-secret",
+		Project:       "fixture-project",
+	}
+	supportsTools := true
+	supportsVision := true
+	cfg.ModelProfiles["gemini-4-neon"] = config.AdapterModelProfile{
+		Contexts: []config.AdapterModelProfileContext{
+			{Name: "default", Tokens: 1_000_000},
 		},
+		MaxOutputTokens:  64_000,
+		ReasoningEfforts: []config.AdapterReasoningEffort{"high"},
+		DefaultEffort:    "high",
+		SupportsTools:    &supportsTools,
+		SupportsVision:   &supportsVision,
+	}
+	cfg.Models["clyde-gemini-4-neon-high"] = config.AdapterModelDeclaration{
+		Provider:  config.AdapterModelProviderAntigravity,
+		WireModel: "gemini-4-neon-high",
+		Profile:   "gemini-4-neon",
+		Advertise: true,
+	}
+
+	srv, err := New(
+		t.Context(),
+		cfg,
+		config.LoggingConfig{},
+		Deps{
+			GetAuth: func(id adapterresolver.ProviderID) adapterprovider.AuthLookup {
+				if id == adapterresolver.ProviderAntigravity {
+					return antigravityFixtureAuth{}
+				}
+
+				return nil
+			},
+		},
+		slog.New(slog.NewTextHandler(io.Discard, nil)),
 	)
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	var aliases []string
-
-	for _, entry := range entries {
-		aliases = append(aliases, entry.Alias)
+	listed := listedModelIDs(t, srv)
+	if !slices.Contains(listed, "clyde-gemini-4-neon-high") {
+		t.Fatalf("listed = %v, want explicit Antigravity catalog entry", listed)
 	}
 
-	if !slices.Equal(aliases, []string{"gemini-local-alias", "claude-local"}) {
-		t.Fatalf("model aliases = %v", aliases)
+	if calls := discoveryCalls.Load(); calls != 0 {
+		t.Fatalf("fetchAvailableModels calls = %d, want 0", calls)
 	}
 }
 

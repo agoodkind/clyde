@@ -5,10 +5,12 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
 	"goodkind.io/clyde/internal/adapter/errcontract"
+	"goodkind.io/clyde/internal/clock"
 )
 
 // UpstreamError records the status, classification, and retry instructions
@@ -107,6 +109,56 @@ func ParseUpstreamError(status int, body []byte) *UpstreamError {
 			(class == errcontract.UpstreamClassRateLimit && details.retryable)),
 		RetryAfter: details.retryDelay,
 	}
+}
+
+// ParseUpstreamErrorWithHeaders decodes an Antigravity HTTP error envelope
+// and falls back to the HTTP Retry-After header when the JSON body omits a
+// positive retry delay.
+//
+// Results:
+//   - upstream error: status, error class, retryable flag, and retry delay.
+func ParseUpstreamErrorWithHeaders(
+	status int,
+	body []byte,
+	headers http.Header,
+) *UpstreamError {
+	upstream := ParseUpstreamError(status, body)
+	if upstream.RetryAfter <= 0 {
+		upstream.RetryAfter = parseRetryAfterHeader(headers, clock.Now())
+	}
+
+	return upstream
+}
+
+func parseRetryAfterHeader(headers http.Header, now time.Time) time.Duration {
+	if headers == nil {
+		return 0
+	}
+
+	raw := strings.TrimSpace(headers.Get("Retry-After"))
+	if raw == "" {
+		return 0
+	}
+
+	if seconds, err := strconv.Atoi(raw); err == nil {
+		if seconds > 0 {
+			return time.Duration(seconds) * time.Second
+		}
+
+		return 0
+	}
+
+	parsed, err := http.ParseTime(raw)
+	if err != nil {
+		return 0
+	}
+
+	delay := parsed.Sub(now)
+	if delay <= 0 {
+		return 0
+	}
+
+	return delay
 }
 
 func validationLink(raw string) string {

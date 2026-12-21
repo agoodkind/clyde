@@ -13,7 +13,7 @@ import (
 	"goodkind.io/clyde/internal/config"
 )
 
-func TestAvailableModelsReportsOnlyAccountGeminiIDs(t *testing.T) {
+func TestAvailableModelsReportsAllNonEmptyAccountIDs(t *testing.T) {
 	server := httptest.NewTLSServer(
 		http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
 			if request.Method != http.MethodPost ||
@@ -32,7 +32,7 @@ func TestAvailableModelsReportsOnlyAccountGeminiIDs(t *testing.T) {
 
 			_, _ = io.WriteString(
 				writer,
-				`{"models":{"gemini-test":{},"claude-test":{},"gpt-oss-test":{}}}`,
+				`{"models":{"gemini-test":{},"claude-test":{},"tab_jump_flash":{},"":{},"gpt-oss-test":{}}}`,
 			)
 		}),
 	)
@@ -54,7 +54,8 @@ func TestAvailableModelsReportsOnlyAccountGeminiIDs(t *testing.T) {
 	}
 
 	models, err := backend.AvailableModels(t.Context())
-	if err != nil || !slices.Equal(models, []string{"gemini-test"}) {
-		t.Fatalf("available models = %v, error = %v", models, err)
+	want := []string{"claude-test", "gemini-test", "gpt-oss-test", "tab_jump_flash"}
+	if err != nil || !slices.Equal(models, want) {
+		t.Fatalf("available models = %v, want %v, error = %v", models, want, err)
 	}
 }
