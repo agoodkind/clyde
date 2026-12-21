@@ -45,6 +45,13 @@ jobs:
         with:
           path: ${{ env.GOCACHE }}
           key: clyde-race-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.setup-go.outputs.go-version }}-${{ hashFiles('go.mod', 'go.sum', 'Makefile', 'bootstrap.mk') }}
+      - name: Cache staticembed model files
+        uses: actions/cache@v6
+        with:
+          path: |
+            internal/conversation/staticembed/model/model.safetensors
+            internal/conversation/staticembed/model/tokenizer.json
+          key: staticembed-model-v1-${{ hashFiles('internal/conversation/staticembed/model/manifest.json') }}
       - name: Native build prerequisites
         run: make native-prereqs
       # Ginkgo issue #871 can hang its CLI on Linux amd64 with race detection.
