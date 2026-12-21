@@ -738,7 +738,7 @@ func (p *responsesStreamWriter) getOrCreateTool(
 
 	state := &responsesStreamToolState{
 		itemID:      "fc_" + p.itemBase + "_" + strconv.Itoa(tc.Index),
-		callID:      responsesStreamCallID(p.itemBase, tc),
+		callID:      adapteropenai.ResponsesCallID(p.itemBase, tc),
 		name:        tc.Function.Name,
 		outputIndex: p.nextOutputIndex,
 		index:       tc.Index,
@@ -750,10 +750,6 @@ func (p *responsesStreamWriter) getOrCreateTool(
 	p.toolOrder = append(p.toolOrder, tc.Index)
 
 	return state, true
-}
-
-func responsesStreamCallID(base string, tc adapteropenai.ToolCall) string {
-	return "call_" + base + "_" + strconv.Itoa(tc.Index)
 }
 
 func (p *responsesStreamWriter) closeTools(status adapteropenai.ResponsesOutputItemStatus) error {
@@ -1055,7 +1051,7 @@ func responsesOutputFromEvents(
 							Role:      "",
 							Content:   nil,
 							Summary:   nil,
-							CallID:    "call_" + base + "_" + strconv.Itoa(toolCall.Index),
+							CallID:    adapteropenai.ResponsesCallID(base, toolCall),
 							Namespace: "",
 							Name:      toolCall.Function.Name,
 							Arguments: toolCall.Function.Arguments,

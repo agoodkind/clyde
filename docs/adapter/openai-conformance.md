@@ -38,7 +38,8 @@ Behaviors that extend or narrow the standard OpenAI contract on a generic OpenAI
 - Every error object adds a `clyde` diagnostics member with the request ID and listener.
 - Codex usage policy rejections return `invalid_request_error` with `code: "upstream_policy_rejected"`, a plain explanation, and the Clyde request ID.
 - Failures without an upstream HTTP status map to HTTP 429 (rate limit), 401 (authentication), 502 (network or generic failure), or 503 (unavailable backend). Upstream 5xx statuses other than 500, 502, 503, and 504 return HTTP 500.
-- Clyde does not store conversations or responses on the server: `store` is always `false`, and requests containing `previous_response_id`, `prompt`, or `conversation` return HTTP 400.
+- Clyde returns `store: false` and rejects requests containing `previous_response_id`, `prompt`, or `conversation` with HTTP 400. Clients supply the conversation history on each request.
+- For Gemini tool calls, Clyde saves signature metadata locally. Streaming and non-streaming Responses clients return the original `function_call` items with their `function_call_output` items. Clyde does not add signatures or replay markers to the response.
 - `access_programs` is always `null` in Responses output, and non-null `access_programs` inputs return HTTP 400.
 - On a generic OpenAI listener, if a provider omits required Responses usage details, Clyde returns HTTP 502 (nonstreaming) or `response.failed` (streaming) instead of substituting zero.
 - Optional no-op hints (`prompt_cache_key`, `prompt_cache_options`, `prompt_cache_retention`, `safety_identifier`, `prediction`, `user`, and `metadata`) are accepted without changing output.
