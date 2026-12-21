@@ -705,6 +705,125 @@ func TestRegistryEffortWireModelsRequiresEffortWithoutDefault(t *testing.T) {
 	}
 }
 
+func TestRegistryEffortWireModelsFiltersAdvertisedEfforts(t *testing.T) {
+	cfg := catalogTestConfig()
+	tools := true
+	vision := true
+	cfg.Antigravity.Enabled = true
+	cfg.ModelProfiles = map[string]config.AdapterModelProfile{
+		"gemini-text-262144": {
+			Contexts: []config.AdapterModelProfileContext{
+				{Name: "default", Tokens: 262_144},
+			},
+			MaxOutputTokens:  65_536,
+			ReasoningEfforts: []config.AdapterReasoningEffort{"low", "medium", "high", "xhigh"},
+			DefaultEffort:    "medium",
+			SupportsTools:    &tools,
+			SupportsVision:   &vision,
+		},
+	}
+	cfg.Models = map[string]config.AdapterModelDeclaration{
+		"Carbon": {
+			Provider:      config.AdapterModelProviderAntigravity,
+			Profile:       "gemini-text-262144",
+			DefaultEffort: "medium",
+			Advertise:     true,
+			EffortWireModels: map[config.AdapterReasoningEffort]string{
+				"low":    "carbon-low",
+				"medium": "carbon-medium",
+				"high":   "carbon-high",
+			},
+		},
+		"Helium Tiered": {
+			Provider:      config.AdapterModelProviderAntigravity,
+			Profile:       "gemini-text-262144",
+			DefaultEffort: "high",
+			Advertise:     true,
+			EffortWireModels: map[config.AdapterReasoningEffort]string{
+				"high":  "helium-tiered-high",
+				"xhigh": "helium-tiered-xhigh",
+			},
+		},
+		"Gemini Regular": {
+			Provider:  config.AdapterModelProviderAntigravity,
+			WireModel: "gemini-regular",
+			Profile:   "gemini-text-262144",
+			Advertise: true,
+		},
+	}
+
+	registry, err := NewRegistry(cfg)
+	if err != nil {
+		t.Fatalf("NewRegistry: %v", err)
+	}
+
+	wantByAlias := map[string][]string{
+		"Carbon":         {"low", "medium", "high"},
+		"Helium Tiered":  {"high", "xhigh"},
+		"Gemini Regular": {"low", "medium", "high", "xhigh"},
+	}
+
+	gotByAlias := make(map[string][]string, len(wantByAlias))
+
+	for _, entry := range registry.List() {
+		gotByAlias[entry.Alias] = entry.Efforts
+	}
+
+	for alias, want := range wantByAlias {
+		if !slices.Equal(gotByAlias[alias], want) {
+			t.Fatalf("%s efforts = %v, want %v", alias, gotByAlias[alias], want)
+		}
+	}
+}
+
+func TestFilterEffortsForWireModels(t *testing.T) {
+	tests := []struct {
+		name             string
+		efforts          []string
+		effortWireModels map[string]string
+		want             []string
+	}{
+		{
+			name:    "empty map leaves efforts unchanged",
+			efforts: []string{"low", "medium", "high", "xhigh"},
+			want:    []string{"low", "medium", "high", "xhigh"},
+		},
+		{
+			name:    "preserves profile order for subset",
+			efforts: []string{"low", "medium", "high", "xhigh"},
+			effortWireModels: map[string]string{
+				"xhigh": "wire-xhigh",
+				"high":  "wire-high",
+			},
+			want: []string{"high", "xhigh"},
+		},
+		{
+			name: "empty efforts falls back to sorted map keys",
+			effortWireModels: map[string]string{
+				"xhigh": "wire-xhigh",
+				"low":   "wire-low",
+				"high":  "wire-high",
+			},
+			want: []string{"high", "low", "xhigh"},
+		},
+		{
+			name: "empty efforts and empty map returns nil",
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(
+			test.name,
+			func(t *testing.T) {
+				got := FilterEffortsForWireModels(test.efforts, test.effortWireModels)
+				if !slices.Equal(got, test.want) {
+					t.Fatalf("FilterEffortsForWireModels() = %v, want %v", got, test.want)
+				}
+			},
+		)
+	}
+}
+
 func catalogTestConfig() config.AdapterConfig {
 	return config.AdapterConfig{
 		ClientIdentity: config.AdapterClientIdentity{

@@ -1,9 +1,6 @@
 package codex
 
 import (
-	"maps"
-	"slices"
-
 	adaptermodel "goodkind.io/clyde/internal/adapter/model"
 	"goodkind.io/clyde/internal/config"
 )
@@ -169,15 +166,7 @@ func catalogModelFromAlias(
 }
 
 func catalogSupportedEfforts(entry adaptermodel.ResolvedAlias) []string {
-	if len(entry.Efforts) > 0 {
-		return entry.Efforts
-	}
-
-	if len(entry.EffortWireModels) > 0 {
-		return slices.Sorted(maps.Keys(entry.EffortWireModels))
-	}
-
-	return nil
+	return adaptermodel.FilterEffortsForWireModels(entry.Efforts, entry.EffortWireModels)
 }
 
 func defaultEffortDescription(effort string) string {

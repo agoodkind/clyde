@@ -113,3 +113,72 @@ func TestBuildModelsCatalogShapesEntriesAndCapabilities(t *testing.T) {
 		t.Fatalf("ws non-codex model = %+v, want prefer_websockets false", wsCatalog.Models[1])
 	}
 }
+
+func TestBuildModelsCatalogFiltersEffortsToEffortWireModels(t *testing.T) {
+	entries := []adaptermodel.ResolvedAlias{
+		{
+			Alias:           "Carbon",
+			Backend:         adaptermodel.BackendAntigravity,
+			Context:         262_144,
+			MaxOutputTokens: 65_536,
+			Efforts:         []string{"low", "medium", "high", "xhigh"},
+			DefaultEffort:   "medium",
+			EffortWireModels: map[string]string{
+				"low":    "carbon-low",
+				"medium": "carbon-medium",
+				"high":   "carbon-high",
+			},
+			Advertise: true,
+		},
+		{
+			Alias:           "Helium Tiered",
+			Backend:         adaptermodel.BackendAntigravity,
+			Context:         262_144,
+			MaxOutputTokens: 65_536,
+			Efforts:         []string{"low", "medium", "high", "xhigh"},
+			DefaultEffort:   "high",
+			EffortWireModels: map[string]string{
+				"high":  "helium-tiered-high",
+				"xhigh": "helium-tiered-xhigh",
+			},
+			Advertise: true,
+		},
+		{
+			Alias:           "Gemini Regular",
+			Backend:         adaptermodel.BackendAntigravity,
+			WireModel:       "gemini-regular",
+			Context:         262_144,
+			MaxOutputTokens: 65_536,
+			Efforts:         []string{"low", "medium", "high", "xhigh"},
+			DefaultEffort:   "medium",
+			Advertise:       true,
+		},
+	}
+
+	catalog := BuildModelsCatalog(entries, CapabilityMode{WebsocketEnabled: false})
+	wantBySlug := map[string][]string{
+		"Carbon":         {"low", "medium", "high"},
+		"Helium Tiered":  {"high", "xhigh"},
+		"Gemini Regular": {"low", "medium", "high", "xhigh"},
+	}
+
+	if len(catalog.Models) != len(wantBySlug) {
+		t.Fatalf("models count = %d, want %d", len(catalog.Models), len(wantBySlug))
+	}
+
+	for _, model := range catalog.Models {
+		got := make([]string, 0, len(model.SupportedReasoningLevels))
+		for _, level := range model.SupportedReasoningLevels {
+			got = append(got, level.Effort)
+		}
+
+		want, ok := wantBySlug[model.Slug]
+		if !ok {
+			t.Fatalf("unexpected model slug %q", model.Slug)
+		}
+
+		if !slices.Equal(got, want) {
+			t.Fatalf("%s supported_reasoning_levels = %v, want %v", model.Slug, got, want)
+		}
+	}
+}
