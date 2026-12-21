@@ -88,6 +88,10 @@ type AdapterConfig struct {
 	// ingress=cursor while the primary Port is tagged ingress=openai.
 	// Zero (default) binds only the primary listener.
 	CursorIngressPort int `json:"cursorIngressPort,omitempty" toml:"cursor_ingress_port,omitempty"`
+	// Listeners declares named additional adapter listener ports. Each listener
+	// binds one port on Host, selects the openai or cursor ingress surface, and
+	// maps each exposed provider to one login profile ID.
+	Listeners map[string]AdapterListenerConfig `json:"listeners,omitempty" toml:"listeners,omitempty"`
 	// SyntheticThinkingStyle selects the Cursor BYOK thinking display.
 	SyntheticThinkingStyle SyntheticThinkingStyle `json:"syntheticThinkingStyle,omitempty" toml:"synthetic_thinking_style,omitempty"`
 

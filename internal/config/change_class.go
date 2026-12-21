@@ -86,7 +86,8 @@ func ClassifyConfigChange(oldCfg, newCfg Config) Route {
 func listenerTopologyMoved(oldCfg, newCfg Config) bool {
 	if oldCfg.Adapter.Host != newCfg.Adapter.Host ||
 		oldCfg.Adapter.Port != newCfg.Adapter.Port ||
-		oldCfg.Adapter.CursorIngressPort != newCfg.Adapter.CursorIngressPort {
+		oldCfg.Adapter.CursorIngressPort != newCfg.Adapter.CursorIngressPort ||
+		adapterListenersMoved(oldCfg.Adapter, newCfg.Adapter) {
 		return true
 	}
 
@@ -95,6 +96,27 @@ func listenerTopologyMoved(oldCfg, newCfg Config) bool {
 	}
 
 	return mitmListenersMoved(oldCfg.MITM, newCfg.MITM)
+}
+
+// adapterListenersMoved reports whether the named custom adapter listener set
+// or any listener's port changed, which requires a fresh bind.
+func adapterListenersMoved(oldAdapter, newAdapter AdapterConfig) bool {
+	if len(oldAdapter.Listeners) != len(newAdapter.Listeners) {
+		return true
+	}
+
+	for name, oldListener := range oldAdapter.Listeners {
+		newListener, ok := newAdapter.Listeners[name]
+		if !ok {
+			return true
+		}
+
+		if oldListener.Port != newListener.Port {
+			return true
+		}
+	}
+
+	return false
 }
 
 // mitmListenersMoved reports whether the MITM listener set or any listener's

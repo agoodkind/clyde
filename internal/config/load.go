@@ -424,6 +424,10 @@ func applyLoggingDefaultsAndValidate(cfg *Config) error {
 		return err
 	}
 
+	if err := applyAdapterListenerDefaultsAndValidate(&cfg.Adapter); err != nil {
+		return err
+	}
+
 	return validateAdapterModelCatalog(&cfg.Adapter)
 }
 

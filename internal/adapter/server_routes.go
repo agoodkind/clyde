@@ -72,10 +72,11 @@ func localTCPPort(conn net.Conn) int {
 }
 
 // ingressLabel maps an accepted connection to its ingress label by the
-// local port it landed on: the configured Cursor ingress port is tagged
-// "cursor", every other adapter port is tagged "openai".
+// local port it landed on. Custom listeners use their configured surface, the
+// configured Cursor ingress port is tagged "cursor", and every other port is
+// tagged "openai".
 func (s *Server) ingressLabel(c net.Conn) string {
-	return ingressLabelForPort(s.cfg.CursorIngressPort, localTCPPort(c))
+	return s.ingressLabelForPort(localTCPPort(c))
 }
 
 // ingressLabelForPort returns "cursor" when localPort matches the configured
