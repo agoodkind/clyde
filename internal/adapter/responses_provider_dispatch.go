@@ -178,7 +178,7 @@ func (p preparedResponsesProvider) Execute(
 
 		return result, nil
 	case adapterresolver.ProviderAntigravity:
-		return s.executeAntigravityProvider(ctx, *p.antigravity, s.antigravityProvider, w)
+		return s.executeResponsesWithReplay(ctx, *p.antigravity, w)
 	case BackendClaude, BackendPassthroughOverride:
 		fallthrough
 	default:

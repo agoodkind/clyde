@@ -820,6 +820,14 @@ func (s *Server) dispatchResolvedResponsesWithID(
 		}
 	}
 
+	if resolvedReq.Provider == adapterresolver.ProviderAntigravity {
+		if err := s.prepareResponsesReplay(r, &resolvedReq); err != nil {
+			s.respondAdapterError(w, r, adapterErrInternal("could not prepare tool replay", err))
+
+			return
+		}
+	}
+
 	providerContext := responsesProviderContext(r.Context(), resolvedReq)
 	prepared, prepareErr := s.prepareResponsesProvider(providerContext, resolvedReq)
 	if prepareErr != nil {

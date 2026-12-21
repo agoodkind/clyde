@@ -179,13 +179,23 @@ func (s *Server) restoreGenericAntigravityReply(
 		return ""
 	}
 
+	targets := make(map[string]*ChatMessage, len(message.ToolCalls))
+	for _, call := range message.ToolCalls {
+		targets[call.ID] = message
+	}
+
+	restoreToolSignatures(targets, record)
+
+	return ref.ConversationID
+}
+
+func restoreToolSignatures(targets map[string]*ChatMessage, record replay.Record) {
 	for _, block := range record.Blocks {
-		if block.Part.Kind == render.SyntheticToolSignature {
+		message := targets[block.Part.Ref]
+		if message != nil && block.Part.Kind == render.SyntheticToolSignature {
 			message.ReplayParts = append(message.ReplayParts, block.Part)
 		}
 	}
-
-	return ref.ConversationID
 }
 
 func (s *Server) prepareReplyReplay(

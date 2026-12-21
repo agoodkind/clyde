@@ -67,11 +67,18 @@ when that bundle is installed. When the bundle is absent, Clyde uses
 queries the Antigravity Hub release manifest and caches the version in memory
 with a built-in minimum version floor.
 
-Gemini can attach an opaque thought signature to a function call. Clyde
-stores the signature with that call and restores it when the client
-replays the matching reply. The client receives the function call and its
-arguments. The signature remains in Clyde's replay store. Reasoning from
-another provider remains plain text.
+Gemini can attach a thought signature to a function call. Gemini requires
+that same value when the client returns the tool result. Clyde saves each
+signature in its local replay store and restores it only on the matching
+call. Parallel calls can include both signed and unsigned calls.
+
+For Responses requests, Clyde matches the ordered call IDs, function names,
+and arguments against the saved reply. A thread ID limits the lookup to
+that thread. Clyde uses the session ID when the client omits the thread ID.
+Without either identifier, Clyde requires a unique match from an anonymous
+conversation. The match survives a daemon restart.
+
+Clyde keeps reasoning from another provider as plain text.
 
 Clyde sets `include_thoughts` under `[adapter.antigravity.reasoning]` to
 `true` by default so Code Assist returns plaintext thought parts for OpenAI

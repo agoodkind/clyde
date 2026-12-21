@@ -710,7 +710,7 @@ func buildResponsesOutput(params ResponsesResponseParams) []ResponsesOutputItem 
 				Role:      "",
 				Content:   nil,
 				Summary:   nil,
-				CallID:    responsesCallID(params.ItemIDBase, tc),
+				CallID:    ResponsesCallID(params.ItemIDBase, tc),
 				Namespace: "",
 				Name:      tc.Function.Name,
 				Arguments: tc.Function.Arguments,
@@ -782,10 +782,36 @@ func responsesFunctionCallItemID(base string, index int) string {
 	return "fc_" + base + "_" + strconv.Itoa(index)
 }
 
-// responsesCallID derives the public call id from Clyde's response base and
-// the provider tool-call index.
-func responsesCallID(base string, tc ToolCall) string {
+// ResponsesCallID gives each tool call a public ID.
+//
+// When Codex reads two files in one response, the final number tells
+// Clyde which result belongs to each read.
+//
+//   - Codex returns the contents of alpha.txt with call_8f31_0.
+//   - Codex returns the contents of beta.txt with call_8f31_1.
+func ResponsesCallID(base string, tc ToolCall) string {
 	return "call_" + base + "_" + strconv.Itoa(tc.Index)
+}
+
+// ResponsesCallBase identifies the response that requested a tool call.
+//
+// Clyde uses this value to group calls even when Codex returns a result
+// between two calls in the conversation history.
+//
+//   - Clyde groups the file reads call_8f31_0 and call_8f31_1 under 8f31.
+//   - Clyde groups a later read with ID call_92ab_0 under 92ab.
+func ResponsesCallBase(id string) string {
+	suffix, ok := strings.CutPrefix(id, "call_")
+	if !ok {
+		return ""
+	}
+
+	index := strings.LastIndexByte(suffix, '_')
+	if index <= 0 {
+		return ""
+	}
+
+	return suffix[:index]
 }
 
 // RestoreFunction restores the SDK namespace on a translated call.
