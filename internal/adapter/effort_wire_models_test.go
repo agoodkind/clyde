@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -325,6 +326,170 @@ func TestHandleModelsCodexCatalogOnBothListeners(t *testing.T) {
 
 				if !found {
 					t.Fatalf("catalog-codex missing from %+v", catalogResp.Models)
+				}
+			},
+		)
+	}
+}
+
+func TestHandleModelsFiltersAdvertisedEffortsToEffortWireModels(t *testing.T) {
+	cfg := baseConfig()
+	supportsTools := true
+	supportsVision := true
+	cfg.Antigravity = config.AdapterAntigravity{
+		Enabled:       true,
+		BaseURL:       "http://localhost:8080",
+		ClientVersion: "1.2.3",
+		ClientID:      "fixture-client",
+		ClientSecret:  "fixture-secret",
+		Project:       "fixture-project",
+	}
+	cfg.ModelProfiles["gemini-text-262144"] = config.AdapterModelProfile{
+		Contexts: []config.AdapterModelProfileContext{
+			{Name: "default", Tokens: 262_144},
+		},
+		MaxOutputTokens:  65_536,
+		ReasoningEfforts: []config.AdapterReasoningEffort{"low", "medium", "high", "xhigh"},
+		DefaultEffort:    "medium",
+		SupportsTools:    &supportsTools,
+		SupportsVision:   &supportsVision,
+	}
+	cfg.Models["Carbon"] = config.AdapterModelDeclaration{
+		Provider:      config.AdapterModelProviderAntigravity,
+		Profile:       "gemini-text-262144",
+		DefaultEffort: "medium",
+		Advertise:     true,
+		EffortWireModels: map[config.AdapterReasoningEffort]string{
+			"low":    "carbon-low",
+			"medium": "carbon-medium",
+			"high":   "carbon-high",
+		},
+	}
+	cfg.Models["Helium Tiered"] = config.AdapterModelDeclaration{
+		Provider:      config.AdapterModelProviderAntigravity,
+		Profile:       "gemini-text-262144",
+		DefaultEffort: "high",
+		Advertise:     true,
+		EffortWireModels: map[config.AdapterReasoningEffort]string{
+			"high":  "helium-tiered-high",
+			"xhigh": "helium-tiered-xhigh",
+		},
+	}
+	cfg.Models["Gemini Regular"] = config.AdapterModelDeclaration{
+		Provider:  config.AdapterModelProviderAntigravity,
+		WireModel: "gemini-regular",
+		Profile:   "gemini-text-262144",
+		Advertise: true,
+	}
+
+	srv, err := New(
+		t.Context(),
+		cfg,
+		config.LoggingConfig{},
+		Deps{
+			ReplyStore: testReplyStore(t),
+			GetAuth: func(id adapterresolver.ProviderID) adapterprovider.AuthLookup {
+				if id == adapterresolver.ProviderAntigravity {
+					return antigravityFixtureAuth{}
+				}
+
+				return nil
+			},
+		},
+		slog.New(slog.NewTextHandler(io.Discard, nil)),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	wantByID := map[string][]string{
+		"Carbon":         {"low", "medium", "high"},
+		"Helium Tiered":  {"high", "xhigh"},
+		"Gemini Regular": {"low", "medium", "high", "xhigh"},
+	}
+
+	for _, surface := range []string{"openai", "cursor"} {
+		t.Run(
+			surface,
+			func(t *testing.T) {
+				plainReq := httptest.NewRequest(http.MethodGet, "/v1/models", nil)
+				plainReq = plainReq.WithContext(
+					context.WithValue(plainReq.Context(), ingressLabelKey{}, surface),
+				)
+				plainRec := httptest.NewRecorder()
+				srv.mux.ServeHTTP(plainRec, plainReq)
+				if plainRec.Code != http.StatusOK {
+					t.Fatalf("plain status = %d, body = %s", plainRec.Code, plainRec.Body.String())
+				}
+
+				var openAIResp ModelsResponse
+				if err := json.Unmarshal(plainRec.Body.Bytes(), &openAIResp); err != nil {
+					t.Fatalf("decode plain OpenAI models: %v", err)
+				}
+
+				plainEfforts := make(map[string][]string, len(openAIResp.Data))
+				for _, entry := range openAIResp.Data {
+					plainEfforts[entry.ID] = entry.Efforts
+				}
+
+				for id, want := range wantByID {
+					got, ok := plainEfforts[id]
+					if !ok {
+						t.Fatalf("plain /v1/models missing %q: %+v", id, openAIResp.Data)
+					}
+
+					if !slices.Equal(got, want) {
+						t.Fatalf("plain %s efforts = %v, want %v", id, got, want)
+					}
+				}
+
+				catalogReq := httptest.NewRequest(
+					http.MethodGet,
+					"/v1/models?client_version=0.179.0",
+					nil,
+				)
+				catalogReq = catalogReq.WithContext(
+					context.WithValue(catalogReq.Context(), ingressLabelKey{}, surface),
+				)
+				catalogRec := httptest.NewRecorder()
+				srv.mux.ServeHTTP(catalogRec, catalogReq)
+				if catalogRec.Code != http.StatusOK {
+					t.Fatalf(
+						"catalog status = %d, body = %s",
+						catalogRec.Code,
+						catalogRec.Body.String(),
+					)
+				}
+
+				var catalogResp adaptercodex.ModelsCatalogResponse
+				if err := json.Unmarshal(catalogRec.Body.Bytes(), &catalogResp); err != nil {
+					t.Fatalf("decode Codex catalog: %v", err)
+				}
+
+				catalogEfforts := make(map[string][]string, len(catalogResp.Models))
+				for _, model := range catalogResp.Models {
+					levels := make([]string, 0, len(model.SupportedReasoningLevels))
+					for _, level := range model.SupportedReasoningLevels {
+						levels = append(levels, level.Effort)
+					}
+
+					catalogEfforts[model.Slug] = levels
+				}
+
+				for id, want := range wantByID {
+					got, ok := catalogEfforts[id]
+					if !ok {
+						t.Fatalf("catalog /v1/models missing %q: %+v", id, catalogResp.Models)
+					}
+
+					if !slices.Equal(got, want) {
+						t.Fatalf(
+							"catalog %s supported_reasoning_levels = %v, want %v",
+							id,
+							got,
+							want,
+						)
+					}
 				}
 			},
 		)

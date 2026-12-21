@@ -336,6 +336,7 @@ func resolvedFromDeclaration(
 		declaration,
 		profile,
 	)
+	efforts = FilterEffortsForWireModels(efforts, effortWireModels)
 	transportLimits := contextTransportLimits(contextProfile)
 	tools := cloneBool(profile.SupportsTools)
 	vision := cloneBool(profile.SupportsVision)
@@ -434,6 +435,34 @@ func declarationEffortWireModels(
 	}
 
 	return effortWireModels, effectiveDefaultEffort, baseWireModel
+}
+
+// FilterEffortsForWireModels returns efforts limited to keys present in
+// effortWireModels while preserving the input slice order. When
+// effortWireModels is empty, the function returns efforts unchanged. When
+// efforts does not contain any keys from effortWireModels, the function
+// returns the sorted keys of effortWireModels.
+func FilterEffortsForWireModels(
+	efforts []string,
+	effortWireModels map[string]string,
+) []string {
+	if len(effortWireModels) == 0 {
+		return efforts
+	}
+
+	filtered := make([]string, 0, len(effortWireModels))
+
+	for _, effort := range efforts {
+		if _, ok := effortWireModels[effort]; ok {
+			filtered = append(filtered, effort)
+		}
+	}
+
+	if len(filtered) > 0 {
+		return filtered
+	}
+
+	return slices.Sorted(maps.Keys(effortWireModels))
 }
 
 func selectContext(
