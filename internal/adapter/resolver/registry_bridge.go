@@ -61,13 +61,16 @@ func (a *ModelRegistryAdapter) Resolve(
 	}
 
 	provider := resolved.Backend
+	wireModelEncodesEffort := len(resolved.EffortWireModels) > 0
 	parsedEffort, _ := ParseEffort(effort)
 	parsedWireEffort, _ := ParseEffort(resolved.WireEffort)
-	if parsedWireEffort == EffortUnset {
+	thinkingLevel := resolved.EffortWireValues[effort]
+	if wireModelEncodesEffort {
+		parsedWireEffort = EffortUnset
+		thinkingLevel = ""
+	} else if parsedWireEffort == EffortUnset {
 		parsedWireEffort = parsedEffort
 	}
-
-	thinkingLevel := resolved.EffortWireValues[effort]
 
 	family := resolved.Profile
 	if family == "" {
@@ -80,6 +83,7 @@ func (a *ModelRegistryAdapter) Resolve(
 		Model:                   resolved.WireModel,
 		Effort:                  parsedEffort,
 		WireEffort:              parsedWireEffort,
+		WireModelEncodesEffort:  wireModelEncodesEffort,
 		ThinkingLevel:           thinkingLevel,
 		Context:                 resolved.Context,
 		MaxOutputTokens:         resolved.MaxOutputTokens,

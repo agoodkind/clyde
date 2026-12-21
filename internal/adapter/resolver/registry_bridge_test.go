@@ -235,6 +235,61 @@ func TestModelRegistryAdapterProjectsPassthroughOverride(t *testing.T) {
 	}
 }
 
+func TestModelRegistryAdapterClearsWireEffortForEffortWireModels(t *testing.T) {
+	cfg := resolverCatalogConfig()
+	profile := cfg.ModelProfiles["standard"]
+	profile.ReasoningEfforts = []config.AdapterReasoningEffort{"low", "high"}
+	profile.ReasoningEffortWireValues = map[config.AdapterReasoningEffort]config.AdapterReasoningEffort{
+		"low":  "LOW",
+		"high": "HIGH",
+	}
+	profile.DefaultEffort = "low"
+	cfg.ModelProfiles["standard"] = profile
+	cfg.Models["neon"] = config.AdapterModelDeclaration{
+		Provider:      config.AdapterModelProviderCodex,
+		Profile:       "standard",
+		DefaultEffort: "high",
+		EffortWireModels: map[config.AdapterReasoningEffort]string{
+			"low":  "neon-low",
+			"high": "neon-high",
+		},
+	}
+
+	registry, err := adaptermodel.NewRegistry(cfg)
+	if err != nil {
+		t.Fatalf("NewRegistry: %v", err)
+	}
+
+	resolved, err := Resolve(
+		IngressOpenAI,
+		adaptercursor.Request{
+			OpenAI: adapteropenai.ChatRequest{
+				Model:           "neon",
+				ReasoningEffort: "low",
+			},
+		},
+		NewModelRegistryAdapter(registry),
+	)
+	if err != nil {
+		t.Fatalf("Resolve: %v", err)
+	}
+
+	if resolved.Model != "neon-low" || resolved.Effort != EffortLow {
+		t.Fatalf("model/effort = %q/%q, want neon-low/low", resolved.Model, resolved.Effort)
+	}
+
+	if !resolved.WireModelEncodesEffort || resolved.WireEffort != EffortUnset ||
+		resolved.ThinkingLevel != "" || resolved.ProviderEffort() != EffortUnset {
+		t.Fatalf(
+			"wire effort not suppressed: encodes=%v wire=%q thinking=%q provider=%q",
+			resolved.WireModelEncodesEffort,
+			resolved.WireEffort,
+			resolved.ThinkingLevel,
+			resolved.ProviderEffort(),
+		)
+	}
+}
+
 func resolverCatalogConfig() config.AdapterConfig {
 	tools := true
 	vision := false

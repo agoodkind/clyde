@@ -138,6 +138,7 @@ func (registry *Registry) discoveredResolved(
 		TransportLimits:        map[config.AdapterModelTransport]int{},
 		Efforts:                slices.Clone(discovered.Efforts),
 		EffortWireValues:       map[string]string{},
+		EffortWireModels:       map[string]string{},
 		DefaultEffort:          defaultEffort,
 		Effort:                 boundEffort,
 		WireEffort:             "",

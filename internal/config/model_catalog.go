@@ -18,6 +18,15 @@ var (
 	errPassthroughOverrideProvider = errors.New(
 		"passthrough_override requires provider = \"passthrough_override\"",
 	)
+	errModelDefaultEffortInvalid   = errors.New("is not in profile reasoning_efforts")
+	errModelWireModelRequired      = errors.New("wire_model must be set")
+	errEffortWireModelKeyEmpty     = errors.New("effort_wire_models contains an empty effort")
+	errEffortWireModelKeyUnknown   = errors.New("is not in profile reasoning_efforts")
+	errEffortWireModelValueEmpty   = errors.New("must be nonempty")
+	errEffortWireModelDefaultEmpty = errors.New(
+		"wire_model must be set when effort_wire_models has no matching default_effort",
+	)
+	errEffortWireModelDefaultMissing = errors.New("must exist in effort_wire_models")
 )
 
 // AdapterModelProvider is a provider selected by an exact model or route.
@@ -134,6 +143,8 @@ type AdapterModelThinkingProfile struct {
 	BudgetTokens int                 `json:"budgetTokens,omitempty" toml:"budget_tokens,omitempty"`
 }
 
+type adapterEffortWireModels = map[AdapterReasoningEffort]string
+
 // AdapterModelDeclaration binds one canonical exact request ID to a provider.
 type AdapterModelDeclaration struct {
 	Provider            AdapterModelProvider         `json:"provider,omitempty" toml:"provider,omitempty"`
@@ -147,6 +158,12 @@ type AdapterModelDeclaration struct {
 	GeneratedAliases    AdapterModelGeneratedAliases `json:"generatedAliases,omitzero" toml:"generated_aliases,omitempty"`
 	PassthroughOverride string                       `json:"passthroughOverride,omitempty" toml:"passthrough_override,omitempty"`
 	WireProfile         string                       `json:"wireProfile,omitempty" toml:"wire_profile,omitempty"`
+
+	// EffortWireModels maps reasoning efforts to provider wire model IDs.
+	EffortWireModels adapterEffortWireModels `json:"effortWireModels,omitempty" toml:"effort_wire_models,omitempty"`
+
+	// DefaultEffort overrides the profile default effort for this model.
+	DefaultEffort AdapterReasoningEffort `json:"defaultEffort,omitempty" toml:"default_effort,omitempty"`
 
 	// SyntheticThinkingStyle overrides the adapter setting for Cursor BYOK chat.
 	SyntheticThinkingStyle SyntheticThinkingStyle `json:"syntheticThinkingStyle,omitempty" toml:"synthetic_thinking_style,omitempty"`
@@ -235,15 +252,45 @@ type AdapterModelRoute struct {
 func (adapter AdapterConfig) ModelPricing() map[string]AdapterModelPricing {
 	pricing := make(map[string]AdapterModelPricing, len(adapter.Models))
 	for _, declaration := range adapter.Models {
-		wireModel := strings.TrimSpace(declaration.WireModel)
-		if wireModel == "" || isZeroAdapterModelPricing(declaration.Pricing) {
+		if isZeroAdapterModelPricing(declaration.Pricing) {
 			continue
 		}
 
-		pricing[wireModel] = declaration.Pricing
+		for _, wireModel := range declarationPricingWireModels(declaration) {
+			pricing[wireModel] = declaration.Pricing
+		}
 	}
 
 	return pricing
+}
+
+func declarationPricingWireModels(declaration AdapterModelDeclaration) []string {
+	seen := make(map[string]bool, 1+len(declaration.EffortWireModels))
+	models := make([]string, 0, 1+len(declaration.EffortWireModels))
+	add := func(raw string) {
+		trimmed := strings.TrimSpace(raw)
+		if trimmed == "" || seen[trimmed] {
+			return
+		}
+
+		seen[trimmed] = true
+		models = append(models, trimmed)
+	}
+
+	add(declaration.WireModel)
+
+	efforts := make([]AdapterReasoningEffort, 0, len(declaration.EffortWireModels))
+	for effort := range declaration.EffortWireModels {
+		efforts = append(efforts, effort)
+	}
+
+	slices.Sort(efforts)
+
+	for _, effort := range efforts {
+		add(declaration.EffortWireModels[effort])
+	}
+
+	return models
 }
 
 func pruneEmptyModelDeclarations(adapter *AdapterConfig) {
@@ -261,6 +308,8 @@ func pruneEmptyModelDeclarations(adapter *AdapterConfig) {
 func isEmptyModelDeclaration(model AdapterModelDeclaration) bool {
 	return strings.TrimSpace(string(model.Provider)) == "" &&
 		strings.TrimSpace(model.WireModel) == "" &&
+		len(model.EffortWireModels) == 0 &&
+		strings.TrimSpace(string(model.DefaultEffort)) == "" &&
 		strings.TrimSpace(model.Profile) == "" &&
 		strings.TrimSpace(model.InstructionsFile) == "" &&
 		isZeroAdapterModelPricing(model.Pricing) &&
@@ -527,22 +576,24 @@ func validateAdapterModelDeclarations(
 			continue
 		}
 
-		wireModel := strings.ToLower(strings.TrimSpace(model.WireModel))
-		if previousPricing, exists := pricingValues[wireModel]; exists {
-			if previousPricing != model.Pricing {
-				return nil, fmt.Errorf(
-					"adapter.models.%s and adapter.models.%s declare conflicting pricing for wire_model %q",
-					pricingModels[wireModel],
-					canonicalID,
-					wireModel,
-				)
+		for _, rawWireModel := range declarationPricingWireModels(model) {
+			wireModel := strings.ToLower(rawWireModel)
+			if previousPricing, exists := pricingValues[wireModel]; exists {
+				if previousPricing != model.Pricing {
+					return nil, fmt.Errorf(
+						"adapter.models.%s and adapter.models.%s declare conflicting pricing for wire_model %q",
+						pricingModels[wireModel],
+						canonicalID,
+						wireModel,
+					)
+				}
+
+				continue
 			}
 
-			continue
+			pricingModels[wireModel] = canonicalID
+			pricingValues[wireModel] = model.Pricing
 		}
-
-		pricingModels[wireModel] = canonicalID
-		pricingValues[wireModel] = model.Pricing
 	}
 
 	return aliases, nil
@@ -564,8 +615,8 @@ func validateAdapterModelDeclaration(
 		return fmt.Errorf("%s.provider %q is invalid", modelPath, model.Provider)
 	}
 
-	if strings.TrimSpace(model.WireModel) == "" {
-		return fmt.Errorf("%s.wire_model must be set", modelPath)
+	if err := validateAdapterModelEffortWireModels(modelPath, model, profile); err != nil {
+		return err
 	}
 
 	if model.Pricing.InputPerMTok < 0 || model.Pricing.OutputPerMTok < 0 ||
@@ -623,6 +674,108 @@ func validateAdapterModelDeclaration(
 	}
 
 	return validateAdapterGeneratedAliases(modelPath, model.GeneratedAliases, profile)
+}
+
+func validateAdapterModelEffortWireModels(
+	modelPath string,
+	model AdapterModelDeclaration,
+	profile AdapterModelProfile,
+) error {
+	logInvalid := func(err error) error {
+		slog.Warn(
+			"config.adapter.effort_wire_models_invalid",
+			"concern",
+			"config",
+			"setting",
+			modelPath,
+			"err",
+			err,
+		)
+
+		return err
+	}
+
+	if model.DefaultEffort != "" &&
+		!containsAdapterEffort(profile.ReasoningEfforts, model.DefaultEffort) {
+		return logInvalid(
+			fmt.Errorf(
+				"%s.default_effort %q %w",
+				modelPath,
+				model.DefaultEffort,
+				errModelDefaultEffortInvalid,
+			),
+		)
+	}
+
+	wireModel := strings.TrimSpace(model.WireModel)
+	if len(model.EffortWireModels) == 0 {
+		if wireModel == "" {
+			return logInvalid(fmt.Errorf("%s.%w", modelPath, errModelWireModelRequired))
+		}
+
+		return nil
+	}
+
+	efforts := make([]AdapterReasoningEffort, 0, len(model.EffortWireModels))
+	for effort := range model.EffortWireModels {
+		efforts = append(efforts, effort)
+	}
+
+	slices.Sort(efforts)
+
+	for _, effort := range efforts {
+		if strings.TrimSpace(string(effort)) == "" {
+			return logInvalid(fmt.Errorf("%s.%w", modelPath, errEffortWireModelKeyEmpty))
+		}
+
+		if !containsAdapterEffort(profile.ReasoningEfforts, effort) {
+			return logInvalid(
+				fmt.Errorf(
+					"%s.effort_wire_models key %q %w",
+					modelPath,
+					effort,
+					errEffortWireModelKeyUnknown,
+				),
+			)
+		}
+
+		if strings.TrimSpace(model.EffortWireModels[effort]) == "" {
+			return logInvalid(
+				fmt.Errorf(
+					"%s.effort_wire_models.%s %w",
+					modelPath,
+					effort,
+					errEffortWireModelValueEmpty,
+				),
+			)
+		}
+	}
+
+	if wireModel != "" {
+		return nil
+	}
+
+	effectiveDefault := model.DefaultEffort
+	if effectiveDefault == "" {
+		effectiveDefault = profile.DefaultEffort
+	}
+
+	if effectiveDefault == "" {
+		return logInvalid(fmt.Errorf("%s.%w", modelPath, errEffortWireModelDefaultEmpty))
+	}
+
+	if _, ok := model.EffortWireModels[effectiveDefault]; !ok {
+		return logInvalid(
+			fmt.Errorf(
+				"%s.wire_model must be set or default_effort %q %w",
+				modelPath,
+				effectiveDefault,
+				errEffortWireModelDefaultMissing,
+			),
+		)
+	}
+
+	return nil
 }
 
 func validateAdapterModelAliasReferences(

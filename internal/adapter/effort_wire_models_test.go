@@ -1,0 +1,332 @@
+package adapter
+
+import (
+	"context"
+	"encoding/json"
+	"io"
+	"log/slog"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
+
+	adaptercodex "goodkind.io/clyde/internal/adapter/codex"
+	adapterprovider "goodkind.io/clyde/internal/adapter/provider"
+	adapterresolver "goodkind.io/clyde/internal/adapter/resolver"
+	"goodkind.io/clyde/internal/config"
+)
+
+type capturedAntigravityRequest struct {
+	Model   string `json:"model"`
+	Request struct {
+		GenerationConfig struct {
+			ThinkingConfig struct {
+				ThinkingLevel string `json:"thinkingLevel"`
+			} `json:"thinkingConfig"`
+		} `json:"generationConfig"`
+	} `json:"request"`
+}
+
+func TestEffortWireModelsRoutesChatAndResponsesOnBothListeners(t *testing.T) {
+	var mu sync.Mutex
+	var captured []capturedAntigravityRequest
+
+	wire := httptest.NewServer(
+		http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			body, err := io.ReadAll(r.Body)
+			if err != nil {
+				t.Errorf("read upstream body: %v", err)
+			}
+
+			var decoded capturedAntigravityRequest
+			if err := json.Unmarshal(body, &decoded); err != nil {
+				t.Errorf("decode upstream body: %v", err)
+			}
+
+			mu.Lock()
+			captured = append(captured, decoded)
+			mu.Unlock()
+
+			_, _ = io.WriteString(
+				w,
+				"data: {\"response\":{\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"ok\"}]},"+
+					"\"finishReason\":\"STOP\"}],\"usageMetadata\":{\"promptTokenCount\":3,\"candidatesTokenCount\":1,"+
+					"\"totalTokenCount\":4,\"thoughtsTokenCount\":0}}}\n\n",
+			)
+		}),
+	)
+	t.Cleanup(wire.Close)
+
+	_, port, err := net.SplitHostPort(strings.TrimPrefix(wire.URL, "http://"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	cfg := baseConfig()
+	cfg.Antigravity = config.AdapterAntigravity{
+		Enabled:       true,
+		BaseURL:       "http://" + net.JoinHostPort("localhost", port),
+		ClientVersion: "1.2.3",
+		ClientID:      "fixture-client",
+		ClientSecret:  "fixture-secret",
+		Project:       "fixture-project",
+	}
+	supportsTools := true
+	supportsVision := true
+	cfg.ModelProfiles["gemini-4-neon"] = config.AdapterModelProfile{
+		Contexts: []config.AdapterModelProfileContext{
+			{Name: "default", Tokens: 1_000_000},
+		},
+		MaxOutputTokens:  64_000,
+		ReasoningEfforts: []config.AdapterReasoningEffort{"low", "medium", "high"},
+		ReasoningEffortWireValues: map[config.AdapterReasoningEffort]config.AdapterReasoningEffort{
+			"low":    "LOW",
+			"medium": "MEDIUM",
+			"high":   "HIGH",
+		},
+		DefaultEffort:  "medium",
+		SupportsTools:  &supportsTools,
+		SupportsVision: &supportsVision,
+	}
+	cfg.Models["gemini-4-neon"] = config.AdapterModelDeclaration{
+		Provider:      config.AdapterModelProviderAntigravity,
+		Profile:       "gemini-4-neon",
+		DefaultEffort: "high",
+		Advertise:     true,
+		EffortWireModels: map[config.AdapterReasoningEffort]string{
+			"low":    "gemini-4-neon-low",
+			"medium": "gemini-4-neon-medium",
+			"high":   "gemini-4-neon-high",
+		},
+	}
+	cfg.Models["gemini-4-neon-high"] = config.AdapterModelDeclaration{
+		Provider:  config.AdapterModelProviderAntigravity,
+		WireModel: "gemini-4-neon-high",
+		Profile:   "gemini-4-neon",
+	}
+
+	srv, err := New(
+		t.Context(),
+		cfg,
+		config.LoggingConfig{},
+		Deps{
+			ReplyStore: testReplyStore(t),
+			GetAuth: func(id adapterresolver.ProviderID) adapterprovider.AuthLookup {
+				if id == adapterresolver.ProviderAntigravity {
+					return antigravityFixtureAuth{}
+				}
+
+				return nil
+			},
+		},
+		slog.New(slog.NewTextHandler(io.Discard, nil)),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	tests := []struct {
+		name      string
+		surface   string
+		path      string
+		body      string
+		wantModel string
+	}{
+		{
+			name:      "openai chat low",
+			surface:   "openai",
+			path:      "/v1/chat/completions",
+			body:      `{"model":"gemini-4-neon","reasoning_effort":"low","messages":[{"role":"user","content":"hi"}]}`,
+			wantModel: "gemini-4-neon-low",
+		},
+		{
+			name:      "cursor chat medium",
+			surface:   "cursor",
+			path:      "/v1/chat/completions",
+			body:      `{"model":"gemini-4-neon","reasoning_effort":"medium","messages":[{"role":"user","content":"hi"}]}`,
+			wantModel: "gemini-4-neon-medium",
+		},
+		{
+			name:      "openai chat default uses model override",
+			surface:   "openai",
+			path:      "/v1/chat/completions",
+			body:      `{"model":"gemini-4-neon","messages":[{"role":"user","content":"hi"}]}`,
+			wantModel: "gemini-4-neon-high",
+		},
+		{
+			name:      "openai responses low",
+			surface:   "openai",
+			path:      "/v1/responses",
+			body:      `{"model":"gemini-4-neon","reasoning":{"effort":"low"},"input":"hi"}`,
+			wantModel: "gemini-4-neon-low",
+		},
+		{
+			name:      "cursor responses medium",
+			surface:   "cursor",
+			path:      "/v1/responses",
+			body:      `{"model":"gemini-4-neon","reasoning":{"effort":"medium"},"input":"hi"}`,
+			wantModel: "gemini-4-neon-medium",
+		},
+		{
+			name:      "legacy direct wire id",
+			surface:   "openai",
+			path:      "/v1/chat/completions",
+			body:      `{"model":"gemini-4-neon-high","messages":[{"role":"user","content":"hi"}]}`,
+			wantModel: "gemini-4-neon-high",
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(
+			test.name,
+			func(t *testing.T) {
+				mu.Lock()
+				before := len(captured)
+				mu.Unlock()
+
+				req := httptest.NewRequest(http.MethodPost, test.path, strings.NewReader(test.body))
+				req.Header.Set("Content-Type", "application/json")
+				req = req.WithContext(
+					context.WithValue(req.Context(), ingressLabelKey{}, test.surface),
+				)
+				rec := httptest.NewRecorder()
+				srv.mux.ServeHTTP(rec, req)
+				if rec.Code != http.StatusOK {
+					t.Fatalf("status = %d, body = %s", rec.Code, rec.Body.String())
+				}
+
+				mu.Lock()
+				if len(captured) != before+1 {
+					mu.Unlock()
+					t.Fatalf("captured count = %d, want %d", len(captured), before+1)
+				}
+
+				got := captured[before]
+				mu.Unlock()
+
+				if got.Model != test.wantModel {
+					t.Fatalf("upstream model = %q, want %q", got.Model, test.wantModel)
+				}
+
+				if test.name != "legacy direct wire id" &&
+					got.Request.GenerationConfig.ThinkingConfig.ThinkingLevel != "" {
+					t.Fatalf(
+						"thinkingLevel = %q, want empty when wire model encodes effort",
+						got.Request.GenerationConfig.ThinkingConfig.ThinkingLevel,
+					)
+				}
+			},
+		)
+	}
+}
+
+func TestHandleModelsCodexCatalogOnBothListeners(t *testing.T) {
+	cfg := baseConfig()
+	supportsTools := true
+	supportsVision := true
+	cfg.Codex.Enabled = true
+	cfg.ModelProfiles["catalog-test"] = config.AdapterModelProfile{
+		Contexts: []config.AdapterModelProfileContext{
+			{Name: "default", Tokens: 200_000},
+		},
+		MaxOutputTokens:  32_000,
+		ReasoningEfforts: []config.AdapterReasoningEffort{"low", "high"},
+		DefaultEffort:    "high",
+		SupportsTools:    &supportsTools,
+		SupportsVision:   &supportsVision,
+	}
+	cfg.Models["catalog-codex"] = config.AdapterModelDeclaration{
+		Provider:  config.AdapterModelProviderCodex,
+		WireModel: "gpt-catalog-wire",
+		Profile:   "catalog-test",
+		Advertise: true,
+	}
+
+	srv, err := New(
+		t.Context(),
+		cfg,
+		config.LoggingConfig{},
+		Deps{},
+		slog.New(slog.NewTextHandler(io.Discard, nil)),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, surface := range []string{"openai", "cursor"} {
+		t.Run(
+			surface,
+			func(t *testing.T) {
+				plainReq := httptest.NewRequest(http.MethodGet, "/v1/models", nil)
+				plainReq = plainReq.WithContext(
+					context.WithValue(plainReq.Context(), ingressLabelKey{}, surface),
+				)
+				plainRec := httptest.NewRecorder()
+				srv.mux.ServeHTTP(plainRec, plainReq)
+				if plainRec.Code != http.StatusOK {
+					t.Fatalf("plain status = %d, body = %s", plainRec.Code, plainRec.Body.String())
+				}
+
+				var openAIResp ModelsResponse
+				if err := json.Unmarshal(plainRec.Body.Bytes(), &openAIResp); err != nil {
+					t.Fatalf("decode plain OpenAI models: %v", err)
+				}
+
+				if openAIResp.Object != "list" || len(openAIResp.Data) == 0 {
+					t.Fatalf("plain response = %+v, want OpenAI list", openAIResp)
+				}
+
+				catalogReq := httptest.NewRequest(
+					http.MethodGet,
+					"/v1/models?client_version=0.179.0",
+					nil,
+				)
+				catalogReq = catalogReq.WithContext(
+					context.WithValue(catalogReq.Context(), ingressLabelKey{}, surface),
+				)
+				catalogRec := httptest.NewRecorder()
+				srv.mux.ServeHTTP(catalogRec, catalogReq)
+				if catalogRec.Code != http.StatusOK {
+					t.Fatalf(
+						"catalog status = %d, body = %s",
+						catalogRec.Code,
+						catalogRec.Body.String(),
+					)
+				}
+
+				var catalogResp adaptercodex.ModelsCatalogResponse
+				if err := json.Unmarshal(catalogRec.Body.Bytes(), &catalogResp); err != nil {
+					t.Fatalf("decode Codex catalog: %v", err)
+				}
+
+				if len(catalogResp.Models) == 0 {
+					t.Fatal("catalog models slice is empty")
+				}
+
+				found := false
+
+				for _, model := range catalogResp.Models {
+					if model.Slug != "catalog-codex" {
+						continue
+					}
+
+					found = true
+					if model.Visibility != "list" ||
+						model.DefaultReasoningLevel != "high" ||
+						model.ContextWindow != 200_000 ||
+						model.MaxContextWindow != 200_000 ||
+						model.MaxTokens != 32_000 ||
+						len(model.SupportedReasoningLevels) != 2 {
+						t.Fatalf("catalog model = %+v", model)
+					}
+				}
+
+				if !found {
+					t.Fatalf("catalog-codex missing from %+v", catalogResp.Models)
+				}
+			},
+		)
+	}
+}

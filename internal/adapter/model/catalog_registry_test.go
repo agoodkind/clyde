@@ -580,6 +580,131 @@ func TestRegistryRejectsGeneratedAliasCollision(t *testing.T) {
 	}
 }
 
+func TestRegistryEffortWireModelsResolution(t *testing.T) {
+	cfg := exactCatalogConfig()
+	cfg.Antigravity.Enabled = true
+	profile := cfg.ModelProfiles["standard"]
+	profile.ReasoningEffortWireValues = map[config.AdapterReasoningEffort]config.AdapterReasoningEffort{
+		"low":    "LOW",
+		"medium": "MEDIUM",
+		"high":   "HIGH",
+	}
+	cfg.ModelProfiles["standard"] = profile
+	cfg.Models["gemini-4-neon"] = config.AdapterModelDeclaration{
+		Provider:      config.AdapterModelProviderAntigravity,
+		Profile:       "standard",
+		DefaultEffort: "high",
+		Advertise:     true,
+		EffortWireModels: map[config.AdapterReasoningEffort]string{
+			"low":    "gemini-4-neon-low",
+			"medium": "gemini-4-neon-medium",
+			"high":   "gemini-4-neon-high",
+		},
+	}
+	cfg.Models["gemini-4-neon-high"] = config.AdapterModelDeclaration{
+		Provider:  config.AdapterModelProviderAntigravity,
+		WireModel: "gemini-4-neon-high",
+		Profile:   "standard",
+	}
+
+	registry, err := NewRegistry(cfg)
+	if err != nil {
+		t.Fatalf("NewRegistry: %v", err)
+	}
+
+	// Default effort uses model-level override ("high") and clears WireEffort.
+	resolvedDefault, effortDefault, err := registry.Resolve(IngressOpenAI, "gemini-4-neon", "")
+	if err != nil {
+		t.Fatalf("Resolve default: %v", err)
+	}
+
+	if resolvedDefault.WireModel != "gemini-4-neon-high" ||
+		resolvedDefault.Effort != "high" ||
+		effortDefault != "high" ||
+		resolvedDefault.WireEffort != "" {
+		t.Fatalf(
+			"default resolved = model:%q effort:%q returned:%q wireEffort:%q",
+			resolvedDefault.WireModel,
+			resolvedDefault.Effort,
+			effortDefault,
+			resolvedDefault.WireEffort,
+		)
+	}
+
+	// Explicit effort picks matching wire model and clears WireEffort.
+	resolvedLow, effortLow, err := registry.Resolve(IngressCursor, "gemini-4-neon", "low")
+	if err != nil {
+		t.Fatalf("Resolve low: %v", err)
+	}
+
+	if resolvedLow.WireModel != "gemini-4-neon-low" ||
+		resolvedLow.Effort != "low" ||
+		effortLow != "low" ||
+		resolvedLow.WireEffort != "" {
+		t.Fatalf(
+			"low resolved = model:%q effort:%q returned:%q wireEffort:%q",
+			resolvedLow.WireModel,
+			resolvedLow.Effort,
+			effortLow,
+			resolvedLow.WireEffort,
+		)
+	}
+
+	// Direct request for legacy wire ID still resolves normally.
+	resolvedLegacy, _, err := registry.Resolve(IngressOpenAI, "gemini-4-neon-high", "")
+	if err != nil {
+		t.Fatalf("Resolve legacy wire ID: %v", err)
+	}
+
+	if resolvedLegacy.WireModel != "gemini-4-neon-high" {
+		t.Fatalf("legacy wire model = %q, want gemini-4-neon-high", resolvedLegacy.WireModel)
+	}
+
+	// Unsupported effort returns invalid-request error listing supported efforts.
+	_, _, err = registry.Resolve(IngressOpenAI, "gemini-4-neon", "xhigh")
+	var typedErr *ResolveError
+	if !errors.As(err, &typedErr) || typedErr.Kind != ResolveErrorInvalidRequest {
+		t.Fatalf("error = %T/%v, want ResolveErrorInvalidRequest", err, err)
+	}
+
+	if !strings.Contains(err.Error(), "high") ||
+		!strings.Contains(err.Error(), "low") ||
+		!strings.Contains(err.Error(), "medium") {
+		t.Fatalf("error = %q, want supported efforts listed", err.Error())
+	}
+}
+
+func TestRegistryEffortWireModelsRequiresEffortWithoutDefault(t *testing.T) {
+	cfg := exactCatalogConfig()
+	profile := cfg.ModelProfiles["standard"]
+	profile.DefaultEffort = ""
+	cfg.ModelProfiles["standard"] = profile
+	cfg.Models["neon-nodefault"] = config.AdapterModelDeclaration{
+		Provider:  config.AdapterModelProviderCodex,
+		WireModel: "neon-base",
+		Profile:   "standard",
+		EffortWireModels: map[config.AdapterReasoningEffort]string{
+			"low":  "neon-low",
+			"high": "neon-high",
+		},
+	}
+
+	registry, err := NewRegistry(cfg)
+	if err != nil {
+		t.Fatalf("NewRegistry: %v", err)
+	}
+
+	_, _, err = registry.Resolve(IngressOpenAI, "neon-nodefault", "")
+	var typedErr *ResolveError
+	if !errors.As(err, &typedErr) || typedErr.Kind != ResolveErrorInvalidRequest {
+		t.Fatalf("error = %T/%v, want ResolveErrorInvalidRequest", err, err)
+	}
+
+	if !strings.Contains(err.Error(), "high") || !strings.Contains(err.Error(), "low") {
+		t.Fatalf("error = %q, want supported efforts listed", err.Error())
+	}
+}
+
 func catalogTestConfig() config.AdapterConfig {
 	return config.AdapterConfig{
 		ClientIdentity: config.AdapterClientIdentity{

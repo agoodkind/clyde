@@ -19,6 +19,8 @@ type modelCatalogFingerprintRow struct {
 	MaxOutputTokens     int
 	Efforts             string
 	EffortWireValues    string
+	EffortWireModels    string
+	DefaultEffort       string
 	Effort              string
 	ThinkingModes       string
 	Thinking            string
@@ -42,6 +44,8 @@ func modelCatalogFingerprint(models []adaptermodel.ResolvedAlias) string {
 				MaxOutputTokens:     m.MaxOutputTokens,
 				Efforts:             sortedJoined(m.Efforts),
 				EffortWireValues:    sortedStringMap(m.EffortWireValues),
+				EffortWireModels:    sortedStringMap(m.EffortWireModels),
+				DefaultEffort:       m.DefaultEffort,
 				Effort:              m.Effort,
 				ThinkingModes:       sortedJoined(m.ThinkingModes),
 				Thinking:            m.Thinking,
@@ -66,7 +70,7 @@ func modelCatalogFingerprint(models []adaptermodel.ResolvedAlias) string {
 	for _, row := range rows {
 		_, _ = fmt.Fprintf(
 			&b,
-			"%s\t%s\t%s\t%d\t%d\t%s\t%s\t%s\t%s\t%s\t%t\t%t\t%s\t%s\t%s\n",
+			"%s\t%s\t%s\t%d\t%d\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%t\t%t\t%s\t%s\t%s\n",
 			row.Alias,
 			row.Backend,
 			row.WireModel,
@@ -74,6 +78,8 @@ func modelCatalogFingerprint(models []adaptermodel.ResolvedAlias) string {
 			row.MaxOutputTokens,
 			row.Efforts,
 			row.EffortWireValues,
+			row.EffortWireModels,
+			row.DefaultEffort,
 			row.Effort,
 			row.ThinkingModes,
 			row.Thinking,

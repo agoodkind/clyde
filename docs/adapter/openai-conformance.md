@@ -20,7 +20,7 @@ This document lists only where Clyde adds behavior, rejects unsupported OpenAI f
 
 Supported OpenAI routes:
 
-- `GET /v1/models` and `GET /v1/models/{model}` (`created` reports the Unix time when Clyde loaded the catalog; fallback-only models query `GET /models/{model}` upstream)
+- `GET /v1/models` and `GET /v1/models/{model}` (`created` reports the Unix time when Clyde loaded the catalog; fallback-only models query `GET /models/{model}` upstream; `GET /v1/models?client_version=<version>` returns the Codex CLI catalog object with a `models` array on both listeners)
 - `POST /v1/chat/completions`
 - `POST /v1/responses`
 - `POST /v1/completions` (Legacy Completions: OpenAI's older plain-text `prompt` API returning `choices[].text`)
