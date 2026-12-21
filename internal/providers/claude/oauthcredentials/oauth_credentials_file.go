@@ -10,8 +10,9 @@ import (
 )
 
 type fileStore struct {
-	credentialsDir string
-	now            time.Time
+	credentialsDir  string
+	credentialsFile string
+	now             time.Time
 }
 
 func (s fileStore) Source() Source {
@@ -19,7 +20,12 @@ func (s fileStore) Source() Source {
 }
 
 func (s fileStore) Read(_ context.Context) ReadResult {
-	path := filepath.Join(s.credentialsDir, ".credentials.json")
+	path := s.credentialsFile
+	if path == "" {
+		path = filepath.Join(s.credentialsDir, ".credentials.json")
+	}
+
+	// #nosec G304 -- path is resolved from a configured credentials directory or validated profile store path.
 	data, err := os.ReadFile(path)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {

@@ -88,6 +88,7 @@ func (r ReadResult) Label() string {
 // ReadOptions configures Claude Code credential discovery.
 type ReadOptions struct {
 	CredentialsDir  string
+	CredentialsFile string
 	KeychainService string
 	Platform        string
 	Now             time.Time
@@ -258,6 +259,16 @@ func normalizeReadOptionsWithClock(options ReadOptions, nowFunc func() time.Time
 }
 
 func credentialStores(options ReadOptions) []Store {
+	if trimmedFile := strings.TrimSpace(options.CredentialsFile); trimmedFile != "" {
+		return []Store{
+			fileStore{
+				credentialsDir:  "",
+				credentialsFile: trimmedFile,
+				now:             options.Now,
+			},
+		}
+	}
+
 	if options.Platform == "darwin" && options.KeychainService != "" {
 		accounts := []string{""}
 		if username := currentKeychainUsername(options); username != "" {
@@ -282,8 +293,9 @@ func credentialStores(options ReadOptions) []Store {
 
 	return []Store{
 		fileStore{
-			credentialsDir: options.CredentialsDir,
-			now:            options.Now,
+			credentialsDir:  options.CredentialsDir,
+			credentialsFile: "",
+			now:             options.Now,
 		},
 	}
 }

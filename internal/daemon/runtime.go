@@ -861,30 +861,29 @@ func getAuth(
 	cfg *config.Config,
 	log *slog.Logger,
 ) func(adapterresolver.ProviderID) adapterprovider.AuthLookup {
+	return getAuthWithStateDir(cfg, log, config.DefaultStateDir())
+}
+
+func getAuthWithStateDir(
+	cfg *config.Config,
+	log *slog.Logger,
+	stateDir string,
+) func(adapterresolver.ProviderID) adapterprovider.AuthLookup {
 	loaders := map[authprofile.ProviderKey]authprofile.ProfileLoader{
-		authprofile.ProviderKey(adapterresolver.ProviderAnthropic): func(
-			authprofile.ProfileID,
-		) (authprofile.TokenSource, error) {
-			return anthropic.NewAuthManager(cfg.Adapter.Anthropic.OAuth, ""), nil
-		},
-		authprofile.ProviderKey(adapterresolver.ProviderCodex): func(
-			authprofile.ProfileID,
-		) (authprofile.TokenSource, error) {
-			return adaptercodex.NewAuthManager(
-				cfg.Adapter.Codex.AuthFile,
-				adaptercodex.AuthManagerOptions{
-					HTTPClient: nil,
-					Log:        log.With("component", "adapter", "subcomponent", "codex_auth"),
-					Now:        nil,
-					RefreshURL: "",
-				},
-			), nil
-		},
+		authprofile.ProviderKey(adapterresolver.ProviderAnthropic): newAnthropicProfileLoader(
+			cfg.Adapter.Anthropic.OAuth,
+			stateDir,
+		),
+		authprofile.ProviderKey(adapterresolver.ProviderCodex): newCodexProfileLoader(
+			cfg.Adapter.Codex.AuthFile,
+			stateDir,
+			log.With("component", "adapter", "subcomponent", "codex_auth"),
+		),
 	}
 	if cfg.Adapter.Antigravity.Enabled {
 		loaders[authprofile.ProviderKey(
 			adapterresolver.ProviderAntigravity,
-		)] = newAntigravityProfileLoader(cfg.Adapter.Antigravity, config.DefaultStateDir())
+		)] = newAntigravityProfileLoader(cfg.Adapter.Antigravity, stateDir)
 	}
 
 	portLogins, err := buildPortLogins(cfg.Adapter.Listeners)
@@ -927,6 +926,95 @@ func getAuth(
 		}
 
 		return scoped
+	}
+}
+
+func newAnthropicProfileLoader(
+	oauthCfg config.AdapterOAuth,
+	stateDir string,
+) authprofile.ProfileLoader {
+	return func(profile authprofile.ProfileID) (authprofile.TokenSource, error) {
+		parsedProfile, err := authprofile.ParseProfileID(profile.String())
+		if err != nil {
+			slog.Warn(
+				"daemon.anthropic.invalid_profile",
+				"concern",
+				"adapter.providers.anthropic.oauth",
+				"profile",
+				profile.String(),
+				"err",
+				err,
+			)
+
+			return nil, fmt.Errorf("parse Anthropic profile ID: %w", err)
+		}
+
+		manager, err := anthropic.NewProfileAuthManager(oauthCfg, stateDir, parsedProfile)
+		if err != nil {
+			slog.Warn(
+				"daemon.anthropic.profile_init_failed",
+				"concern",
+				"adapter.providers.anthropic.oauth",
+				"profile",
+				parsedProfile.String(),
+				"err",
+				err,
+			)
+
+			return nil, fmt.Errorf("initialize Anthropic profile %q: %w", parsedProfile, err)
+		}
+
+		return manager, nil
+	}
+}
+
+func newCodexProfileLoader(
+	defaultAuthFile string,
+	stateDir string,
+	log *slog.Logger,
+) authprofile.ProfileLoader {
+	return func(profile authprofile.ProfileID) (authprofile.TokenSource, error) {
+		parsedProfile, err := authprofile.ParseProfileID(profile.String())
+		if err != nil {
+			log.Warn(
+				"daemon.codex.invalid_profile",
+				"concern",
+				"adapter.providers.codex.request",
+				"profile",
+				profile.String(),
+				"err",
+				err,
+			)
+
+			return nil, fmt.Errorf("parse Codex profile ID: %w", err)
+		}
+
+		manager, err := adaptercodex.NewProfileAuthManager(
+			defaultAuthFile,
+			stateDir,
+			parsedProfile,
+			adaptercodex.AuthManagerOptions{
+				HTTPClient: nil,
+				Log:        log,
+				Now:        nil,
+				RefreshURL: "",
+			},
+		)
+		if err != nil {
+			log.Warn(
+				"daemon.codex.profile_init_failed",
+				"concern",
+				"adapter.providers.codex.request",
+				"profile",
+				parsedProfile.String(),
+				"err",
+				err,
+			)
+
+			return nil, fmt.Errorf("initialize Codex profile %q: %w", parsedProfile, err)
+		}
+
+		return manager, nil
 	}
 }
 

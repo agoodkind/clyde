@@ -167,7 +167,7 @@ func newAntigravityStatusCmd(factory *cli.Factory, deps antigravityDeps) *cobra.
 	var profileName string
 
 	cmd := &cobra.Command{
-		Use:   "status",
+		Use:   subcmdStatus,
 		Short: "Show Antigravity authentication status",
 		Long: "Inspect the active Antigravity OAuth credential source, " +
 			"account email, Code Assist project ID, and token expiry without " +
@@ -189,7 +189,7 @@ func newAntigravityLogoutCmd(factory *cli.Factory, deps antigravityDeps) *cobra.
 	var profileName string
 
 	cmd := &cobra.Command{
-		Use:   "logout",
+		Use:   subcmdLogout,
 		Short: "Remove Clyde's managed Antigravity OAuth token",
 		Long: "Delete Clyde's managed Antigravity token file under Clyde's " +
 			"state directory. Provider-owned Keychain entries and ~/.gemini " +
@@ -207,7 +207,7 @@ func newAntigravityLogoutCmd(factory *cli.Factory, deps antigravityDeps) *cobra.
 
 func newAntigravityListCmd(factory *cli.Factory, deps antigravityDeps) *cobra.Command {
 	return &cobra.Command{
-		Use:   "list",
+		Use:   subcmdList,
 		Short: "List stored Antigravity login profiles",
 		Long: "List all Antigravity OAuth login profiles stored under Clyde's " +
 			"state directory without printing secret token values.",
@@ -307,7 +307,7 @@ func runAntigravityLogin(
 
 	summary := loginSummary{
 		Profile:   profile.String(),
-		Status:    "authenticated",
+		Status:    statusAuthenticated,
 		Source:    loginSourceLabel(profile),
 		Path:      writtenPath,
 		Email:     result.Document.Email,
