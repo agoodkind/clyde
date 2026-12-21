@@ -36,16 +36,17 @@ type ContextBudget struct {
 // Every field is typed. There is no any, no interface{}, no
 // map[string]any.
 type ResolvedRequest struct {
-	Provider      ProviderID
-	Family        string
-	Model         string
-	Effort        Effort
-	WireEffort    Effort
-	ThinkingLevel string
-	Verbosity     string
-	ContextBudget ContextBudget
-	RequestID     string
-	Correlation   correlation.Context
+	Provider               ProviderID
+	Family                 string
+	Model                  string
+	Effort                 Effort
+	WireEffort             Effort
+	WireModelEncodesEffort bool
+	ThinkingLevel          string
+	Verbosity              string
+	ContextBudget          ContextBudget
+	RequestID              string
+	Correlation            correlation.Context
 	// Thinking carries the model registry's thinking mode for this
 	// alias as a typed string ("enabled", "adaptive", "disabled", or
 	// empty when not applicable). Per-provider dispatch reads this to
@@ -122,8 +123,14 @@ func (r ResolvedRequest) Valid() bool {
 
 // ProviderEffort returns the configured provider wire value. Requests built
 // directly in tests or internal callers retain identity behavior when no
-// separate wire value was resolved.
+// separate wire value was resolved. When the selected wire model ID encodes the
+// effort, ProviderEffort returns EffortUnset so providers do not send a
+// conflicting effort parameter.
 func (r ResolvedRequest) ProviderEffort() Effort {
+	if r.WireModelEncodesEffort {
+		return EffortUnset
+	}
+
 	if r.WireEffort != EffortUnset {
 		return r.WireEffort
 	}

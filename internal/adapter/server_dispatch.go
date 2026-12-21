@@ -37,6 +37,33 @@ func (s *Server) handleModels(ctx context.Context, hctx *handlerCtx) error {
 	entries := registry.List()
 
 	fingerprint := modelCatalogFingerprint(entries)
+	if strings.TrimSpace(r.URL.Query().Get("client_version")) != "" {
+		catalog := adaptercodex.BuildModelsCatalog(
+			entries,
+			adaptercodex.CapabilityMode{
+				WebsocketEnabled: s.codexWebsocketEnabled(),
+			},
+		)
+		catalogBody, err := json.Marshal(catalog)
+		if err != nil {
+			s.log.WarnContext(
+				ctx,
+				"adapter.models.codex_catalog_marshal_failed",
+				"concern",
+				"adapter.models.catalog",
+				"err",
+				err,
+			)
+
+			return fmt.Errorf("marshal codex models catalog: %w", err)
+		}
+
+		writeJSON(w, catalogBody)
+		s.logModelsListed(ctx, r, corr, len(entries), fingerprint)
+
+		return nil
+	}
+
 	resp := ModelsResponse{Object: "list", Data: nil}
 
 	for _, m := range entries {
@@ -58,12 +85,24 @@ func (s *Server) handleModels(ctx context.Context, hctx *handlerCtx) error {
 	}
 
 	writeJSON(w, respBody)
+	s.logModelsListed(ctx, r, corr, len(entries), fingerprint)
+
+	return nil
+}
+
+func (s *Server) logModelsListed(
+	ctx context.Context,
+	r *http.Request,
+	corr correlation.Context,
+	modelCount int,
+	fingerprint string,
+) {
 	attrs := []slog.Attr{
 		slog.String("method", r.Method),
 		slog.String("path", r.URL.Path),
 		slog.String("remote_addr", r.RemoteAddr),
 		slog.String("user_agent", r.UserAgent()),
-		slog.Int("model_count", len(entries)),
+		slog.Int("model_count", modelCount),
 		slog.String("catalog_fingerprint", fingerprint),
 	}
 	attrs = append(attrs, corr.Attrs()...)
@@ -73,8 +112,6 @@ func (s *Server) handleModels(ctx context.Context, hctx *handlerCtx) error {
 		"adapter.models.listed",
 		append([]slog.Attr{slog.String("concern", "adapter.models.catalog")}, attrs...)...,
 	)
-
-	return nil
 }
 
 func (s *Server) advertisedModelEntry(

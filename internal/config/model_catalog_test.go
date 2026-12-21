@@ -167,6 +167,8 @@ func TestLoadModelCatalogRejectsPartialCurrentModelDeclarations(t *testing.T) {
 		},
 		{name: "passthrough override", body: "passthrough_override = \"legacy\"\n"},
 		{name: "wire profile", body: "wire_profile = \"claude-default\"\n"},
+		{name: "effort wire models", body: "effort_wire_models = { medium = \"gpt-medium\" }\n"},
+		{name: "default effort", body: "default_effort = \"medium\"\n"},
 	}
 	for _, test := range tests {
 		t.Run(
@@ -512,6 +514,176 @@ func TestAdapterProviderEnabledTreatsDirectOAuthAsAnthropic(t *testing.T) {
 	adapter := AdapterConfig{DirectOAuth: true}
 	if !adapterProviderEnabled(adapter, AdapterModelProviderAnthropic) {
 		t.Fatal("direct_oauth should enable the anthropic provider")
+	}
+}
+
+func TestLoadModelCatalogValidatesEffortWireModels(t *testing.T) {
+	multiEffortProfile := "[adapter.model_profiles.multi]\n" +
+		"contexts = [{ name = \"standard\", tokens = 100000 }]\n" +
+		"max_output_tokens = 16000\n" +
+		"reasoning_efforts = [\"low\", \"medium\", \"high\"]\n" +
+		"default_effort = \"medium\"\n" +
+		"supports_tools = true\n" +
+		"supports_vision = true\n\n"
+	noDefaultProfile := "[adapter.model_profiles.nodefault]\n" +
+		"contexts = [{ name = \"standard\", tokens = 100000 }]\n" +
+		"max_output_tokens = 16000\n" +
+		"reasoning_efforts = [\"low\", \"high\"]\n" +
+		"supports_tools = true\n" +
+		"supports_vision = false\n\n"
+
+	tests := []struct {
+		name    string
+		body    string
+		wantSub string
+	}{
+		{
+			name: "omitted wire_model with profile default_effort",
+			body: multiEffortProfile + "[adapter.codex]\nenabled = true\n" +
+				"[adapter.models.neon]\nprovider = \"codex\"\nprofile = \"multi\"\n" +
+				"effort_wire_models = { low = \"neon-low\", medium = \"neon-med\", high = \"neon-high\" }\n",
+		},
+		{
+			name: "omitted wire_model with model default_effort override",
+			body: noDefaultProfile + "[adapter.codex]\nenabled = true\n" +
+				"[adapter.models.neon]\nprovider = \"codex\"\nprofile = \"nodefault\"\n" +
+				"default_effort = \"high\"\n" +
+				"effort_wire_models = { low = \"neon-low\", high = \"neon-high\" }\n",
+		},
+		{
+			name: "explicit wire_model with subset effort_wire_models",
+			body: multiEffortProfile + "[adapter.codex]\nenabled = true\n" +
+				"[adapter.models.neon]\nprovider = \"codex\"\nprofile = \"multi\"\n" +
+				"wire_model = \"neon-default\"\n" +
+				"effort_wire_models = { high = \"neon-high\" }\n",
+		},
+		{
+			name: "empty effort key",
+			body: multiEffortProfile + "[adapter.codex]\nenabled = true\n" +
+				"[adapter.models.neon]\nprovider = \"codex\"\nprofile = \"multi\"\n" +
+				"wire_model = \"neon-default\"\n" +
+				"effort_wire_models = { \"\" = \"neon-empty\" }\n",
+			wantSub: "effort_wire_models contains an empty effort",
+		},
+		{
+			name: "missing profile effort",
+			body: multiEffortProfile + "[adapter.codex]\nenabled = true\n" +
+				"[adapter.models.neon]\nprovider = \"codex\"\nprofile = \"multi\"\n" +
+				"wire_model = \"neon-default\"\n" +
+				"effort_wire_models = { ultra = \"neon-ultra\" }\n",
+			wantSub: "is not in profile reasoning_efforts",
+		},
+		{
+			name: "empty wire model value",
+			body: multiEffortProfile + "[adapter.codex]\nenabled = true\n" +
+				"[adapter.models.neon]\nprovider = \"codex\"\nprofile = \"multi\"\n" +
+				"effort_wire_models = { medium = \"   \" }\n",
+			wantSub: "effort_wire_models.medium must be nonempty",
+		},
+		{
+			name: "omitted wire_model without default_effort",
+			body: noDefaultProfile + "[adapter.codex]\nenabled = true\n" +
+				"[adapter.models.neon]\nprovider = \"codex\"\nprofile = \"nodefault\"\n" +
+				"effort_wire_models = { low = \"neon-low\", high = \"neon-high\" }\n",
+			wantSub: "no matching default_effort",
+		},
+		{
+			name: "omitted wire_model with default_effort absent from effort_wire_models",
+			body: multiEffortProfile + "[adapter.codex]\nenabled = true\n" +
+				"[adapter.models.neon]\nprovider = \"codex\"\nprofile = \"multi\"\n" +
+				"effort_wire_models = { low = \"neon-low\", high = \"neon-high\" }\n",
+			wantSub: "must exist in effort_wire_models",
+		},
+		{
+			name: "invalid model default_effort",
+			body: multiEffortProfile + "[adapter.codex]\nenabled = true\n" +
+				"[adapter.models.neon]\nprovider = \"codex\"\nprofile = \"multi\"\n" +
+				"default_effort = \"ultra\"\n" +
+				"wire_model = \"neon-default\"\n",
+			wantSub: "default_effort \"ultra\" is not in profile reasoning_efforts",
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(
+			test.name,
+			func(t *testing.T) {
+				dir := t.TempDir()
+				writeModelConfig(t, dir, test.body)
+				cfg, err := loadConfig(dir)
+				if test.wantSub != "" {
+					if err == nil || !strings.Contains(err.Error(), test.wantSub) {
+						t.Fatalf("error = %v, want substring %q", err, test.wantSub)
+					}
+
+					return
+				}
+
+				if err != nil {
+					t.Fatalf("loadConfig: %v", err)
+				}
+
+				if len(cfg.Adapter.Models["neon"].EffortWireModels) == 0 {
+					t.Fatalf(
+						"expected effort_wire_models to load, got %#v",
+						cfg.Adapter.Models["neon"],
+					)
+				}
+			},
+		)
+	}
+}
+
+func TestModelPricingIndexesEffortWireModels(t *testing.T) {
+	dir := t.TempDir()
+	body := "[adapter.model_profiles.multi]\n" +
+		"contexts = [{ name = \"standard\", tokens = 100000 }]\n" +
+		"max_output_tokens = 16000\n" +
+		"reasoning_efforts = [\"low\", \"high\"]\n" +
+		"default_effort = \"high\"\n" +
+		"supports_tools = true\n" +
+		"supports_vision = true\n\n" +
+		"[adapter.codex]\nenabled = true\n" +
+		"[adapter.models.neon]\nprovider = \"codex\"\nprofile = \"multi\"\n" +
+		"effort_wire_models = { low = \" neon-low \", high = \"neon-high\" }\n" +
+		"pricing = { input_per_mtok = 2.0, output_per_mtok = 10.0 }\n"
+	writeModelConfig(t, dir, body)
+	cfg, err := loadConfig(dir)
+	if err != nil {
+		t.Fatalf("loadConfig: %v", err)
+	}
+
+	pricing := cfg.Adapter.ModelPricing()
+
+	for _, wireModel := range []string{"neon-low", "neon-high"} {
+		rate, ok := pricing[wireModel]
+		if !ok || rate.InputPerMTok != 2.0 || rate.OutputPerMTok != 10.0 {
+			t.Fatalf("pricing[%q] = %+v (ok=%v), want 2.0/10.0", wireModel, rate, ok)
+		}
+	}
+}
+
+func TestLoadModelCatalogRejectsConflictingPricingInEffortWireModels(t *testing.T) {
+	dir := t.TempDir()
+	body := "[adapter.model_profiles.multi]\n" +
+		"contexts = [{ name = \"standard\", tokens = 100000 }]\n" +
+		"max_output_tokens = 16000\n" +
+		"reasoning_efforts = [\"low\", \"high\"]\n" +
+		"default_effort = \"high\"\n" +
+		"supports_tools = true\n" +
+		"supports_vision = true\n\n" +
+		"[adapter.codex]\nenabled = true\n" +
+		"[adapter.models.alpha]\nprovider = \"codex\"\nprofile = \"multi\"\n" +
+		"effort_wire_models = { low = \"neon-low\", high = \"neon-high\" }\n" +
+		"pricing = { input_per_mtok = 2.0, output_per_mtok = 10.0 }\n" +
+		"[adapter.models.beta]\nprovider = \"codex\"\nprofile = \"multi\"\n" +
+		"wire_model = \"neon-high\"\n" +
+		"pricing = { input_per_mtok = 5.0, output_per_mtok = 20.0 }\n"
+	writeModelConfig(t, dir, body)
+	_, err := loadConfig(dir)
+	if err == nil ||
+		!strings.Contains(err.Error(), "conflicting pricing for wire_model \"neon-high\"") {
+		t.Fatalf("error = %v, want conflicting pricing for neon-high", err)
 	}
 }
 

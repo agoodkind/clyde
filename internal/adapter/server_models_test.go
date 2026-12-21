@@ -434,6 +434,41 @@ func TestModelCatalogFingerprintChangesWhenEffortWireValuesChange(t *testing.T) 
 	}
 }
 
+func TestModelCatalogFingerprintChangesWhenEffortWireModelsChange(t *testing.T) {
+	models := []adaptermodel.ResolvedAlias{
+		{
+			Alias:         "gemini-4-neon",
+			Backend:       BackendAntigravity,
+			WireModel:     "gemini-4-neon-high",
+			Efforts:       []string{"low", "high"},
+			DefaultEffort: "high",
+			EffortWireModels: map[string]string{
+				"low":  "gemini-4-neon-low",
+				"high": "gemini-4-neon-high",
+			},
+		},
+	}
+	changed := append([]adaptermodel.ResolvedAlias(nil), models...)
+	changed[0].EffortWireModels = map[string]string{
+		"low":  "gemini-4-neon-lite",
+		"high": "gemini-4-neon-high",
+	}
+
+	if got, wantDifferent := modelCatalogFingerprint(changed), modelCatalogFingerprint(
+		models,
+	); got == wantDifferent {
+		t.Fatalf("fingerprint did not change after effort wire model map changed: %s", got)
+	}
+
+	defaultChanged := append([]adaptermodel.ResolvedAlias(nil), models...)
+	defaultChanged[0].DefaultEffort = "low"
+	if got, wantDifferent := modelCatalogFingerprint(defaultChanged), modelCatalogFingerprint(
+		models,
+	); got == wantDifferent {
+		t.Fatalf("fingerprint did not change after default effort changed: %s", got)
+	}
+}
+
 func TestModelCatalogFingerprintEffortWireValuesAreUnambiguous(t *testing.T) {
 	left := []adaptermodel.ResolvedAlias{
 		{

@@ -41,14 +41,15 @@ const (
 // the existing model.ResolvedAlias, so the resolver can be exercised
 // with fakes that do not depend on the live registry.
 type ResolvedModelView struct {
-	Provider        ProviderID
-	Family          string
-	Model           string
-	Effort          Effort
-	WireEffort      Effort
-	ThinkingLevel   string
-	Context         int
-	MaxOutputTokens int
+	Provider               ProviderID
+	Family                 string
+	Model                  string
+	Effort                 Effort
+	WireEffort             Effort
+	WireModelEncodesEffort bool
+	ThinkingLevel          string
+	Context                int
+	MaxOutputTokens        int
 	// Thinking is the resolved thinking mode for this alias as a typed
 	// string ("enabled", "adaptive", "disabled", or empty when not
 	// applicable). The resolver carries it through so per-provider
@@ -172,12 +173,13 @@ func Resolve(
 	}
 
 	return ResolvedRequest{
-		Provider:      view.Provider,
-		Family:        view.Family,
-		Model:         view.Model,
-		Effort:        view.Effort,
-		WireEffort:    view.WireEffort,
-		ThinkingLevel: view.ThinkingLevel,
+		Provider:               view.Provider,
+		Family:                 view.Family,
+		Model:                  view.Model,
+		Effort:                 view.Effort,
+		WireEffort:             view.WireEffort,
+		WireModelEncodesEffort: view.WireModelEncodesEffort,
+		ThinkingLevel:          view.ThinkingLevel,
 		ContextBudget: ContextBudget{
 			InputTokens:  view.Context,
 			OutputTokens: view.MaxOutputTokens,

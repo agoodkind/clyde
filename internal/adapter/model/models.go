@@ -96,6 +96,7 @@ type ResolvedAlias struct {
 	TransportLimits         map[config.AdapterModelTransport]int
 	Efforts                 []string
 	EffortWireValues        map[string]string
+	EffortWireModels        map[string]string
 	DefaultEffort           string
 	Effort                  string
 	WireEffort              string
@@ -330,31 +331,19 @@ func resolvedFromDeclaration(
 		return ResolvedAlias{}, wrapped
 	}
 
-	efforts := make([]string, 0, len(profile.ReasoningEfforts))
-	for _, effort := range profile.ReasoningEfforts {
-		efforts = append(efforts, string(effort))
-	}
-
-	effortWireValues := make(map[string]string, len(profile.ReasoningEffortWireValues))
-	for effort, wireValue := range profile.ReasoningEffortWireValues {
-		effortWireValues[string(effort)] = string(wireValue)
-	}
-
-	transportLimits := make(
-		map[config.AdapterModelTransport]int,
-		len(contextProfile.TransportLimits),
+	efforts, effortWireValues := profileEffortSettings(profile)
+	effortWireModels, effectiveDefaultEffort, baseWireModel := declarationEffortWireModels(
+		declaration,
+		profile,
 	)
-	for _, limit := range contextProfile.TransportLimits {
-		transportLimits[limit.Transport] = limit.Tokens
-	}
-
+	transportLimits := contextTransportLimits(contextProfile)
 	tools := cloneBool(profile.SupportsTools)
 	vision := cloneBool(profile.SupportsVision)
 
 	return ResolvedAlias{
 		Alias:        strings.TrimSpace(alias),
 		Backend:      backendForProvider(declaration.Provider),
-		WireModel:    declaration.WireModel + contextProfile.WireSuffix,
+		WireModel:    baseWireModel + contextProfile.WireSuffix,
 		Profile:      declaration.Profile,
 		Instructions: declaration.Instructions,
 		SyntheticThinkingStyle: declaration.SyntheticThinkingStyle.Resolve(
@@ -364,7 +353,8 @@ func resolvedFromDeclaration(
 		TransportLimits:      transportLimits,
 		Efforts:              efforts,
 		EffortWireValues:     effortWireValues,
-		DefaultEffort:        string(profile.DefaultEffort),
+		EffortWireModels:     effortWireModels,
+		DefaultEffort:        effectiveDefaultEffort,
 		Effort:               string(binding.ReasoningEffort),
 		WireEffort:           "",
 		ThinkingModes:        thinkingModes,
@@ -394,6 +384,56 @@ func resolvedFromDeclaration(
 		WireProfile: declaration.WireProfile,
 		Advertise:   false,
 	}, nil
+}
+
+func profileEffortSettings(profile config.AdapterModelProfile) ([]string, map[string]string) {
+	efforts := make([]string, 0, len(profile.ReasoningEfforts))
+	for _, effort := range profile.ReasoningEfforts {
+		efforts = append(efforts, string(effort))
+	}
+
+	effortWireValues := make(map[string]string, len(profile.ReasoningEffortWireValues))
+	for effort, wireValue := range profile.ReasoningEffortWireValues {
+		effortWireValues[string(effort)] = string(wireValue)
+	}
+
+	return efforts, effortWireValues
+}
+
+func contextTransportLimits(
+	contextProfile config.AdapterModelProfileContext,
+) map[config.AdapterModelTransport]int {
+	transportLimits := make(
+		map[config.AdapterModelTransport]int,
+		len(contextProfile.TransportLimits),
+	)
+	for _, limit := range contextProfile.TransportLimits {
+		transportLimits[limit.Transport] = limit.Tokens
+	}
+
+	return transportLimits
+}
+
+func declarationEffortWireModels(
+	declaration config.AdapterModelDeclaration,
+	profile config.AdapterModelProfile,
+) (map[string]string, string, string) {
+	effortWireModels := make(map[string]string, len(declaration.EffortWireModels))
+	for effort, wireModel := range declaration.EffortWireModels {
+		effortWireModels[string(effort)] = strings.TrimSpace(wireModel)
+	}
+
+	effectiveDefaultEffort := string(declaration.DefaultEffort)
+	if effectiveDefaultEffort == "" {
+		effectiveDefaultEffort = string(profile.DefaultEffort)
+	}
+
+	baseWireModel := strings.TrimSpace(declaration.WireModel)
+	if baseWireModel == "" && len(effortWireModels) > 0 {
+		baseWireModel = effortWireModels[effectiveDefaultEffort]
+	}
+
+	return effortWireModels, effectiveDefaultEffort, baseWireModel
 }
 
 func selectContext(
@@ -738,6 +778,10 @@ func resolveExact(
 		effort = defaultEffort(record.resolved)
 	}
 
+	if len(record.resolved.EffortWireModels) > 0 {
+		return resolveEffortWireModel(record.resolved, requested, effort)
+	}
+
 	if !acceptsEffort(record.resolved, effort) {
 		return ResolvedAlias{}, "", newResolveError(
 			ResolveErrorInvalidRequest,
@@ -757,6 +801,45 @@ func resolveExact(
 	if wireValue, ok := resolved.EffortWireValues[effort]; ok {
 		resolved.WireEffort = wireValue
 	}
+
+	return resolved, effort, nil
+}
+
+func resolveEffortWireModel(
+	base ResolvedAlias,
+	requested string,
+	effort string,
+) (ResolvedAlias, string, error) {
+	supported := slices.Sorted(maps.Keys(base.EffortWireModels))
+	if effort == "" {
+		return ResolvedAlias{}, "", newResolveError(
+			ResolveErrorInvalidRequest,
+			fmt.Sprintf(
+				"effort is required for %q (allowed: %s)",
+				requested,
+				strings.Join(supported, ", "),
+			),
+		)
+	}
+
+	wireModel, ok := base.EffortWireModels[effort]
+	if !ok {
+		return ResolvedAlias{}, "", newResolveError(
+			ResolveErrorInvalidRequest,
+			fmt.Sprintf(
+				"effort %q not supported for %q (allowed: %s)",
+				effort,
+				requested,
+				strings.Join(supported, ", "),
+			),
+		)
+	}
+
+	resolved := base
+	resolved.Alias = requested
+	resolved.WireModel = wireModel
+	resolved.Effort = effort
+	resolved.WireEffort = ""
 
 	return resolved, effort, nil
 }
