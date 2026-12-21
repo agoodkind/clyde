@@ -161,3 +161,62 @@ func TestNewDispatcherRejectsInvalidOptions(t *testing.T) {
 		t.Fatalf("invalid profile error = %v, want ErrInvalidProfileID", err)
 	}
 }
+
+type accountIDTestSource struct {
+	token     string
+	accountID string
+}
+
+func (source accountIDTestSource) Token(context.Context) (string, error) {
+	return source.token, nil
+}
+
+func (source accountIDTestSource) AccountID(context.Context) (string, error) {
+	return source.accountID, nil
+}
+
+func TestDispatcherForwardsAccountIDPerPort(t *testing.T) {
+	t.Parallel()
+
+	dispatcher, err := authprofile.NewDispatcher(authprofile.DispatcherOptions{
+		Loaders: map[authprofile.ProviderKey]authprofile.ProfileLoader{
+			"codex": func(profile authprofile.ProfileID) (authprofile.TokenSource, error) {
+				if profile == "plain" {
+					return authprofile.TokenSourceFunc(func(context.Context) (string, error) {
+						return "plain-token", nil
+					}), nil
+				}
+
+				return accountIDTestSource{
+					token:     "tok-" + profile.String(),
+					accountID: "acct-" + profile.String(),
+				}, nil
+			},
+		},
+		PortLogins: map[int]map[authprofile.ProviderKey]authprofile.ProfileID{
+			11436: {"codex": "work"},
+			11437: {"codex": "plain"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewDispatcher: %v", err)
+	}
+
+	codexAuth := dispatcher.ProviderAuth("codex")
+	defaultAcct, err := codexAuth.AccountID(
+		authprofile.WithIngressPort(context.Background(), 11434),
+	)
+	if err != nil || defaultAcct != "acct-default" {
+		t.Fatalf("default AccountID = (%q, %v), want acct-default", defaultAcct, err)
+	}
+
+	workAcct, err := codexAuth.AccountID(authprofile.WithIngressPort(context.Background(), 11436))
+	if err != nil || workAcct != "acct-work" {
+		t.Fatalf("work AccountID = (%q, %v), want acct-work", workAcct, err)
+	}
+
+	_, err = codexAuth.AccountID(authprofile.WithIngressPort(context.Background(), 11437))
+	if !errors.Is(err, authprofile.ErrAccountIDUnavailable) {
+		t.Fatalf("plain AccountID error = %v, want ErrAccountIDUnavailable", err)
+	}
+}

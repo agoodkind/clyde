@@ -19,6 +19,13 @@ type RefreshableTokenSource interface {
 	ForceRefresh(ctx context.Context) (string, error)
 }
 
+// AccountIDSource extends TokenSource with account identity lookup for
+// providers that attach an account identifier to outbound requests.
+type AccountIDSource interface {
+	TokenSource
+	AccountID(ctx context.Context) (string, error)
+}
+
 // TokenSourceFunc adapts a plain function to TokenSource.
 type TokenSourceFunc func(ctx context.Context) (string, error)
 
@@ -385,4 +392,45 @@ func (auth *ScopedAuth) ForceRefresh(ctx context.Context) (string, error) {
 	}
 
 	return token, nil
+}
+
+// AccountID returns the account identifier for the request's resolved profile.
+//
+// Custom listener ports that omit the provider fail with
+// ProviderNotExposedError before loading credentials. Token sources that do
+// not implement AccountIDSource return ErrAccountIDUnavailable.
+//
+// Results:
+//   - accountID: account identity string from the profile's TokenSource.
+//   - error: port exposure error, loader error, or account lookup error.
+func (auth *ScopedAuth) AccountID(ctx context.Context) (string, error) {
+	if auth == nil || auth.dispatcher == nil {
+		return "", ErrProviderLoaderMissing
+	}
+
+	cached, err := auth.dispatcher.sourceForContext(ctx, auth.provider)
+	if err != nil {
+		return "", err
+	}
+
+	lookup, ok := cached.source.(AccountIDSource)
+	if !ok {
+		return "", ErrAccountIDUnavailable
+	}
+
+	accountID, err := lookup.AccountID(ctx)
+	if err != nil {
+		slog.WarnContext(
+			ctx,
+			"authprofile.dispatcher.account_id_failed",
+			"provider",
+			auth.provider.String(),
+			"err",
+			err,
+		)
+
+		return "", fmt.Errorf("fetch account ID for provider %s: %w", auth.provider, err)
+	}
+
+	return accountID, nil
 }

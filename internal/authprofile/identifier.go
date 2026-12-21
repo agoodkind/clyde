@@ -32,6 +32,10 @@ var (
 	ErrProviderNotExposed = errors.New("authprofile: provider is not exposed on this port")
 	// ErrProviderLoaderMissing reports an unregistered provider auth loader.
 	ErrProviderLoaderMissing = errors.New("authprofile: provider auth loader is not registered")
+	// ErrAccountIDUnavailable reports a token source without account lookup.
+	ErrAccountIDUnavailable = errors.New(
+		"authprofile: token source does not provide account identity",
+	)
 )
 
 // ProviderKey identifies one credential provider namespace on disk and in

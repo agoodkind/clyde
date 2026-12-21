@@ -13,6 +13,7 @@ import (
 	"time"
 
 	adapterprovider "goodkind.io/clyde/internal/adapter/provider"
+	"goodkind.io/clyde/internal/authprofile"
 	"goodkind.io/clyde/internal/config"
 	"goodkind.io/clyde/internal/providers/claude/oauthcredentials"
 )
@@ -27,6 +28,8 @@ type AuthManager struct {
 	cached          *oauthcredentials.Tokens
 	snapshot        authCredentialSnapshot
 	credentialsDir  string
+	credentialsFile string
+	profile         authprofile.ProfileID
 	oauthCfg        config.AdapterOAuth
 	platform        string
 	now             func() time.Time
@@ -86,6 +89,8 @@ func NewAuthManager(oauthCfg config.AdapterOAuth, credentialsDir string) *AuthMa
 		cached:          nil,
 		snapshot:        emptyAuthCredentialSnapshot(),
 		credentialsDir:  credentialsDir,
+		credentialsFile: "",
+		profile:         authprofile.DefaultProfile,
 		oauthCfg:        oauthCfg,
 		platform:        runtime.GOOS,
 		now:             time.Now,
@@ -94,6 +99,131 @@ func NewAuthManager(oauthCfg config.AdapterOAuth, credentialsDir string) *AuthMa
 		keychainRunner:  nil,
 		currentUsername: nil,
 	}
+}
+
+// NewProfileAuthManager builds a Claude auth manager bound to one named login
+// profile. The default profile delegates to NewAuthManager so Keychain and
+// ~/.claude/.credentials.json lookup stay unchanged. Named profiles read only
+// <stateDir>/auth/anthropic/profiles/<profile>.json without falling back to
+// macOS Keychain or default Claude accounts.
+//
+// Results:
+//   - manager: AuthManager bound to the validated profile.
+//   - error: invalid profile ID, empty state directory, or path error.
+func NewProfileAuthManager(
+	oauthCfg config.AdapterOAuth,
+	stateDir string,
+	profile authprofile.ProfileID,
+) (*AuthManager, error) {
+	parsed, err := authprofile.ParseProfileID(profile.String())
+	if err != nil {
+		slog.Warn(
+			"adapter.claude.auth.profile_invalid",
+			"concern",
+			"adapter.providers.anthropic.oauth",
+			"profile",
+			profile.String(),
+			"err",
+			err,
+		)
+
+		return nil, fmt.Errorf("validate Anthropic profile ID: %w", err)
+	}
+
+	if parsed == authprofile.DefaultProfile {
+		return NewAuthManager(oauthCfg, ""), nil
+	}
+
+	targetPath, err := oauthcredentials.ProfilePath(stateDir, parsed)
+	if err != nil {
+		slog.Warn(
+			"adapter.claude.auth.profile_path_failed",
+			"concern",
+			"adapter.providers.anthropic.oauth",
+			"profile",
+			parsed.String(),
+			"err",
+			err,
+		)
+
+		return nil, fmt.Errorf("resolve Anthropic profile path: %w", err)
+	}
+
+	return &AuthManager{
+		mu:              sync.Mutex{},
+		cached:          nil,
+		snapshot:        emptyAuthCredentialSnapshot(),
+		credentialsDir:  "",
+		credentialsFile: targetPath,
+		profile:         parsed,
+		oauthCfg:        oauthCfg,
+		platform:        runtime.GOOS,
+		now:             time.Now,
+		statesMu:        sync.Mutex{},
+		states:          make(map[string]loginState),
+		keychainRunner:  nil,
+		currentUsername: nil,
+	}, nil
+}
+
+// CredentialStatus summarizes non-secret metadata for the active Claude
+// credential selected by an AuthManager.
+type CredentialStatus struct {
+	Source              string
+	ExpiresAt           time.Time
+	HasRefreshToken     bool
+	SubscriptionType    string
+	RateLimitTier       string
+	AccessTokenPresent  bool
+	Expired             bool
+	CredentialsFilePath string
+}
+
+// Inspect reads the manager's configured credential store and returns
+// non-secret status metadata without modifying cached token state.
+//
+// Results:
+//   - status: non-secret metadata for the selected credential.
+//   - found: true when a credential with an access token was present.
+//   - error: credential lookup error when no usable credential exists.
+func (m *AuthManager) Inspect(ctx context.Context) (CredentialStatus, bool, error) {
+	status := CredentialStatus{
+		Source:              "",
+		ExpiresAt:           time.Time{},
+		HasRefreshToken:     false,
+		SubscriptionType:    "",
+		RateLimitTier:       "",
+		AccessTokenPresent:  false,
+		Expired:             false,
+		CredentialsFilePath: m.credentialsFile,
+	}
+
+	results := oauthcredentials.ReadCandidates(ctx, m.readOptions())
+	selected, err := selectAuthCredential(
+		results,
+		loginSelection{states: map[string]loginState{}, now: m.now()},
+		true,
+		m.profile,
+	)
+	if err != nil {
+		return status, false, err
+	}
+
+	status.Source = selected.Label
+	if m.profile != authprofile.DefaultProfile && m.profile != "" {
+		status.Source = "clyde:" + m.profile.String()
+	}
+
+	status.AccessTokenPresent = selected.Metadata.AccessTokenPresent
+	status.HasRefreshToken = selected.Metadata.RefreshTokenPresent
+	status.Expired = tokenExpired(selected.Tokens, m.now().Add(authRefreshSafetyWindow))
+	status.SubscriptionType = selected.Tokens.SubscriptionType
+	status.RateLimitTier = selected.Tokens.RateLimitTier
+	if selected.Tokens.ExpiresAt != 0 {
+		status.ExpiresAt = time.UnixMilli(selected.Tokens.ExpiresAt).UTC()
+	}
+
+	return status, true, nil
 }
 
 // Token returns the current Claude access token from the authoritative local
@@ -113,7 +243,7 @@ func (m *AuthManager) Token(ctx context.Context) (string, error) {
 		m.snapshot = emptyAuthCredentialSnapshot()
 
 		return "", &AuthCredentialError{
-			Message: "Claude login access token is expired; run `claude auth login`",
+			Message: expiredCredentialMessage(m.profile),
 			Summary: authResultsSummary(selected.Results),
 		}
 	}
@@ -155,7 +285,7 @@ func (m *AuthManager) ForceRefresh(ctx context.Context) (string, error) {
 
 	if tokenExpired(selected.Tokens, m.now().Add(authRefreshSafetyWindow)) {
 		return "", &AuthCredentialError{
-			Message: "Claude login access token is expired; run `claude auth login`",
+			Message: expiredCredentialMessage(m.profile),
 			Summary: authResultsSummary(selected.Results),
 		}
 	}
@@ -262,7 +392,7 @@ func (m *AuthManager) readSelectedCredential(
 	results := oauthcredentials.ReadCandidates(ctx, m.readOptions())
 	selection := loginSelection{states: m.currentStates(results), now: m.now()}
 
-	return selectAuthCredential(results, selection, allowExcluded)
+	return selectAuthCredential(results, selection, allowExcluded, m.profile)
 }
 
 func (m *AuthManager) currentStates(
@@ -291,6 +421,7 @@ func (m *AuthManager) readOptions() oauthcredentials.ReadOptions {
 
 	return oauthcredentials.ReadOptions{
 		CredentialsDir:  m.credentialsDir,
+		CredentialsFile: m.credentialsFile,
 		KeychainService: keychainService,
 		Platform:        m.platform,
 		Now:             m.now(),
@@ -447,6 +578,7 @@ func selectAuthCredential(
 	results []oauthcredentials.ReadResult,
 	selection loginSelection,
 	allowExcluded bool,
+	profile authprofile.ProfileID,
 ) (*selectedAuthCredential, error) {
 	selected := bestAuthCandidate(results, selection, false)
 	fallback := bestAuthCandidate(results, selection, true)
@@ -455,9 +587,9 @@ func selectAuthCredential(
 	}
 
 	if selected == nil {
-		message := "no usable Claude login credentials found; run `claude auth login`"
+		message := missingCredentialMessage(profile)
 		if fallback != nil {
-			message = "Anthropic rejected every Claude login; run `claude auth login`"
+			message = rejectedCredentialMessage(profile)
 		}
 
 		return nil, &AuthCredentialError{
@@ -473,6 +605,45 @@ func selectAuthCredential(
 		Metadata: selected.Metadata,
 		Results:  append([]oauthcredentials.ReadResult(nil), results...),
 	}, nil
+}
+
+func missingCredentialMessage(profile authprofile.ProfileID) string {
+	if profile == "" || profile == authprofile.DefaultProfile {
+		return "no usable Claude login credentials found; run `claude auth login`"
+	}
+
+	return fmt.Sprintf(
+		"no usable Claude login credentials found for profile %q; "+
+			"import one with `clyde auth anthropic import --profile %s`",
+		profile,
+		profile,
+	)
+}
+
+func rejectedCredentialMessage(profile authprofile.ProfileID) string {
+	if profile == "" || profile == authprofile.DefaultProfile {
+		return "Anthropic rejected every Claude login; run `claude auth login`"
+	}
+
+	return fmt.Sprintf(
+		"Anthropic rejected the Claude login for profile %q; "+
+			"import refreshed credentials with `clyde auth anthropic import --profile %s`",
+		profile,
+		profile,
+	)
+}
+
+func expiredCredentialMessage(profile authprofile.ProfileID) string {
+	if profile == "" || profile == authprofile.DefaultProfile {
+		return "Claude login access token is expired; run `claude auth login`"
+	}
+
+	return fmt.Sprintf(
+		"Claude login access token is expired for profile %q; "+
+			"import refreshed credentials with `clyde auth anthropic import --profile %s`",
+		profile,
+		profile,
+	)
 }
 
 func bestAuthCandidate(
