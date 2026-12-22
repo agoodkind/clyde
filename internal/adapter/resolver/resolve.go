@@ -50,6 +50,7 @@ type ResolvedModelView struct {
 	ThinkingLevel          string
 	Context                int
 	MaxOutputTokens        int
+	HasEffortOutputLimit   bool
 	// Thinking is the resolved thinking mode for this alias as a typed
 	// string ("enabled", "adaptive", "disabled", or empty when not
 	// applicable). The resolver carries it through so per-provider
@@ -197,6 +198,7 @@ func Resolve(
 		VisionCapability:        view.VisionCapability,
 		ThinkingModes:           view.ThinkingModes,
 		MaxOutputTokens:         view.MaxOutputTokens,
+		HasEffortOutputLimit:    view.HasEffortOutputLimit,
 		PassthroughOverrideName: view.PassthroughOverrideName,
 		PassthroughOverride:     view.PassthroughOverride,
 		OpenAICompatPassthrough: view.OpenAICompatPassthrough,

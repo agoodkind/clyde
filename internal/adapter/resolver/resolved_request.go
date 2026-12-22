@@ -88,6 +88,8 @@ type ResolvedRequest struct {
 	// ContextBudget.OutputTokens during the shadow-run; a later phase
 	// dedups the two.
 	MaxOutputTokens int
+	// HasEffortOutputLimit distinguishes an explicit effort limit from the profile maximum.
+	HasEffortOutputLimit bool
 	// PassthroughOverrideName names an entry in the adapter's passthrough
 	// override table. Set only when the backend is passthrough_override
 	// and a named override applies.

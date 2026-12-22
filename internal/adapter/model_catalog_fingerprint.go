@@ -8,27 +8,27 @@ import (
 	"strings"
 
 	adaptermodel "goodkind.io/clyde/internal/adapter/model"
-	"goodkind.io/clyde/internal/config"
 )
 
 type modelCatalogFingerprintRow struct {
-	Alias               string
-	Backend             string
-	WireModel           string
-	Context             int
-	MaxOutputTokens     int
-	Efforts             string
-	EffortWireValues    string
-	EffortWireModels    string
-	DefaultEffort       string
-	Effort              string
-	ThinkingModes       string
-	Thinking            string
-	SupportsTools       bool
-	SupportsVision      bool
-	PassthroughOverride string
-	Profile             string
-	TransportLimits     string
+	Alias                 string
+	Backend               string
+	WireModel             string
+	Context               int
+	MaxOutputTokens       int
+	Efforts               string
+	EffortWireValues      string
+	EffortWireModels      string
+	EffortMaxOutputTokens string
+	DefaultEffort         string
+	Effort                string
+	ThinkingModes         string
+	Thinking              string
+	SupportsTools         bool
+	SupportsVision        bool
+	PassthroughOverride   string
+	Profile               string
+	TransportLimits       string
 }
 
 func modelCatalogFingerprint(models []adaptermodel.ResolvedAlias) string {
@@ -37,23 +37,24 @@ func modelCatalogFingerprint(models []adaptermodel.ResolvedAlias) string {
 		rows = append(
 			rows,
 			modelCatalogFingerprintRow{
-				Alias:               m.Alias,
-				Backend:             m.Backend.String(),
-				WireModel:           m.WireModel,
-				Context:             m.Context,
-				MaxOutputTokens:     m.MaxOutputTokens,
-				Efforts:             sortedJoined(m.Efforts),
-				EffortWireValues:    sortedStringMap(m.EffortWireValues),
-				EffortWireModels:    sortedStringMap(m.EffortWireModels),
-				DefaultEffort:       m.DefaultEffort,
-				Effort:              m.Effort,
-				ThinkingModes:       sortedJoined(m.ThinkingModes),
-				Thinking:            m.Thinking,
-				SupportsTools:       m.SupportsTools,
-				SupportsVision:      m.SupportsVision,
-				PassthroughOverride: m.PassthroughOverride,
-				Profile:             m.Profile,
-				TransportLimits:     sortedTransportLimits(m.TransportLimits),
+				Alias:                 m.Alias,
+				Backend:               m.Backend.String(),
+				WireModel:             m.WireModel,
+				Context:               m.Context,
+				MaxOutputTokens:       m.MaxOutputTokens,
+				Efforts:               sortedJoined(m.Efforts),
+				EffortWireValues:      sortedStringMap(m.EffortWireValues),
+				EffortWireModels:      sortedStringMap(m.EffortWireModels),
+				EffortMaxOutputTokens: sortedTokenLimits(m.EffortMaxOutputTokens),
+				DefaultEffort:         m.DefaultEffort,
+				Effort:                m.Effort,
+				ThinkingModes:         sortedJoined(m.ThinkingModes),
+				Thinking:              m.Thinking,
+				SupportsTools:         m.SupportsTools,
+				SupportsVision:        m.SupportsVision,
+				PassthroughOverride:   m.PassthroughOverride,
+				Profile:               m.Profile,
+				TransportLimits:       sortedTokenLimits(m.TransportLimits),
 			},
 		)
 	}
@@ -70,7 +71,7 @@ func modelCatalogFingerprint(models []adaptermodel.ResolvedAlias) string {
 	for _, row := range rows {
 		_, _ = fmt.Fprintf(
 			&b,
-			"%s\t%s\t%s\t%d\t%d\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%t\t%t\t%s\t%s\t%s\n",
+			"%s\t%s\t%s\t%d\t%d\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%t\t%t\t%s\t%s\t%s\n",
 			row.Alias,
 			row.Backend,
 			row.WireModel,
@@ -79,6 +80,7 @@ func modelCatalogFingerprint(models []adaptermodel.ResolvedAlias) string {
 			row.Efforts,
 			row.EffortWireValues,
 			row.EffortWireModels,
+			row.EffortMaxOutputTokens,
 			row.DefaultEffort,
 			row.Effort,
 			row.ThinkingModes,
@@ -113,10 +115,10 @@ func sortedStringMap(values map[string]string) string {
 	return encoded.String()
 }
 
-func sortedTransportLimits(limits map[config.AdapterModelTransport]int) string {
+func sortedTokenLimits[K ~string](limits map[K]int) string {
 	entries := make([]string, 0, len(limits))
-	for transport, tokens := range limits {
-		entries = append(entries, fmt.Sprintf("%s=%d", transport, tokens))
+	for key, tokens := range limits {
+		entries = append(entries, fmt.Sprintf("%s=%d", key, tokens))
 	}
 
 	sort.Strings(entries)

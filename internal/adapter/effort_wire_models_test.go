@@ -23,7 +23,8 @@ type capturedAntigravityRequest struct {
 	Model   string `json:"model"`
 	Request struct {
 		GenerationConfig struct {
-			ThinkingConfig struct {
+			MaxOutputTokens int `json:"maxOutputTokens"`
+			ThinkingConfig  struct {
 				ThinkingLevel json.RawMessage `json:"thinkingLevel"`
 			} `json:"thinkingConfig"`
 		} `json:"generationConfig"`
@@ -93,10 +94,11 @@ func TestEffortWireModelsRoutesChatAndResponsesOnBothListeners(t *testing.T) {
 		SupportsVision: &supportsVision,
 	}
 	cfg.Models["gemini-4-neon"] = config.AdapterModelDeclaration{
-		Provider:      config.AdapterModelProviderAntigravity,
-		Profile:       "gemini-4-neon",
-		DefaultEffort: "high",
-		Advertise:     true,
+		Provider:              config.AdapterModelProviderAntigravity,
+		Profile:               "gemini-4-neon",
+		EffortMaxOutputTokens: map[config.AdapterReasoningEffort]int{"xhigh": 16_000},
+		DefaultEffort:         "high",
+		Advertise:             true,
 		EffortWireModels: map[config.AdapterReasoningEffort]string{
 			"low":    "gemini-4-neon-low",
 			"medium": "gemini-4-neon-medium",
@@ -131,12 +133,13 @@ func TestEffortWireModelsRoutesChatAndResponsesOnBothListeners(t *testing.T) {
 	}
 
 	tests := []struct {
-		name              string
-		surface           string
-		path              string
-		body              string
-		wantModel         string
-		wantThinkingLevel string
+		name                string
+		surface             string
+		path                string
+		body                string
+		wantModel           string
+		wantThinkingLevel   string
+		wantMaxOutputTokens int
 	}{
 		{
 			name:              "openai chat low",
@@ -171,12 +174,31 @@ func TestEffortWireModelsRoutesChatAndResponsesOnBothListeners(t *testing.T) {
 			wantThinkingLevel: `"LOW"`,
 		},
 		{
-			name:              "openai responses xhigh numeric",
-			surface:           "openai",
-			path:              "/v1/responses",
-			body:              `{"model":"gemini-4-neon","reasoning":{"effort":"xhigh"},"input":"hi"}`,
-			wantModel:         "gemini-4-neon-xhigh",
-			wantThinkingLevel: `100`,
+			name:                "openai responses xhigh numeric",
+			surface:             "openai",
+			path:                "/v1/responses",
+			body:                `{"model":"gemini-4-neon","reasoning":{"effort":"xhigh"},"input":"hi"}`,
+			wantModel:           "gemini-4-neon-xhigh",
+			wantThinkingLevel:   `100`,
+			wantMaxOutputTokens: 16_000,
+		},
+		{
+			name:                "responses preserves a smaller client limit",
+			surface:             "openai",
+			path:                "/v1/responses",
+			body:                `{"model":"gemini-4-neon","reasoning":{"effort":"xhigh"},"max_output_tokens":512,"input":"hi"}`,
+			wantModel:           "gemini-4-neon-xhigh",
+			wantThinkingLevel:   `100`,
+			wantMaxOutputTokens: 512,
+		},
+		{
+			name:                "chat caps a larger client limit",
+			surface:             "openai",
+			path:                "/v1/chat/completions",
+			body:                `{"model":"gemini-4-neon","reasoning_effort":"xhigh","max_completion_tokens":32000,"messages":[{"role":"user","content":"hi"}]}`,
+			wantModel:           "gemini-4-neon-xhigh",
+			wantThinkingLevel:   `100`,
+			wantMaxOutputTokens: 16_000,
 		},
 		{
 			name:              "cursor responses medium",
@@ -225,6 +247,10 @@ func TestEffortWireModelsRoutesChatAndResponsesOnBothListeners(t *testing.T) {
 
 				if got.Model != test.wantModel {
 					t.Fatalf("upstream model = %q, want %q", got.Model, test.wantModel)
+				}
+
+				if limit := got.Request.GenerationConfig.MaxOutputTokens; limit != test.wantMaxOutputTokens {
+					t.Fatalf("maxOutputTokens = %d, want %d", limit, test.wantMaxOutputTokens)
 				}
 
 				gotThinking := strings.TrimSpace(

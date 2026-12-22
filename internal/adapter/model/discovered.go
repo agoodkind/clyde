@@ -139,6 +139,7 @@ func (registry *Registry) discoveredResolved(
 		Efforts:                slices.Clone(discovered.Efforts),
 		EffortWireValues:       map[string]string{},
 		EffortWireModels:       map[string]string{},
+		EffortMaxOutputTokens:  nil,
 		DefaultEffort:          defaultEffort,
 		Effort:                 boundEffort,
 		WireEffort:             "",

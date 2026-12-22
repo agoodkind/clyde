@@ -1,6 +1,7 @@
 package antigravity
 
 import (
+	"cmp"
 	"encoding/json"
 
 	"goodkind.io/clyde/internal/adapter/resolver"
@@ -60,10 +61,11 @@ func mapChoice(raw json.RawMessage) (*toolConfig, error) {
 
 func mapGeneration(request resolver.ResolvedRequest, includeThoughts bool) (generationConfig, error) {
 	input := request.OpenAI
-	maxTokens := input.MaxComplTokens
-	if maxTokens == nil {
-		maxTokens = input.MaxTokens
+	maxTokens := cmp.Or(input.MaxOutputTokens, input.MaxComplTokens, input.MaxTokens)
+	if request.HasEffortOutputLimit && (maxTokens == nil || *maxTokens > request.MaxOutputTokens) {
+		maxTokens = &request.MaxOutputTokens
 	}
+
 	options := generationConfig{
 		Temperature:     input.Temperature,
 		TopP:            input.TopP,

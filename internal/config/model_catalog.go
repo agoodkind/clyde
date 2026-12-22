@@ -27,6 +27,9 @@ var (
 		"wire_model must be set when effort_wire_models has no matching default_effort",
 	)
 	errEffortWireModelDefaultMissing = errors.New("must exist in effort_wire_models")
+	errEffortOutputLimit             = errors.New(
+		"must be positive and at most the profile max_output_tokens",
+	)
 )
 
 // AdapterModelProvider is a provider selected by an exact model or route.
@@ -143,7 +146,10 @@ type AdapterModelThinkingProfile struct {
 	BudgetTokens int                 `json:"budgetTokens,omitempty" toml:"budget_tokens,omitempty"`
 }
 
-type adapterEffortWireModels = map[AdapterReasoningEffort]string
+type (
+	adapterEffortWireModels = map[AdapterReasoningEffort]string
+	effortLimits            = map[AdapterReasoningEffort]int
+)
 
 // AdapterModelDeclaration binds one canonical exact request ID to a provider.
 type AdapterModelDeclaration struct {
@@ -161,6 +167,9 @@ type AdapterModelDeclaration struct {
 
 	// EffortWireModels maps reasoning efforts to provider wire model IDs.
 	EffortWireModels adapterEffortWireModels `json:"effortWireModels,omitempty" toml:"effort_wire_models,omitempty"`
+
+	// EffortMaxOutputTokens lowers the output limit for specific wire models.
+	EffortMaxOutputTokens effortLimits `json:"effortMaxOutputTokens,omitempty" toml:"effort_max_output_tokens,omitempty"`
 
 	// DefaultEffort overrides the profile default effort for this model.
 	DefaultEffort AdapterReasoningEffort `json:"defaultEffort,omitempty" toml:"default_effort,omitempty"`
@@ -309,6 +318,7 @@ func isEmptyModelDeclaration(model AdapterModelDeclaration) bool {
 	return strings.TrimSpace(string(model.Provider)) == "" &&
 		strings.TrimSpace(model.WireModel) == "" &&
 		len(model.EffortWireModels) == 0 &&
+		len(model.EffortMaxOutputTokens) == 0 &&
 		strings.TrimSpace(string(model.DefaultEffort)) == "" &&
 		strings.TrimSpace(model.Profile) == "" &&
 		strings.TrimSpace(model.InstructionsFile) == "" &&
@@ -619,6 +629,10 @@ func validateAdapterModelDeclaration(
 		return err
 	}
 
+	if err := validateEffortOutputLimits(modelPath, model, profile.MaxOutputTokens); err != nil {
+		return err
+	}
+
 	if model.Pricing.InputPerMTok < 0 || model.Pricing.OutputPerMTok < 0 ||
 		model.Pricing.CacheWritePerMTok < 0 || model.Pricing.CacheReadPerMTok < 0 {
 		return fmt.Errorf("%s.pricing values must be non-negative", modelPath)
@@ -674,6 +688,37 @@ func validateAdapterModelDeclaration(
 	}
 
 	return validateAdapterGeneratedAliases(modelPath, model.GeneratedAliases, profile)
+}
+
+func validateEffortOutputLimits(
+	modelPath string,
+	model AdapterModelDeclaration,
+	maximum int,
+) error {
+	for effort, limit := range model.EffortMaxOutputTokens {
+		setting := fmt.Sprintf("%s.effort_max_output_tokens.%s", modelPath, effort)
+		if _, ok := model.EffortWireModels[effort]; !ok {
+			slog.Warn("config.adapter.output_limit_without_wire_model", "setting", setting)
+
+			return fmt.Errorf("%s %w", setting, errEffortWireModelDefaultMissing)
+		}
+
+		if limit <= 0 || limit > maximum {
+			slog.Warn(
+				"config.adapter.invalid_output_limit",
+				"setting",
+				setting,
+				"limit",
+				limit,
+				"maximum",
+				maximum,
+			)
+
+			return fmt.Errorf("%s %w (%d)", setting, errEffortOutputLimit, maximum)
+		}
+	}
+
+	return nil
 }
 
 func validateAdapterModelEffortWireModels(
