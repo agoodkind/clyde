@@ -50,6 +50,19 @@ or file credential for each request. A read failure rejects that request
 before Clyde contacts the upstream. Invalid configuration reloads preserve
 the running adapter and its inbound token.
 
+## Read Claude account limits
+
+Configure one Anthropic login per dedicated listener to read the
+[account usage endpoint](openai-conformance.md#account-usage). Each request
+uses the login for that listener. A quota lookup never switches logins.
+
+Clyde reports the five-hour and weekly allowances that Claude shares
+across models. For example, if Claude reports 69% weekly usage and an
+exhausted model allowance, the account has 31% of its weekly allowance
+left. If Claude omits the five-hour window, Clyde returns `null` for
+`primary`. Clyde caches each login's readings for up to one minute or
+until the first reset, whichever comes first.
+
 ## Resolve a model
 
 The [Antigravity backend](antigravity.md) serves Gemini models through the
