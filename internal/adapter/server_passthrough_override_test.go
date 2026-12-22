@@ -7,7 +7,6 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
-	"reflect"
 	"strings"
 	"testing"
 
@@ -47,32 +46,6 @@ func TestRedactedHeader(t *testing.T) {
 				}
 			},
 		)
-	}
-}
-
-func TestRedactedHeaders(t *testing.T) {
-	headers := map[string][]string{
-		"Authorization":        {"redactme"},
-		"Content-Type":         {"application/json"},
-		"X-AMZ-Security-Token": {"redactme"},
-		"X-Cursor-Secret":      {"value"},
-		"OpenAI-Token":         {"value"},
-		"Chatgpt-Account-Id":   {"value"},
-		"User-Agent":           {"ua"},
-	}
-
-	out := redactedHeaders(headers)
-	expected := map[string]string{
-		"authorization":        "[redacted]",
-		"x-amz-security-token": "[redacted]",
-		"content-type":         "application/json",
-		"x-cursor-secret":      "[redacted]",
-		"openai-token":         "[redacted]",
-		"chatgpt-account-id":   "[redacted]",
-		"user-agent":           "ua",
-	}
-	if !reflect.DeepEqual(out, expected) {
-		t.Fatalf("redactedHeaders = %#v want %#v", out, expected)
 	}
 }
 

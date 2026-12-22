@@ -60,7 +60,8 @@ reports invalid or expired measurements.
 
 Behaviors that extend or narrow the standard OpenAI contract on a generic OpenAI listener:
 
-- Every error object adds a `clyde` diagnostics member with the request ID and listener.
+- Clyde limits error diagnostics to the request ID, listener, log hint, available provider and model routing details, and compatibility warnings. The `x-request-id` response header identifies the same request.
+- Chat Completions and Responses enforce `adapter.max_chat_request_body_bytes` across all chunks of each request body. Responses also checks the decompressed size. Both listeners return HTTP 400 with `invalid_request_error` and the byte limit when the body exceeds that limit.
 - Codex usage policy rejections return `invalid_request_error` with `code: "upstream_policy_rejected"`, a plain explanation, and the Clyde request ID.
 - Failures without an upstream HTTP status map to HTTP 429 (rate limit), 401 (authentication), 502 (network or generic failure), or 503 (unavailable backend). Upstream 5xx statuses other than 500, 502, 503, and 504 return HTTP 500.
 - Clyde returns `store: false` and rejects requests containing `previous_response_id`, `prompt`, or `conversation` with HTTP 400. Clients supply the conversation history on each request.

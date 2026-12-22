@@ -19,21 +19,10 @@ func TestErrorRendererIncludesClydeDiagnostics(t *testing.T) {
 		Message: "upstream failed",
 		Param:   "",
 		Diagnostics: &errcontract.ErrorDiagnostics{
-			RequestID:          "chatcmpl-test",
-			TraceID:            "11111111111111111111111111111111",
-			ChatKey:            "root.b02",
-			ChatRootKey:        "root",
-			ChatBranchKey:      "b02",
-			UpstreamRequestID:  "upstream-req",
-			UpstreamResponseID: "resp-123",
-			Provider:           "codex",
-			ModelAlias:         "clyde-codex-5.5-high",
-			HeaderNames:        []string{"content-type", "traceparent"},
-			Headers: map[string]string{
-				"authorization": "[redacted]",
-				"content-type":  "application/json",
-			},
-			LogHint: "adapter/http/errors.jsonl request_id=chatcmpl-test",
+			RequestID:  "chatcmpl-test",
+			Provider:   "codex",
+			ModelAlias: "clyde-codex-5.5-high",
+			LogHint:    "adapter/http/errors.jsonl request_id=chatcmpl-test",
 		},
 	}
 
@@ -59,18 +48,8 @@ func TestErrorRendererIncludesClydeDiagnostics(t *testing.T) {
 		t.Fatalf("request_id=%q", out.Error.Clyde.RequestID)
 	}
 
-	if out.Error.Clyde.ChatKey != "root.b02" || out.Error.Clyde.ChatRootKey != "root" ||
-		out.Error.Clyde.ChatBranchKey != "b02" {
-		t.Fatalf("chat diagnostics=%+v", out.Error.Clyde)
-	}
-
-	if out.Error.Clyde.UpstreamRequestID != "upstream-req" ||
-		out.Error.Clyde.UpstreamResponseID != "resp-123" {
-		t.Fatalf("upstream diagnostics=%+v", out.Error.Clyde)
-	}
-
-	if out.Error.Clyde.Headers["authorization"] != "[redacted]" {
-		t.Fatalf("authorization header was not redacted: %+v", out.Error.Clyde.Headers)
+	if out.Error.Clyde.Provider != "codex" || out.Error.Clyde.ModelAlias != "clyde-codex-5.5-high" {
+		t.Fatalf("routing details=%+v", out.Error.Clyde)
 	}
 }
 

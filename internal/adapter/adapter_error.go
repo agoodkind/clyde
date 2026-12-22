@@ -11,7 +11,6 @@ import (
 	adaptercompat "goodkind.io/clyde/internal/adapter/compat"
 	"goodkind.io/clyde/internal/adapter/errcontract"
 	"goodkind.io/clyde/internal/adapter/ingresscontract"
-	"goodkind.io/clyde/internal/clydeingress"
 	"goodkind.io/clyde/internal/slogger"
 	"goodkind.io/gklog/correlation"
 )
@@ -411,6 +410,10 @@ func (s *Server) writeShapedError(w http.ResponseWriter, r *http.Request, err er
 	}
 
 	corr := correlationForRequest(r)
+	if family == adapterRouteOpenAI && corr.RequestID != "" {
+		w.Header().Set("X-Request-ID", corr.RequestID)
+	}
+
 	message := aerr.Message
 	if !aerr.SafeForClient {
 		message = "adapter internal error"
@@ -533,7 +536,7 @@ func adapterErrorInfoForRequest(
 	r *http.Request,
 ) errcontract.ErrorInfo {
 	info := adapterErrorInfoForFamily(family, aerr, message)
-	info.Diagnostics = errorDiagnosticsForRequest(family, aerr, corr, r)
+	info.Diagnostics = errorDiagnosticsForRequest(aerr, corr)
 	if r != nil {
 		info.Diagnostics.Listener = ingressLabelFromContext(r.Context())
 	}
@@ -564,102 +567,23 @@ func maybeAppendClydeRequestID(
 }
 
 func errorDiagnosticsForRequest(
-	family adapterRouteFamily,
 	aerr *adapterError,
 	corr correlation.Context,
-	r *http.Request,
 ) *errcontract.ErrorDiagnostics {
 	if aerr == nil {
 		aerr = adapterErrInternal("adapter internal error", nil)
 	}
 
-	headers := map[string]string(nil)
-	headerNames := []string(nil)
-	method := ""
-	path := ""
-	userAgent := ""
-	if r != nil {
-		headers = redactedHeaders(r.Header)
-		headerNames = HeaderNames(r.Header)
-		method = r.Method
-		if r.URL != nil {
-			path = r.URL.Path
-		}
-
-		userAgent = r.UserAgent()
-	}
-
 	return &errcontract.ErrorDiagnostics{
-		Listener:           "",
-		RequestID:          corr.RequestID,
-		TraceID:            string(corr.TraceID),
-		SpanID:             string(corr.SpanID),
-		ParentSpanID:       string(corr.ParentSpanID),
-		ChatKey:            clydeingress.ChatKey(corr),
-		ChatKeySource:      clydeingress.ChatKeySource(corr),
-		ChatRootKey:        clydeingress.ChatRootKey(corr),
-		ChatBranchKey:      clydeingress.ChatBranchKey(corr),
-		IdentityAttributes: diagnosticIdentityAttributes(corr),
-		UpstreamRequestID:  clydeingress.UpstreamRequestID(corr),
-		UpstreamResponseID: clydeingress.UpstreamResponseID(corr),
-		Warnings:           aerr.Warnings,
-		Provider:           aerr.Provider,
-		Backend:            aerr.Backend,
-		ModelAlias:         aerr.ModelAlias,
-		ResolvedModelName:  aerr.ResolvedModelName,
-		ErrorClass:         string(aerr.Class),
-		RouteFamily:        string(family),
-		Method:             method,
-		Path:               path,
-		UserAgent:          userAgent,
-		HeaderNames:        headerNames,
-		Headers:            headers,
-		LogHint:            errorLogHint(corr.RequestID),
+		RequestID:         corr.RequestID,
+		Listener:          "",
+		Warnings:          aerr.Warnings,
+		Provider:          aerr.Provider,
+		Backend:           aerr.Backend,
+		ModelAlias:        aerr.ModelAlias,
+		ResolvedModelName: aerr.ResolvedModelName,
+		LogHint:           errorLogHint(corr.RequestID),
 	}
-}
-
-func diagnosticIdentityAttributes(corr correlation.Context) []errcontract.DiagnosticField {
-	if len(corr.IdentityAttributes) == 0 {
-		return nil
-	}
-
-	fields := make([]errcontract.DiagnosticField, 0, len(corr.IdentityAttributes))
-	for _, attr := range corr.IdentityAttributes {
-		if attr.Key == "" || attr.Value == "" {
-			continue
-		}
-
-		// Skip clyde-owned identity attribute keys that the diagnostics
-		// envelope already exposes as named fields. Vendor metadata
-		// (cursor_request_id, etc.) flows through unchanged.
-		if diagnosticReservedIdentityKey(attr.Key) {
-			continue
-		}
-
-		fields = append(
-			fields,
-			errcontract.DiagnosticField{
-				Key:   attr.Key,
-				Value: attr.Value,
-			},
-		)
-	}
-
-	return fields
-}
-
-func diagnosticReservedIdentityKey(key string) bool {
-	switch key {
-	case clydeingress.AttrKeyChatKey,
-		clydeingress.AttrKeyChatKeySource,
-		clydeingress.AttrKeyChatRootKey,
-		clydeingress.AttrKeyChatBranchKey,
-		clydeingress.AttrKeyUpstreamRequestID,
-		clydeingress.AttrKeyUpstreamResponseID:
-		return true
-	}
-
-	return false
 }
 
 func errorLogHint(requestID string) string {
@@ -755,7 +679,7 @@ func (s *Server) respondAdapterStreamError(
 	}
 
 	info := adapterErrorInfoForFamily(adapterRouteOpenAI, aerr, message)
-	info.Diagnostics = errorDiagnosticsForRequest(adapterRouteOpenAI, aerr, corr, nil)
+	info.Diagnostics = errorDiagnosticsForRequest(aerr, corr)
 	info.Diagnostics.Listener = ingressLabelFromContext(ctx)
 	info.Contract = contract
 	info.Status = aerr.HTTPStatus

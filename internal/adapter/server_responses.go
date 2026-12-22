@@ -46,9 +46,9 @@ func (s *Server) handleResponses(ctx context.Context, hctx *handlerCtx) (err err
 	responseID := responsesResponseID(reqID)
 	clydeingress.SetHTTPHeaders(corr, w.Header())
 
-	wireBody, readErr := io.ReadAll(http.MaxBytesReader(w, r.Body, maxResponsesRequestBodyBytes))
+	wireBody, body, readErr := readResponsesRequestBody(w, r, s.cfg.ChatRequestBodyLimit())
 	if readErr != nil {
-		return adapterErrInvalidRequest("failed to read body", readErr)
+		return readErr
 	}
 
 	if capW := s.beginIngressCapture(hctx); capW != nil {
@@ -56,11 +56,6 @@ func (s *Server) handleResponses(ctx context.Context, hctx *handlerCtx) (err err
 		defer func() {
 			s.finishIngressCapture(capW, hctx.Correlation, r, wireBody, started, err)
 		}()
-	}
-
-	body, decodeErr := readResponsesRequestBody(wireBody, r.Header.Get("Content-Encoding"))
-	if decodeErr != nil {
-		return adapterErrInvalidRequest("invalid zstd request body", decodeErr)
 	}
 
 	handledNative, nativeErr := s.tryDispatchNativeCodexResponses(

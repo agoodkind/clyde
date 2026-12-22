@@ -766,7 +766,7 @@ func TestNativeCodexResponsesInvalidZstdRedactsAccountDiagnostic(t *testing.T) {
 	if response.Error.Code != "invalid_request" ||
 		response.Error.Message != "invalid zstd request body" ||
 		response.Error.Clyde == nil ||
-		response.Error.Clyde.Headers["chatgpt-account-id"] != "[redacted]" {
+		bytes.Contains(recorder.Body.Bytes(), []byte(`"headers"`)) {
 		t.Fatalf("error=%+v", response.Error)
 	}
 }
@@ -2917,4 +2917,45 @@ func zstdDecodeNativeResponseBody(t *testing.T, body []byte) []byte {
 	}
 
 	return decoded
+}
+
+func TestResponsesBodyLimitWithoutContentLength(t *testing.T) {
+	const request = `{"model":"gpt-future","input":"hi"}`
+	limit := int64(512)
+	srv := newSDKAdapter(t)
+	srv.cfg.MaxChatRequestBodyBytes = &limit
+	upstream := newConformanceUpstream(conformanceUsageWithReasoning)
+	srv.httpClient.Transport = sdkTransport{handler: upstream.handler(t)}
+
+	for _, encoding := range []string{"identity", "zstd"} {
+		for _, size := range []int{512, 513} {
+			body := append([]byte(request), bytes.Repeat([]byte(" "), size-len(request))...)
+			if encoding == "zstd" {
+				body = zstdEncodeNativeResponseBody(t, body)
+			}
+
+			req := httptest.NewRequest(http.MethodPost, "/v1/responses", bytes.NewReader(body))
+			req.ContentLength = -1
+			req.Header.Set("Content-Encoding", encoding)
+			rec := httptest.NewRecorder()
+			sdkHandler(srv, "openai").ServeHTTP(rec, req)
+			if size == 512 {
+				if rec.Code != http.StatusOK {
+					t.Fatalf("%s: %s", encoding, rec.Body)
+				}
+
+				drainConformanceRequest(t, upstream)
+
+				continue
+			}
+
+			failure := decodeErrorEnvelope(t, rec.Body.Bytes())
+			if rec.Code != http.StatusBadRequest ||
+				failure.Message != "Request body exceeds the maximum size of 512 bytes." {
+				t.Fatalf("%s: %s", encoding, rec.Body)
+			}
+
+			requireNoUpstreamRequest(t, upstream)
+		}
+	}
 }
