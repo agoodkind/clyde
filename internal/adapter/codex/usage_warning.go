@@ -2,16 +2,22 @@ package codex
 
 import (
 	"context"
-	"encoding/json"
+	"encoding/json/v2"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/url"
 	"strings"
 	"time"
 
+	"goodkind.io/clyde/internal/adapter/quota"
 	adapterruntime "goodkind.io/clyde/internal/adapter/runtime"
+	"goodkind.io/clyde/internal/clock"
+	"goodkind.io/clyde/internal/mitm/capture"
 )
+
+const maxUsageBytes = 1 << 20
 
 type usageWarningProbeConfig struct {
 	HTTPClient *http.Client
@@ -31,23 +37,19 @@ type whamRateLimit struct {
 }
 
 type whamUsageWindow struct {
-	UsedPercent        float64 `json:"used_percent"`
-	LimitWindowSeconds int64   `json:"limit_window_seconds"`
-	ResetAfterSeconds  int64   `json:"reset_after_seconds"`
-	ResetAt            int64   `json:"reset_at"`
+	UsedPercent        *float64 `json:"used_percent"`
+	LimitWindowSeconds int64    `json:"limit_window_seconds"`
+	ResetAfterSeconds  *int64   `json:"reset_after_seconds,omitempty"`
+	ResetAt            *int64   `json:"reset_at,omitempty"`
 }
 
-// ProbeUsageWarnings is part of Clyde's typed adapter surface.
-func ProbeUsageWarnings(
+func readWhamUsage(
 	ctx context.Context,
 	cfg usageWarningProbeConfig,
-) ([]adapterruntime.UsageWindowNoticeInput, error) {
+	store *capture.Store,
+) (*whamUsageResponse, error) {
 	if cfg.HTTPClient == nil {
 		cfg.HTTPClient = http.DefaultClient
-	}
-
-	if cfg.Now == nil {
-		cfg.Now = time.Now
 	}
 
 	endpoint, err := whamUsageURL(cfg.BaseURL)
@@ -88,7 +90,12 @@ func ProbeUsageWarnings(
 
 	req.Header.Set(CodexOriginatorHeader, CodexOriginatorValue)
 
-	resp, err := cfg.HTTPClient.Do(req)
+	client := *cfg.HTTPClient
+	client.CheckRedirect = func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
+	}
+	started := clock.Now()
+	resp, err := client.Do(req)
 	if err != nil {
 		slog.WarnContext(
 			ctx,
@@ -105,21 +112,45 @@ func ProbeUsageWarnings(
 	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("codex usage probe: unexpected status %d", resp.StatusCode)
+		return nil, &UpstreamStatusError{
+			Status:     resp.StatusCode,
+			RetryAfter: resp.Header.Get("Retry-After"),
+			Snippet:    "",
+		}
 	}
 
 	var payload whamUsageResponse
-	if err := json.NewDecoder(resp.Body).Decode(&payload); err != nil {
+	body := &io.LimitedReader{R: resp.Body, N: maxUsageBytes + 1}
+	if err := json.UnmarshalRead(body, &payload); err != nil || body.N == 0 {
 		slog.WarnContext(
 			ctx,
 			"adapter.codex.usage_probe.decode_failed",
 			"concern",
 			"adapter.providers.codex.request",
-			"err",
-			err,
 		)
 
-		return nil, fmt.Errorf("decode codex usage response: %w", err)
+		return nil, quota.ErrInvalidUsage
+	}
+
+	if store.RecordingEnabled() {
+		captureQuota(ctx, store, req, started, payload)
+	}
+
+	return &payload, nil
+}
+
+// ProbeUsageWarnings is part of Clyde's typed adapter surface.
+func ProbeUsageWarnings(
+	ctx context.Context,
+	cfg usageWarningProbeConfig,
+) ([]adapterruntime.UsageWindowNoticeInput, error) {
+	payload, err := readWhamUsage(ctx, cfg, nil)
+	if err != nil {
+		return nil, err
+	}
+
+	if cfg.Now == nil {
+		cfg.Now = clock.Now
 	}
 
 	now := cfg.Now().UTC()
@@ -151,7 +182,7 @@ func usageWindowNoticeInput(
 	window *whamUsageWindow,
 	now time.Time,
 ) (adapterruntime.UsageWindowNoticeInput, bool) {
-	if window == nil {
+	if window == nil || window.UsedPercent == nil {
 		return adapterruntime.UsageWindowNoticeInput{
 			Provider:    "",
 			WindowKey:   "",
@@ -182,7 +213,7 @@ func usageWindowNoticeInput(
 		Provider:    provider,
 		WindowKey:   windowKey,
 		LimitLabel:  limitLabel,
-		UsedPercent: window.UsedPercent,
+		UsedPercent: *window.UsedPercent,
 		ResetsAt:    usageWindowResetAt(window, now),
 		Kind:        "",
 	}, true
@@ -193,12 +224,12 @@ func usageWindowResetAt(window *whamUsageWindow, now time.Time) time.Time {
 		return time.Time{}
 	}
 
-	if window.ResetAt > 0 {
-		return time.Unix(window.ResetAt, 0).UTC()
+	if window.ResetAt != nil && *window.ResetAt > 0 {
+		return time.Unix(*window.ResetAt, 0).UTC()
 	}
 
-	if window.ResetAfterSeconds > 0 {
-		return now.Add(time.Duration(window.ResetAfterSeconds) * time.Second)
+	if window.ResetAfterSeconds != nil && *window.ResetAfterSeconds > 0 {
+		return now.Add(time.Duration(*window.ResetAfterSeconds) * time.Second)
 	}
 
 	return time.Time{}

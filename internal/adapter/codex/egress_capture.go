@@ -15,9 +15,11 @@ import (
 // from.
 const captureClientCodex = "adapter.codex"
 
-// captureCodexConcern is the capture.db `concern` tag for adapter Codex egress
-// rows.
-const captureCodexConcern = "adapter.codex.egress"
+const (
+	captureCodexConcern = "adapter.codex.egress"
+	captureQuotaConcern = "adapter.codex.quota"
+	captureJSON         = "application/json"
+)
 
 // codexCaptureBodyCap bounds how many response bytes one egress capture buffers
 // in memory before truncating. It matches the Anthropic egress cap so the
@@ -28,6 +30,7 @@ const codexCaptureBodyCap = 8 << 20
 // outbound Codex exchange. url is the full responses URL (HTTP or wss); host
 // and path are derived from it.
 type codexEgressRecord struct {
+	concern           string
 	url               string
 	method            string
 	reqType           string
@@ -99,9 +102,10 @@ func (r *wsFrameRecorder) record(status int) {
 		r.cfg.store,
 		r.cfg.corr,
 		codexEgressRecord{
+			concern:           captureCodexConcern,
 			url:               r.cfg.url,
 			method:            "WEBSOCKET",
-			reqType:           "application/json",
+			reqType:           captureJSON,
 			respType:          "text/event-stream",
 			upstreamRequestID: "",
 			sessionID:         r.cfg.sessionID,
@@ -147,7 +151,7 @@ func recordCodexEgress(store *capture.Store, corr correlation.Context, in codexE
 		capture.Exchange{
 			Client:             captureClientCodex,
 			Provider:           "codex",
-			Concern:            captureCodexConcern,
+			Concern:            in.concern,
 			Host:               host,
 			Method:             in.method,
 			Path:               path,
@@ -184,9 +188,10 @@ func recordCodexHTTPEgress(
 		store,
 		corr,
 		codexEgressRecord{
+			concern:           captureCodexConcern,
 			url:               req.URL.String(),
 			method:            req.Method,
-			reqType:           "application/json",
+			reqType:           captureJSON,
 			respType:          resp.Header.Get("Content-Type"),
 			upstreamRequestID: resp.Header.Get("X-Request-Id"),
 			sessionID:         conversationID,
