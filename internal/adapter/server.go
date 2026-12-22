@@ -427,11 +427,12 @@ func (s *Server) registerAnthropicProvider(
 				log.With("subcomponent", "anthropic_provider"),
 				slogger.ConcernAdapterProviderAnthReq,
 			),
-			HTTPClient: nil,
+			HTTPClient: s.httpClient,
 			Telemetry:  nil,
 			Now:        nil,
 		},
 		anthropic.ProviderOptions{
+			CaptureStore:    deps.CaptureStore,
 			Prepare:         s.prepareAnthropicProviderRequest,
 			ExecutePrepared: s.executeAnthropicPreparedRequest,
 			FileLog: anthropic.FileLogRotationConfig{

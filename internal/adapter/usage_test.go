@@ -20,6 +20,10 @@ type fixtureUsageProvider struct {
 	calls int
 }
 
+type providerWithoutUsage struct{ provider.Provider }
+
+func (*providerWithoutUsage) ID() resolver.ProviderID { return resolver.ProviderAnthropic }
+
 func (p *fixtureUsageProvider) ID() resolver.ProviderID { return resolver.ProviderCodex }
 
 func (p *fixtureUsageProvider) ReadUsage(ctx context.Context) (quota.UsageSnapshot, error) {
@@ -44,6 +48,7 @@ func TestAccountUsageByListener(t *testing.T) {
 	srv.token = "fixture"
 	backend := &fixtureUsageProvider{}
 	srv.providerRegistry.Register(backend)
+	srv.providerRegistry.Register(&providerWithoutUsage{})
 	srv.portPolicies = buildListenerPolicies(map[string]config.AdapterListenerConfig{
 		"work":        {Port: 11436, Logins: map[string]string{"codex": "work"}},
 		"personal":    {Port: 11437, Logins: map[string]string{"codex": "personal"}},

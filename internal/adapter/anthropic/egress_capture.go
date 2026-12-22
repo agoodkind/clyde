@@ -3,6 +3,7 @@ package anthropic
 import (
 	"context"
 	"net/http"
+	"strings"
 	"time"
 
 	"goodkind.io/clyde/internal/mitm/capture"
@@ -61,10 +62,7 @@ func (c *Client) attachEgressObservers(
 	)
 }
 
-// recordEgress writes one outbound /v1/messages exchange to the capture store
-// tagged client="adapter.anthropic" so the BYOK egress lands in capture.db with
-// full request and response bodies. A nil store is a no-op; the store's Record
-// is asynchronous and non-blocking.
+// recordEgress saves a Messages exchange when recording is enabled.
 func (c *Client) recordEgress(
 	ctx context.Context,
 	ex egressExchange,
@@ -72,17 +70,66 @@ func (c *Client) recordEgress(
 	respHeaders http.Header,
 	respBody []byte,
 ) {
-	store := c.cfg.CaptureStore
-	if !store.RecordingEnabled() {
+	if !c.cfg.CaptureStore.RecordingEnabled() {
 		return
 	}
 
+	ex.record(ctx, c.cfg.CaptureStore, captureEgressConcern, status, respHeaders, respBody)
+}
+
+func (u *usageClient) captureUsage(
+	ctx context.Context,
+	req *http.Request,
+	resp *http.Response,
+	body []byte,
+	started time.Time,
+) {
+	if !u.store.RecordingEnabled() {
+		return
+	}
+
+	values, complete := capture.SensitiveHTTPHeaderValuesWithStatus(req.Header)
+	headers, _ := capture.RedactHTTP(req.Header, nil)
+	responseHeaders, data := capture.RedactHTTPWithSensitiveValuesStatus(
+		resp.Header,
+		body,
+		values,
+		complete,
+	)
+	token := strings.TrimPrefix(req.Header.Get("Authorization"), "Bearer ")
+
+	for _, entries := range responseHeaders {
+		for i, entry := range entries {
+			entries[i] = strings.ReplaceAll(entry, token, "[REDACTED]")
+		}
+	}
+
+	exchange := egressExchange{
+		method:     req.Method,
+		host:       req.URL.Host,
+		path:       req.URL.Path,
+		reqType:    "",
+		reqHeaders: headers,
+		reqBody:    nil,
+		started:    started,
+	}
+	exchange.record(ctx, u.store, "adapter.anthropic.quota", resp.StatusCode, responseHeaders, data)
+}
+
+func (ex egressExchange) record(
+	ctx context.Context,
+	store *capture.Store,
+	concern string,
+	status int,
+	respHeaders http.Header,
+	respBody []byte,
+) {
 	store.RecordExchange(
 		correlation.FromContext(ctx),
 		capture.Exchange{
 			Client:             captureClientAnthropic,
 			Provider:           "anthropic",
-			Concern:            captureEgressConcern,
+			Concern:            concern,
 			Host:               ex.host,
 			Method:             ex.method,
 			Path:               ex.path,

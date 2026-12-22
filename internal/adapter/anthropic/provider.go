@@ -9,6 +9,7 @@ import (
 	"goodkind.io/clyde/internal/adapter/openai"
 	adapterprovider "goodkind.io/clyde/internal/adapter/provider"
 	adapterresolver "goodkind.io/clyde/internal/adapter/resolver"
+	"goodkind.io/clyde/internal/mitm/capture"
 )
 
 type requestIDContextKey struct{}
@@ -79,6 +80,7 @@ func (e *ExecuteError) Unwrap() error {
 // Provider is the Anthropic direct-OAuth implementation of the
 // upstream-agnostic adapter/provider.Provider contract.
 type Provider struct {
+	usage   *usageClient
 	log     *slog.Logger
 	prepare func(context.Context, adapterresolver.ResolvedRequest, string) (
 		PreparedRequest,
@@ -94,7 +96,9 @@ type Provider struct {
 // dependencies the root adapter currently supplies for the OpenAI
 // ingress adapter.
 type ProviderOptions struct {
-	Prepare func(context.Context, adapterresolver.ResolvedRequest, string) (
+	// CaptureStore records redacted Claude account usage reads.
+	CaptureStore *capture.Store
+	Prepare      func(context.Context, adapterresolver.ResolvedRequest, string) (
 		PreparedRequest,
 		error,
 	)
@@ -119,6 +123,7 @@ func NewProvider(deps adapterprovider.Deps, opts ProviderOptions) *Provider {
 	ConfigureAnthropicFileLogger(opts.FileLog)
 
 	return &Provider{
+		usage:           newUsageClient(deps, opts.CaptureStore),
 		log:             log.With("component", "adapter", "subcomponent", "anthropic_provider"),
 		prepare:         opts.Prepare,
 		executePrepared: opts.ExecutePrepared,
