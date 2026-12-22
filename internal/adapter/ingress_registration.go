@@ -97,15 +97,17 @@ func antigravityProviderAdapterError(err error) *adapterError {
 			typed.Code,
 			typed.Message,
 		)
-		if typed.RetryAfter > 0 {
-			seconds := int(math.Ceil(typed.RetryAfter.Seconds()))
+		seconds := int(math.Ceil(typed.RetryAfter.Seconds()))
+		if seconds > 0 || typed.Quota != nil {
+			mapped.Original = &errcontract.UpstreamDetails{
+				Message:    "",
+				Code:       "",
+				Param:      "",
+				RetryAfter: "",
+				Quota:      typed.Quota,
+			}
 			if seconds > 0 {
-				mapped.Original = &errcontract.UpstreamDetails{
-					Message:    "",
-					Code:       "",
-					Param:      "",
-					RetryAfter: strconv.Itoa(seconds),
-				}
+				mapped.Original.RetryAfter = strconv.Itoa(seconds)
 			}
 		}
 	case errors.As(err, &invalid):
