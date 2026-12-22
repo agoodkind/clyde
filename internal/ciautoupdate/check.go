@@ -1,5 +1,6 @@
-// Command ci-auto-update verifies Clyde's published automatic update path.
-package main
+// Package ciautoupdate verifies that Clyde installs the workflow's target
+// release or a release that GitHub published later.
+package ciautoupdate
 
 import (
 	"bufio"
@@ -23,7 +24,11 @@ import (
 )
 
 const (
+	commitPrefixLength  = 8
+	minimumReleases     = 2
+	maxLogLineBytes     = 1 << 20
 	githubAPIBaseURL    = "https://api.github.com"
+	releaseTimeout      = 30 * time.Second
 	maxReleaseAttempts  = 10
 	maxUpdateAttempts   = 120
 	pollInterval        = 5 * time.Second
@@ -43,6 +48,23 @@ enabled = false
 [mitm]
 enabled_default = false
 `
+
+var (
+	errReleaseOrder    = errors.New("GitHub did not confirm a newer published release")
+	errMissingVariable = errors.New("missing required environment variable")
+	errShortCommit     = errors.New("GITHUB_SHA must contain at least eight characters")
+	errCommitMismatch  = errors.New("release commit does not match the workflow commit")
+	errMissingRelease  = errors.New("cannot find published release")
+	errMissingPrevious = errors.New("cannot find preceding release")
+	errManualReleases  = errors.New("manual run requires at least two published releases")
+	errReleaseRequest  = errors.New("GitHub release request failed")
+	errUnknownTag      = errors.New("cannot resolve tag to a commit")
+	errVersionMismatch = errors.New("unexpected initial version")
+	errWaitPanic       = errors.New("panic while waiting for daemon")
+	errDaemonExited    = errors.New("daemon exited before applying the update")
+	errUpdateTimeout   = errors.New("automatic update did not apply within ten minutes")
+	errUnsafeRoot      = errors.New("refusing to remove a directory outside the test root")
+)
 
 type environment struct {
 	repository string
@@ -88,31 +110,25 @@ type updateCheck struct {
 	child       *childProcess
 }
 
-func main() {
-	if !isServiceManagerInvocation(os.Args[0]) {
-		slog.Info("ci.auto_update.invoked", "component", "ci.auto_update")
-	}
-
-	os.Exit(realMain())
-}
-
-func realMain() int {
+// Run checks the installed Clyde version after an automatic update.
+//
+// The binary and updater must agree on the applied tag. If another workflow
+// publishes a newer release, Run reports the version that Clyde installed.
+//
+// Output:
+//
+//	testing automatic update from 202612222237-222-7b3974d6 to 202612222238-223-b8149196
+//	automatic update applied: 202612222240-224-086cde41
+func Run() error {
 	if isServiceManagerInvocation(os.Args[0]) {
-		return 0
+		return nil
 	}
 
+	slog.Info("ci.auto_update.invoked", "component", "ci.auto_update")
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	if err := run(ctx, os.Getenv, os.Stdout, os.Stderr); err != nil {
-		fmt.Fprintf(os.Stderr, "auto-update check failed: %v\n", err)
-		if errors.Is(err, context.Canceled) {
-			return 130
-		}
 
-		return 1
-	}
-
-	return 0
+	return run(ctx, os.Getenv, os.Stdout, os.Stderr)
 }
 
 func run(
@@ -120,7 +136,7 @@ func run(
 	getenv func(string) string,
 	stdout io.Writer,
 	stderr io.Writer,
-) (runErr error) {
+) error {
 	env, err := loadEnvironment(getenv)
 	if err != nil {
 		return err
@@ -161,16 +177,17 @@ func run(
 		stderr:      stderr,
 		child:       nil,
 	}
-	defer func() {
-		if cleanupErr := check.cleanup(); cleanupErr != nil {
-			if runErr == nil {
-				runErr = cleanupErr
-				return
-			}
+	var cleanupErr error
+	runErr := func() error {
+		defer func() { cleanupErr = check.cleanup() }()
 
-			fmt.Fprintf(stderr, "auto-update cleanup failed: %v\n", cleanupErr)
-		}
+		return check.execute(ctx)
 	}()
+
+	return errors.Join(runErr, cleanupErr)
+}
+
+func (check *updateCheck) execute(ctx context.Context) error {
 	if err := check.prepareDirectories(); err != nil {
 		return err
 	}
@@ -190,17 +207,27 @@ func run(
 		return err
 	}
 
-	if targetCommit != env.commit {
+	if targetCommit != check.environment.commit {
+		slog.ErrorContext(
+			ctx,
+			"ci.auto_update.commit_mismatch",
+			"tag",
+			selection.target,
+			"err",
+			errCommitMismatch,
+		)
+
 		return fmt.Errorf(
-			"target release %s resolves to %s, expected %s",
+			"%w: %s resolves to %s, expected %s",
+			errCommitMismatch,
 			selection.target,
 			targetCommit,
-			env.commit,
+			check.environment.commit,
 		)
 	}
 
 	fmt.Fprintf(
-		stdout,
+		check.stdout,
 		"testing automatic update from %s to %s\n",
 		selection.previous,
 		selection.target,
@@ -217,12 +244,14 @@ func run(
 		return err
 	}
 
-	if err := check.waitForUpdate(ctx, selection.target); err != nil {
+	appliedTag, err := check.waitForUpdate(ctx, selection.target)
+	if err != nil {
 		check.printDiagnostics()
+
 		return err
 	}
 
-	fmt.Fprintf(stdout, "automatic update applied: %s\n", selection.target)
+	fmt.Fprintf(check.stdout, "automatic update applied: %s\n", appliedTag)
 
 	return nil
 }
@@ -249,12 +278,20 @@ func loadEnvironment(getenv func(string) string) (environment, error) {
 	}
 	for _, variable := range required {
 		if variable.value == "" {
-			return environment{}, fmt.Errorf("%s is required", variable.name)
+			slog.Error(
+				"ci.auto_update.missing_variable",
+				"variable",
+				variable.name,
+				"err",
+				errMissingVariable,
+			)
+
+			return environment{}, fmt.Errorf("%w: %s", errMissingVariable, variable.name)
 		}
 	}
 
-	if len(env.commit) < 8 {
-		return environment{}, fmt.Errorf("GITHUB_SHA must contain at least eight characters")
+	if len(env.commit) < commitPrefixLength {
+		return environment{}, errShortCommit
 	}
 
 	return env, nil
@@ -275,10 +312,8 @@ func selectReleases(releases []githubRelease, env environment) (releaseSelection
 		},
 	)
 	if env.manual {
-		if len(eligible) < 2 {
-			return releaseSelection{}, fmt.Errorf(
-				"manual run requires at least two published releases",
-			)
+		if len(eligible) < minimumReleases {
+			return releaseSelection{}, errManualReleases
 		}
 
 		return releaseSelection{target: eligible[0].TagName, previous: eligible[1].TagName}, nil
@@ -288,40 +323,40 @@ func selectReleases(releases []githubRelease, env environment) (releaseSelection
 	if env.refType == "tag" {
 		target = env.refName
 	} else {
-		commitSuffix := env.commit[:8]
+		commitSuffix := env.commit[:commitPrefixLength]
 
 		for _, release := range eligible {
 			if strings.HasSuffix(release.TagName, "-"+commitSuffix) {
 				target = release.TagName
+
 				break
 			}
 		}
 	}
 
 	if target == "" {
-		return releaseSelection{}, fmt.Errorf(
-			"published release for commit %s was not found",
-			env.commit,
-		)
+		slog.Warn("ci.auto_update.release_missing", "commit", env.commit, "err", errMissingRelease)
+
+		return releaseSelection{}, fmt.Errorf("%w for commit %s", errMissingRelease, env.commit)
 	}
 
-	for i, release := range eligible {
+	for index, release := range eligible {
 		if release.TagName != target {
 			continue
 		}
 
-		if i+1 >= len(eligible) {
-			return releaseSelection{}, fmt.Errorf("release %s has no preceding release", target)
+		if index+1 >= len(eligible) {
+			return releaseSelection{}, fmt.Errorf("%w for %s", errMissingPrevious, target)
 		}
 
-		return releaseSelection{target: target, previous: eligible[i+1].TagName}, nil
+		return releaseSelection{target: target, previous: eligible[index+1].TagName}, nil
 	}
 
-	return releaseSelection{}, fmt.Errorf("target release %s was not found", target)
+	return releaseSelection{}, fmt.Errorf("%w: %s", errMissingRelease, target)
 }
 
 func (check *updateCheck) fetchReleaseSelection(ctx context.Context) (releaseSelection, error) {
-	client := &http.Client{Timeout: 30 * time.Second}
+	client := &http.Client{Timeout: releaseTimeout}
 	var lastErr error
 
 	for attempt := 1; attempt <= maxReleaseAttempts; attempt++ {
@@ -395,7 +430,7 @@ func fetchGitHubReleases(
 
 	defer func() { _ = response.Body.Close() }()
 	if response.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("query GitHub releases: HTTP %d", response.StatusCode)
+		return nil, fmt.Errorf("%w: %s", errReleaseRequest, response.Status)
 	}
 
 	var releases []githubRelease
@@ -451,7 +486,9 @@ func (check *updateCheck) resolveTagCommit(ctx context.Context, tag string) (str
 	}
 
 	if commit == "" {
-		return "", fmt.Errorf("tag %s does not resolve to a commit", tag)
+		slog.ErrorContext(ctx, "ci.auto_update.unknown_tag", "tag", tag, "err", errUnknownTag)
+
+		return "", fmt.Errorf("%w: %s", errUnknownTag, tag)
 	}
 
 	return commit, nil
@@ -495,7 +532,16 @@ func (check *updateCheck) buildOldBinary(
 
 	wantVersion := "clyde version " + previousTag
 	if version != wantVersion {
-		return fmt.Errorf("installed version is %q, expected %q", version, wantVersion)
+		slog.ErrorContext(
+			ctx,
+			"ci.auto_update.version_mismatch",
+			"version",
+			version,
+			"err",
+			errVersionMismatch,
+		)
+
+		return fmt.Errorf("%w: got %q, expected %q", errVersionMismatch, version, wantVersion)
 	}
 
 	return nil
@@ -527,6 +573,7 @@ func (check *updateCheck) installFakeServiceManagers() error {
 
 func isServiceManagerInvocation(path string) bool {
 	name := filepath.Base(path)
+
 	return name == "launchctl" || name == "systemctl"
 }
 
@@ -566,6 +613,7 @@ func (check *updateCheck) startDaemon(ctx context.Context) error {
 	command.Stderr = logFile
 	if err := command.Start(); err != nil {
 		_ = logFile.Close()
+
 		return fmt.Errorf("start daemon: %w", err)
 	}
 
@@ -582,7 +630,7 @@ func (check *updateCheck) startDaemon(ctx context.Context) error {
 					"err",
 					fmt.Sprintf("panic: %v", recovered),
 				)
-				waitErr = fmt.Errorf("wait for daemon panic: %v", recovered)
+				waitErr = fmt.Errorf("%w: %v", errWaitPanic, recovered)
 			}
 
 			if closeErr := logFile.Close(); waitErr == nil {
@@ -615,6 +663,7 @@ func (process *childProcess) status() (error, bool) {
 	select {
 	case process.result = <-process.done:
 		process.finished = true
+
 		return process.result, true
 	default:
 		return nil, false
@@ -647,6 +696,7 @@ func (process *childProcess) stop() error {
 	select {
 	case process.result = <-process.done:
 		process.finished = true
+
 		return nil
 	case <-timer.C:
 	}
@@ -662,20 +712,41 @@ func (process *childProcess) stop() error {
 	return nil
 }
 
-func (check *updateCheck) waitForUpdate(ctx context.Context, targetTag string) error {
+func (check *updateCheck) waitForUpdate(ctx context.Context, targetTag string) (string, error) {
 	statePath := check.updateStatePath()
-	wantVersion := "clyde version " + targetTag
+	client := &http.Client{Timeout: releaseTimeout}
+	fetchReleases := func() ([]githubRelease, error) {
+		return fetchGitHubReleases(ctx, client, check.environment)
+	}
 
 	for attempt := 1; attempt <= maxUpdateAttempts; attempt++ {
 		version, versionErr := binaryVersion(ctx, check.repository, check.installBin)
-		applied, stateErr := stateReportsApplied(statePath)
-		if versionErr == nil && stateErr == nil && version == wantVersion && applied {
-			return nil
+		state, stateErr := selfupdate.LoadState(statePath)
+		if stateErr != nil {
+			slog.WarnContext(
+				ctx,
+				"ci.auto_update.state_load_failed",
+				"component",
+				"ci.auto_update",
+				"path",
+				statePath,
+				"err",
+				stateErr,
+			)
+		} else if versionErr == nil {
+			applied, err := confirmedUpdate(targetTag, version, state, fetchReleases)
+			if err != nil {
+				return "", err
+			}
+
+			if applied {
+				return state.AppliedTag, nil
+			}
 		}
 
 		if processErr, exited := check.child.status(); exited {
 			if processErr == nil {
-				return fmt.Errorf("daemon exited before applying the update")
+				return "", errDaemonExited
 			}
 
 			slog.WarnContext(
@@ -687,34 +758,64 @@ func (check *updateCheck) waitForUpdate(ctx context.Context, targetTag string) e
 				processErr,
 			)
 
-			return fmt.Errorf("daemon exited before applying the update: %w", processErr)
+			return "", fmt.Errorf("daemon exited before applying the update: %w", processErr)
 		}
 
 		if err := wait(ctx, pollInterval); err != nil {
-			return err
+			return "", err
 		}
 	}
 
-	return fmt.Errorf("automatic update did not apply within ten minutes")
+	return "", errUpdateTimeout
 }
 
-func stateReportsApplied(path string) (bool, error) {
-	state, err := selfupdate.LoadState(path)
-	if err != nil {
-		slog.Warn(
-			"ci.auto_update.state_load_failed",
-			"component",
-			"ci.auto_update",
-			"path",
-			path,
-			"err",
-			err,
-		)
-
-		return false, fmt.Errorf("load update state: %w", err)
+func confirmedUpdate(
+	targetTag string,
+	version string,
+	state selfupdate.State,
+	fetchReleases func() ([]githubRelease, error),
+) (bool, error) {
+	if state.LastResult != "applied" || state.AppliedTag == "" {
+		return false, nil
 	}
 
-	return state.LastResult == "applied", nil
+	if version != "clyde version "+state.AppliedTag {
+		return false, nil
+	}
+
+	if state.AppliedTag == targetTag {
+		return true, nil
+	}
+
+	// Another workflow can publish a release after this job selects its target.
+	releases, err := fetchReleases()
+	if err != nil {
+		slog.Warn("ci.auto_update.release_lookup_failed", "tag", state.AppliedTag, "err", err)
+
+		return false, fmt.Errorf("verify applied release %s: %w", state.AppliedTag, err)
+	}
+
+	target := publishedAt(releases, targetTag)
+	if target.IsZero() || !publishedAt(releases, state.AppliedTag).After(target) {
+		return false, fmt.Errorf(
+			"%w: applied %s, target %s",
+			errReleaseOrder,
+			state.AppliedTag,
+			targetTag,
+		)
+	}
+
+	return true, nil
+}
+
+func publishedAt(releases []githubRelease, tag string) time.Time {
+	for _, release := range releases {
+		if !release.Draft && release.TagName == tag {
+			return release.PublishedAt
+		}
+	}
+
+	return time.Time{}
 }
 
 func (check *updateCheck) updateStatePath() string {
@@ -747,6 +848,7 @@ func (check *updateCheck) printDiagnostics() {
 	content, err := os.ReadFile(check.updateStatePath())
 	if err != nil {
 		fmt.Fprintf(check.stderr, "(unavailable: %v)\n", err)
+
 		return
 	}
 
@@ -772,12 +874,13 @@ func tailLines(path string, count int) ([]string, error) {
 	defer func() { _ = file.Close() }()
 	lines := make([]string, 0, count)
 	scanner := bufio.NewScanner(file)
-	scanner.Buffer(make([]byte, 64*1024), 1024*1024)
+	scanner.Buffer(make([]byte, bufio.MaxScanTokenSize), maxLogLineBytes)
 
 	for scanner.Scan() {
 		if len(lines) == count {
 			copy(lines, lines[1:])
 			lines[count-1] = scanner.Text()
+
 			continue
 		}
 
@@ -830,11 +933,11 @@ func removeTestRoot(path string) error {
 
 	if relative == "." || relative == ".." ||
 		strings.HasPrefix(relative, ".."+string(os.PathSeparator)) {
-		return fmt.Errorf("refuse to remove test root outside the temp directory: %s", path)
+		return fmt.Errorf("%w: %s", errUnsafeRoot, path)
 	}
 
 	if !strings.HasPrefix(filepath.Base(cleaned), testRootPattern) {
-		return fmt.Errorf("refuse to remove unexpected test root %s", path)
+		return fmt.Errorf("%w: %s", errUnsafeRoot, path)
 	}
 
 	if err := os.RemoveAll(cleaned); err != nil {

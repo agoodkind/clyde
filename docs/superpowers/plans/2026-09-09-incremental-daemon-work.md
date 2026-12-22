@@ -69,7 +69,7 @@ No receiver protocol project is a prerequisite for this change.
 [live harness](../../../test/live/harness.go),
 [live template](../../../test/live/conversation_config.toml.tmpl),
 [harness tests](../../../test/live/harness_semantic_config_test.go), and
-[update probe configuration](../../../cmd/ci-auto-update/main.go).
+[update probe configuration](../../../internal/ciautoupdate/check.go).
 Update typed references to the old semantic field without renaming unrelated
 `Enabled` fields.
 

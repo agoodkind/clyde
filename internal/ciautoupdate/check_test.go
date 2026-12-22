@@ -1,6 +1,7 @@
-package main
+package ciautoupdate
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -115,20 +116,85 @@ func TestSelectReleasesForStableTagSkipsDrafts(t *testing.T) {
 	}
 }
 
-func TestStateReportsApplied(t *testing.T) {
+func TestConfirmedUpdateChecksInstalledVersionAndState(t *testing.T) {
 	t.Parallel()
-	statePath := filepath.Join(t.TempDir(), "update-state.json")
-	if err := selfupdate.SaveState(statePath, selfupdate.State{LastResult: "applied"}); err != nil {
-		t.Fatalf("SaveState() error = %v", err)
+
+	for _, test := range []struct {
+		name, result, applied string
+		want                  bool
+	}{
+		{"target", "applied", "target", true},
+		{"binary and state disagree", "applied", "other", false},
+		{"missing applied tag", "applied", "", false},
+		{"update failed", "error", "target", false},
+	} {
+		t.Run(
+			test.name,
+			func(t *testing.T) {
+				state := selfupdate.State{LastResult: test.result, AppliedTag: test.applied}
+				got, err := confirmedUpdate("target", "clyde version target", state, nil)
+				if err != nil || got != test.want {
+					t.Fatalf("confirmed = %t, error = %v, want %t", got, err, test.want)
+				}
+			},
+		)
+	}
+}
+
+func TestConfirmedUpdateAfterAnotherWorkflowPublishes(t *testing.T) {
+	t.Parallel()
+
+	const (
+		first  = "202612222237-222-7b3974d6"
+		second = "202612222238-223-b8149196"
+		newer  = "202612222240-224-086cde41"
+	)
+
+	published := time.Date(2026, time.December, 22, 22, 46, 43, 0, time.UTC)
+	fetch := func() ([]githubRelease, error) {
+		return []githubRelease{
+			{TagName: first, PublishedAt: published.Add(-time.Minute)},
+			{TagName: second, PublishedAt: published},
+			{TagName: newer, PublishedAt: published.Add(48 * time.Second)},
+			{TagName: "draft", PublishedAt: published.Add(time.Minute), Draft: true},
+		}, nil
 	}
 
-	applied, err := stateReportsApplied(statePath)
-	if err != nil {
-		t.Fatalf("stateReportsApplied() error = %v", err)
+	for _, test := range []struct {
+		target, applied string
+		wantErr         error
+	}{
+		{first, newer, nil},
+		{second, newer, nil},
+		{second, first, errReleaseOrder},
+		{second, "draft", errReleaseOrder},
+		{second, "unknown", errReleaseOrder},
+		{"missing", newer, errReleaseOrder},
+	} {
+		state := selfupdate.State{LastResult: "applied", AppliedTag: test.applied}
+		got, err := confirmedUpdate(test.target, "clyde version "+test.applied, state, fetch)
+		if got != (test.wantErr == nil) || !errors.Is(err, test.wantErr) {
+			t.Errorf(
+				"target %s, applied %s: confirmed = %t, error = %v",
+				test.target,
+				test.applied,
+				got,
+				err,
+			)
+		}
 	}
+}
 
-	if !applied {
-		t.Fatal("stateReportsApplied() = false, want true")
+func TestConfirmedUpdateReportsReleaseLookupFailure(t *testing.T) {
+	t.Parallel()
+	unavailable := errors.New("release lookup unavailable")
+	state := selfupdate.State{LastResult: "applied", AppliedTag: "newer"}
+	fetch := func() ([]githubRelease, error) {
+		return nil, unavailable
+	}
+	ok, err := confirmedUpdate("target", "clyde version newer", state, fetch)
+	if ok || !errors.Is(err, unavailable) {
+		t.Fatalf("confirmed = %t, error = %v, want release lookup failure", ok, err)
 	}
 }
 
