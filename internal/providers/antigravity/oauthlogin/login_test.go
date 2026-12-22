@@ -25,6 +25,10 @@ func newLoopbackServer(t *testing.T, handler http.Handler) *httptest.Server {
 	}
 
 	server := httptest.NewUnstartedServer(handler)
+	if server.Listener != nil {
+		_ = server.Listener.Close()
+	}
+
 	server.Listener = listener
 	server.Start()
 	t.Cleanup(server.Close)

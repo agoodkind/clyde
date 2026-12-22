@@ -9,7 +9,6 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -858,7 +857,24 @@ func listenerPort(t *testing.T, listener net.Listener) int {
 
 func listenerURL(t *testing.T, listener net.Listener) string {
 	t.Helper()
-	return "http://localhost:" + strconv.Itoa(listenerPort(t, listener))
+	return "http://" + listener.Addr().String()
+}
+
+func TestListenerURLUsesBoundLoopbackAddress(t *testing.T) {
+	listener := listenLoopback(t)
+	t.Cleanup(func() {
+		_ = listener.Close()
+	})
+
+	got := listenerURL(t, listener)
+	want := "http://" + listener.Addr().String()
+	if got != want {
+		t.Fatalf("listenerURL() = %q, want %q", got, want)
+	}
+
+	if !strings.HasPrefix(got, "http://[::1]:") {
+		t.Fatalf("listenerURL() = %q, want explicit http://[::1]:<port> URL", got)
+	}
 }
 
 func modelRouteForTest(

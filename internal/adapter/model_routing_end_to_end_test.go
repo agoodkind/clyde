@@ -618,6 +618,10 @@ func assertAdvertisedExactModels(t *testing.T, srv *Server) {
 func newLoopbackHTTPServer(t *testing.T, handler http.Handler) *httptest.Server {
 	t.Helper()
 	server := httptest.NewUnstartedServer(handler)
+	if server.Listener != nil {
+		_ = server.Listener.Close()
+	}
+
 	server.Listener = listenLoopback(t)
 	server.Start()
 	t.Cleanup(server.Close)
