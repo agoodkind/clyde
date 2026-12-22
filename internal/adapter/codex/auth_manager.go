@@ -229,6 +229,36 @@ func (m *AuthManager) Token(ctx context.Context) (string, error) {
 		return "", readErr
 	}
 
+	return m.tokenFromFileLocked(ctx, doc)
+}
+
+// ForceRefresh exchanges the refresh credential for a new access token
+// regardless of cache state. Callers use this on a 401 or 403 from the
+// upstream after the cached token has been rejected. The on-disk token
+// is consulted first so a parallel codex CLI refresh is honored
+// without an extra round-trip.
+func (m *AuthManager) ForceRefresh(ctx context.Context) (string, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	return m.refreshFromAuthorityLocked(ctx, m.cachedToken)
+}
+
+// AccountID returns the account identity stored with the configured Codex
+// credentials. Raw forwarding uses it instead of accepting an inbound account
+// header from an untrusted client.
+func (m *AuthManager) AccountID(ctx context.Context) (string, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	doc, err := m.readAuthFile(ctx)
+	if err != nil {
+		return "", err
+	}
+
+	return strings.TrimSpace(doc.tokens.accountID), nil
+}
+
+func (m *AuthManager) tokenFromFileLocked(ctx context.Context, doc *codexAuthFile) (string, error) {
 	if strings.TrimSpace(doc.tokens.accessToken) == "" {
 		err := errors.New("codex auth file missing tokens.access_token")
 		m.log.WarnContext(
@@ -256,32 +286,6 @@ func (m *AuthManager) Token(ctx context.Context) (string, error) {
 	}
 
 	return m.refreshFromAuthorityLocked(ctx, doc.tokens.accessToken)
-}
-
-// ForceRefresh exchanges the refresh credential for a new access token
-// regardless of cache state. Callers use this on a 401 or 403 from the
-// upstream after the cached token has been rejected. The on-disk token
-// is consulted first so a parallel codex CLI refresh is honored
-// without an extra round-trip.
-func (m *AuthManager) ForceRefresh(ctx context.Context) (string, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-
-	return m.refreshFromAuthorityLocked(ctx, m.cachedToken)
-}
-
-// AccountID returns the account identity stored with the configured Codex
-// credentials. Raw forwarding uses it instead of accepting an inbound account
-// header from an untrusted client.
-func (m *AuthManager) AccountID(ctx context.Context) (string, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	doc, err := m.readAuthFile(ctx)
-	if err != nil {
-		return "", err
-	}
-
-	return strings.TrimSpace(doc.tokens.accountID), nil
 }
 
 func (m *AuthManager) readAuthFile(ctx context.Context) (*codexAuthFile, error) {

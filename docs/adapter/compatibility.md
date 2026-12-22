@@ -44,6 +44,20 @@ reviewed production handler.
 Invalid metadata and non-Codex models stay on the generic projection path. The
 field and tool rules below apply to that path.
 
+## Codex account limits
+
+An authenticated [account usage request](openai-conformance.md#account-usage)
+on a listener with only `codex` enabled reads the login for that port.
+Clyde obtains the account ID and access token together. A header or query
+parameter cannot select another login.
+
+Clyde identifies the five-hour and weekly limits by their duration. For
+example, when Codex reports only a weekly window with 52% used, Clyde
+returns `primary: null` and sets `secondary.usedPercent` to 52. Concurrent
+requests for the same account and credentials share one lookup. Clyde
+reuses a successful reading for up to one minute or until a window resets,
+whichever comes first.
+
 ## Warning contract
 
 A warning is a typed `CompatibilityWarning` with four fields: `code`, `param`,

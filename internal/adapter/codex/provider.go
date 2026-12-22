@@ -10,6 +10,7 @@ import (
 	"time"
 
 	adapterprovider "goodkind.io/clyde/internal/adapter/provider"
+	"goodkind.io/clyde/internal/adapter/quota"
 	adapterrender "goodkind.io/clyde/internal/adapter/render"
 	adapterresolver "goodkind.io/clyde/internal/adapter/resolver"
 	adapterretry "goodkind.io/clyde/internal/adapter/retry"
@@ -34,6 +35,7 @@ type Provider struct {
 	wsRegistry     *livetrack.Registry[WsSessionMeta]
 	workspaceProbe *WorkspaceProbe
 	accountID      string
+	usage          quota.Cache
 	fileLog        FileLogRotationConfig
 	retryPolicies  []adapterretry.Policy
 	// wireBaselineLoader projects the codex-cli flavor from the capture
@@ -111,6 +113,7 @@ func NewProvider(deps adapterprovider.Deps, opts ProviderOptions) *Provider {
 		wsRegistry:     wsReg,
 		workspaceProbe: NewWorkspaceProbe(),
 		accountID:      strings.TrimSpace(opts.AccountID),
+		usage:          quota.Cache{},
 		fileLog:        opts.FileLog,
 		retryPolicies: appendBuiltinCodexRetryPolicies(
 			adapterretry.FromConfig(deps.Config.Retry),

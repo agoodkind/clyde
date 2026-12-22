@@ -26,6 +26,12 @@ type AccountIDSource interface {
 	AccountID(ctx context.Context) (string, error)
 }
 
+// AccountTokenSource reads the token and account ID together.
+type AccountTokenSource interface {
+	TokenSource
+	AccountToken(ctx context.Context) (string, string, error)
+}
+
 // TokenSourceFunc adapts a plain function to TokenSource.
 type TokenSourceFunc func(ctx context.Context) (string, error)
 
@@ -433,4 +439,40 @@ func (auth *ScopedAuth) AccountID(ctx context.Context) (string, error) {
 	}
 
 	return accountID, nil
+}
+
+// AccountToken reads both credentials from the profile for this listener.
+//
+// Results:
+//   - token: access token for the selected account.
+//   - accountID: account identity for this token.
+//   - error: profile selection or credential failure.
+func (auth *ScopedAuth) AccountToken(ctx context.Context) (string, string, error) {
+	if auth == nil || auth.dispatcher == nil {
+		return "", "", ErrProviderLoaderMissing
+	}
+
+	cached, err := auth.dispatcher.sourceForContext(ctx, auth.provider)
+	if err != nil {
+		return "", "", err
+	}
+
+	source, ok := cached.source.(AccountTokenSource)
+	if !ok {
+		return "", "", ErrAccountIDUnavailable
+	}
+
+	token, accountID, err := source.AccountToken(ctx)
+	if err != nil {
+		slog.WarnContext(
+			ctx,
+			"authprofile.dispatcher.account_token_failed",
+			"provider",
+			auth.provider,
+		)
+
+		return "", "", fmt.Errorf("read credentials for %s: %w", auth.provider, err)
+	}
+
+	return token, accountID, nil
 }
