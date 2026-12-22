@@ -285,12 +285,20 @@ func applyModelContextLimit(entry ModelEntry, limit int) ModelEntry {
 	return entry
 }
 
+func requestBodyReader(writer http.ResponseWriter, body io.ReadCloser, limit int64) io.Reader {
+	if limit == 0 {
+		return body
+	}
+
+	return http.MaxBytesReader(writer, body, limit)
+}
+
 func readRequestBody(w http.ResponseWriter, r *http.Request, limit int64) ([]byte, error) {
-	if r.ContentLength > limit {
+	if limit > 0 && r.ContentLength > limit {
 		return nil, requestBodyTooLarge(limit)
 	}
 
-	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, limit))
+	body, err := io.ReadAll(requestBodyReader(w, r.Body, limit))
 	if err != nil {
 		if _, ok := errors.AsType[*http.MaxBytesError](err); ok {
 			return nil, requestBodyTooLarge(limit)
