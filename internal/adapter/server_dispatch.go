@@ -3,6 +3,7 @@ package adapter
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -283,6 +284,39 @@ func applyModelContextLimit(entry ModelEntry, limit int) ModelEntry {
 	return entry
 }
 
+func readRequestBody(w http.ResponseWriter, r *http.Request, limit int64) ([]byte, error) {
+	if r.ContentLength > limit {
+		return nil, requestBodyTooLarge(limit)
+	}
+
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, limit))
+	if err != nil {
+		if _, ok := errors.AsType[*http.MaxBytesError](err); ok {
+			return nil, requestBodyTooLarge(limit)
+		}
+
+		return nil, adapterErrInvalidRequest("failed to read body", err)
+	}
+
+	return body, nil
+}
+
+func requestBodyTooLarge(limit int64) *adapterError {
+	size := fmt.Sprintf("%d bytes", limit)
+	const mib = 1 << 20
+	if limit%mib == 0 {
+		size += fmt.Sprintf(" (%d MiB)", limit/mib)
+	}
+
+	failure := adapterErrInvalidRequest(
+		"Request body exceeds the maximum size of "+size+".",
+		&http.MaxBytesError{Limit: limit},
+	)
+	failure.Param = "body"
+
+	return failure
+}
+
 func (s *Server) handleChat(ctx context.Context, hctx *handlerCtx) (err error) {
 	defer trace.Op(ctx, "adapter.openai.chat_completions")(&err)
 	started := clock.Now()
@@ -295,9 +329,9 @@ func (s *Server) handleChat(ctx context.Context, hctx *handlerCtx) (err error) {
 	corr := hctx.Correlation
 	reqID := corr.RequestID
 	clydeingress.SetHTTPHeaders(corr, w.Header())
-	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, s.chatRequestBodyLimit(r.URL.Path)))
+	body, err := readRequestBody(w, r, s.chatRequestBodyLimit(r.URL.Path))
 	if err != nil {
-		return adapterErrInvalidRequest("failed to read body", err)
+		return err
 	}
 
 	ingress := s.ingress

@@ -470,3 +470,34 @@ func TestAnthropicReportedUsagePreservesCursorDetails(t *testing.T) {
 		t.Errorf("cursor responses usage = %s, want %s", responsesUsage, wantResponsesUsage)
 	}
 }
+
+func TestSDKRequestBodyLimit(t *testing.T) {
+	srv := newSDKAdapter(t)
+	limit := int64(512)
+	srv.cfg.MaxChatRequestBodyBytes = &limit
+
+	for _, listener := range []string{"openai", "cursor"} {
+		client := newConformanceSDKClient(srv, listener)
+		_, err := client.Responses.New(
+			t.Context(),
+			responses.ResponseNewParams{
+				Model: "gpt-future",
+				Input: responses.ResponseNewParamsInputUnion{
+					OfString: openai.String(strings.Repeat("x", 512)),
+				},
+			},
+			option.WithHeader("X-Codex-Turn-Metadata", "private-workspace"),
+		)
+		requireSDKError(t, listener, err, http.StatusBadRequest, "body")
+		var failure *openai.Error
+		if !errors.As(err, &failure) || failure.Code != "invalid_request" ||
+			failure.Type != "invalid_request_error" || failure.Message != "Request body exceeds the maximum size of 512 bytes." {
+			t.Fatalf("%s: %v", listener, err)
+		}
+
+		if failure.Response.Header.Get("X-Request-ID") == "" ||
+			strings.Contains(failure.RawJSON(), "private-workspace") {
+			t.Fatalf("%s: unexpected diagnostics %s", listener, failure.RawJSON())
+		}
+	}
+}

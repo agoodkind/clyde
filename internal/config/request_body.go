@@ -8,7 +8,7 @@ var errInvalidChatRequestBodyLimit = errors.New(
 	"adapter.max_chat_request_body_bytes must be greater than zero",
 )
 
-// ChatRequestBodyLimit returns the effective limit for Chat Completions.
+// ChatRequestBodyLimit returns the limit for Chat Completions and Responses.
 //
 // The adapter uses 32 MiB when the TOML setting is absent. Otherwise it
 // uses the configured byte count.

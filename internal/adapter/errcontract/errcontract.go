@@ -83,23 +83,10 @@ const (
 	ClientContractDocumented ClientContract = "documented"
 )
 
-// ErrorDiagnostics carries primitive, client-visible breadcrumbs that let an
-// operator or follow-up LLM jump from a displayed provider error back to the
-// exact Clyde log record. Header values must already be redacted before they
-// reach this struct.
+// ErrorDiagnostics reports routing, warnings and log lookup details.
 type ErrorDiagnostics struct {
-	Listener           string            `json:"listener,omitempty"`
-	RequestID          string            `json:"request_id,omitempty"`
-	TraceID            string            `json:"trace_id,omitempty"`
-	SpanID             string            `json:"span_id,omitempty"`
-	ParentSpanID       string            `json:"parent_span_id,omitempty"`
-	ChatKey            string            `json:"chat_key,omitempty"`
-	ChatKeySource      string            `json:"chat_key_source,omitempty"`
-	ChatRootKey        string            `json:"chat_root_key,omitempty"`
-	ChatBranchKey      string            `json:"chat_branch_key,omitempty"`
-	IdentityAttributes []DiagnosticField `json:"identity_attrs,omitempty"`
-	UpstreamRequestID  string            `json:"upstream_request_id,omitempty"`
-	UpstreamResponseID string            `json:"upstream_response_id,omitempty"`
+	Listener  string `json:"listener,omitempty"`
+	RequestID string `json:"request_id,omitempty"`
 	// Warnings are bounded canonical compatibility notices for a failed
 	// Responses request.
 	Warnings          []adaptercompat.CompatibilityWarning `json:"warnings,omitempty"`
@@ -107,22 +94,7 @@ type ErrorDiagnostics struct {
 	Backend           string                               `json:"backend,omitempty"`
 	ModelAlias        string                               `json:"model_alias,omitempty"`
 	ResolvedModelName string                               `json:"resolved_model,omitempty"`
-	ErrorClass        string                               `json:"error_class,omitempty"`
-	RouteFamily       string                               `json:"route_family,omitempty"`
-	Method            string                               `json:"method,omitempty"`
-	Path              string                               `json:"path,omitempty"`
-	UserAgent         string                               `json:"user_agent,omitempty"`
-	HeaderNames       []string                             `json:"header_names,omitempty"`
-	Headers           map[string]string                    `json:"headers,omitempty"`
 	LogHint           string                               `json:"log_hint,omitempty"`
-}
-
-// DiagnosticField is a provider-owned identity field included in
-// diagnostics without teaching the generic error contract the
-// provider's field names.
-type DiagnosticField struct {
-	Key   string `json:"key"`
-	Value string `json:"value"`
 }
 
 // UpstreamCodeClass classifies an upstream failure across providers

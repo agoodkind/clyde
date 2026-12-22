@@ -683,22 +683,6 @@ func coercePassthroughOverrideChoice(raw json.RawMessage) (json.RawMessage, bool
 	return rebuilt, true
 }
 
-func redactedHeaders(input http.Header) map[string]string {
-	out := make(map[string]string, len(input))
-	for key, values := range input {
-		normalized := strings.ToLower(key)
-		if redactedHeader(normalized) {
-			out[normalized] = "[redacted]"
-
-			continue
-		}
-
-		out[normalized] = strings.Join(values, ", ")
-	}
-
-	return out
-}
-
 // passthroughRedactedHeader enumerates the request header names the
 // passthrough override surface scrubs to "[REDACTED]" before
 // recording the inbound request in capture logs.

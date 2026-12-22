@@ -21,19 +21,39 @@ import (
 	"goodkind.io/clyde/internal/config"
 )
 
+func TestResponsesBodyLimit(t *testing.T) {
+	const request = `{"model":"gpt-future","input":"hi"}`
+	upstream := newConformanceUpstream(conformanceUsageWithReasoning)
+	listeners := startConformanceServer(t, upstream)
+	body := request + strings.Repeat(" ", 18_919_021-len(request))
+	result := postConformance(t, listeners.openAI+"/v1/responses", body)
+	if result.status != http.StatusOK {
+		t.Fatalf("status %d: %s", result.status, result.body)
+	}
+
+	drainConformanceRequest(t, upstream)
+}
+
 func TestOpenAIConformanceChatRequestBodyLimit(t *testing.T) {
 	const chatRequest = `{"model":"gpt-future","messages":[{"role":"user","content":"hi"}]}`
 
 	for _, test := range []struct {
 		name          string
 		setting       string
+		message       string
 		acceptedBytes int
 		limit         int
 	}{
-		{name: "default", acceptedBytes: 8_463_264, limit: 32 << 20},
+		{
+			name:          "default",
+			message:       "Request body exceeds the maximum size of 33554432 bytes (32 MiB).",
+			acceptedBytes: 8_463_264,
+			limit:         32 << 20,
+		},
 		{
 			name:          "configured",
 			setting:       "max_chat_request_body_bytes = 512\n",
+			message:       "Request body exceeds the maximum size of 512 bytes.",
 			acceptedBytes: 512,
 			limit:         512,
 		},
@@ -78,7 +98,7 @@ func TestOpenAIConformanceChatRequestBodyLimit(t *testing.T) {
 				if rejected.status != http.StatusBadRequest ||
 					rejection.Type != "invalid_request_error" ||
 					rejection.Code != "invalid_request" ||
-					rejection.Message != "failed to read body" {
+					rejection.Message != test.message {
 					t.Fatalf(
 						"%d-byte request returned status %d and error %+v",
 						rejectedBytes,

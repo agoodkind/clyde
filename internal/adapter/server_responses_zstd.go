@@ -14,50 +14,47 @@ import (
 	adaptercodex "goodkind.io/clyde/internal/adapter/codex"
 )
 
-const (
-	maxResponsesRequestBodyBytes  = 8 * 1024 * 1024
-	maxResponsesResponseBodyBytes = 8 * 1024 * 1024
-)
+const maxResponsesResponseBodyBytes = 8 * 1024 * 1024
 
-func readResponsesRequestBody(body []byte, contentEncoding string) ([]byte, error) {
-	if !nativeResponsesZstdEncoded(contentEncoding) {
-		return body, nil
+func readResponsesRequestBody(
+	writer http.ResponseWriter,
+	request *http.Request,
+	limit int64,
+) ([]byte, []byte, error) {
+	if !nativeResponsesZstdEncoded(request.Header.Get("Content-Encoding")) {
+		body, err := readRequestBody(writer, request, limit)
+
+		return body, body, err
 	}
 
+	if request.ContentLength > limit {
+		return nil, nil, requestBodyTooLarge(limit)
+	}
+
+	// Native forwarding and ingress capture need the original compressed bytes.
+	var wire bytes.Buffer
+	source := io.TeeReader(http.MaxBytesReader(writer, request.Body, limit), &wire)
 	decoder, err := zstd.NewReader(
-		bytes.NewReader(body),
-		zstd.WithDecoderMaxMemory(maxResponsesRequestBodyBytes),
+		source,
+		zstd.WithDecoderConcurrency(1),
+		zstd.WithDecoderMaxMemory(uint64(max(limit, zstd.MinWindowSize))),
 	)
 	if err != nil {
-		slog.Warn(
-			"adapter.openai.responses_zstd_decode_failed",
-			"concern",
-			"adapter.chat.dispatch",
-			"err",
-			err,
-		)
-
-		return nil, fmt.Errorf("create zstd request decoder: %w", err)
+		return nil, nil, adapterErrInternal("create zstd request decoder", err)
 	}
 	defer decoder.Close()
-	decoded, err := io.ReadAll(io.LimitReader(decoder, maxResponsesRequestBodyBytes+1))
+
+	decoded, err := io.ReadAll(http.MaxBytesReader(nil, decoder.IOReadCloser(), limit))
 	if err != nil {
-		slog.Warn(
-			"adapter.openai.responses_zstd_decode_failed",
-			"concern",
-			"adapter.chat.dispatch",
-			"err",
-			err,
-		)
+		var tooLarge *http.MaxBytesError
+		if errors.As(err, &tooLarge) || errors.Is(err, zstd.ErrDecoderSizeExceeded) {
+			return nil, nil, requestBodyTooLarge(limit)
+		}
 
-		return nil, fmt.Errorf("decode zstd request body: %w", err)
+		return nil, nil, adapterErrInvalidRequest("invalid zstd request body", err)
 	}
 
-	if len(decoded) > maxResponsesRequestBodyBytes {
-		return nil, errors.New("decoded zstd request body exceeds limit")
-	}
-
-	return decoded, nil
+	return wire.Bytes(), decoded, nil
 }
 
 func prepareNativeCodexResponsesCompaction(
