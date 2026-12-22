@@ -496,11 +496,12 @@ type ErrorResponse struct {
 
 // ErrorBody is part of Clyde's typed adapter surface.
 type ErrorBody struct {
-	Message string                        `json:"message"`
-	Type    string                        `json:"type"`
-	Code    string                        `json:"code,omitempty"`
-	Param   string                        `json:"param,omitempty"`
-	Clyde   *errcontract.ErrorDiagnostics `json:"clyde,omitempty"`
+	ResetsAt *int64                        `json:"resets_at,omitempty"`
+	Message  string                        `json:"message"`
+	Type     string                        `json:"type"`
+	Code     string                        `json:"code,omitempty"`
+	Param    string                        `json:"param,omitempty"`
+	Clyde    *errcontract.ErrorDiagnostics `json:"clyde,omitempty"`
 }
 
 // ContentKind is part of Clyde's typed adapter surface.

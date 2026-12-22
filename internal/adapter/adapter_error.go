@@ -505,6 +505,7 @@ func adapterErrorInfoForFamily(
 			Param:          "",
 			UpstreamStatus: 0,
 			Diagnostics:    nil,
+			Quota:          nil,
 			Contract:       errcontract.ClientContractCompatibility,
 			Status:         http.StatusInternalServerError,
 		}
@@ -523,6 +524,7 @@ func adapterErrorInfoForFamily(
 		Param:          aerr.Param,
 		UpstreamStatus: aerr.UpstreamStatus,
 		Diagnostics:    nil,
+		Quota:          nil,
 		Contract:       errcontract.ClientContractCompatibility,
 		Status:         aerr.HTTPStatus,
 	}
@@ -539,6 +541,9 @@ func adapterErrorInfoForRequest(
 	info.Diagnostics = errorDiagnosticsForRequest(aerr, corr)
 	if r != nil {
 		info.Diagnostics.Listener = ingressLabelFromContext(r.Context())
+		if r.URL != nil && r.URL.Path == "/v1/responses" && aerr != nil && aerr.Original != nil {
+			info.Quota = aerr.Original.Quota
+		}
 	}
 
 	return info

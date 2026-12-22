@@ -177,6 +177,101 @@ func TestAntigravityGenericChatRestoresScopedToolSignature(t *testing.T) {
 	}
 }
 
+func TestAntigravityQuotaExhaustion(t *testing.T) {
+	const failure = `{"error":{"code":429,"message":"Individual quota reached.","status":"RESOURCE_EXHAUSTED","details":[
+		{"@type":"type.googleapis.com/google.rpc.ErrorInfo","reason":"QUOTA_EXHAUSTED",
+		 "metadata":{"quotaResetTimeStamp":"2026-12-25T05:05:15Z"}},
+		{"@type":"type.googleapis.com/google.rpc.RetryInfo","retryDelay":"197844.787167011s"}]}}`
+	srv := newAntigravityRoutingServer(
+		t,
+		http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusTooManyRequests)
+			_, _ = io.WriteString(w, failure)
+		}),
+	)
+
+	const request = `{"model":"gemini-fixture","input":"hello","stream":true}`
+	status, response := serveOpenAIJSON(t, srv, "/v1/responses", "openai", request)
+	got := response.Error
+	if status != http.StatusTooManyRequests || got.Type != "usage_limit_reached" ||
+		got.Code != "insufficient_quota" || got.Message != "Individual quota reached." ||
+		got.ResetsAt == nil || *got.ResetsAt != 1798175115 || got.Clyde == nil ||
+		got.Clyde.RequestID == "" {
+		t.Fatalf("Responses status = %d, error = %+v", status, got)
+	}
+
+	status, response = serveOpenAIJSON(t, srv, "/v1/responses", "cursor", request)
+	if status != http.StatusBadRequest || response.Error.Type != "invalid_request_error" ||
+		response.Error.Code != "upstream_rate_limited" || response.Error.ResetsAt != nil {
+		t.Fatalf("Cursor status = %d, error = %+v", status, response.Error)
+	}
+
+	status, response = serveOpenAIJSON(
+		t,
+		srv,
+		"/v1/chat/completions",
+		"openai",
+		`{"model":"gemini-fixture","messages":[{"role":"user","content":"hello"}]}`,
+	)
+	if status != http.StatusTooManyRequests || response.Error.Type != "rate_limit_error" ||
+		response.Error.Code != "upstream_rate_limited" || response.Error.ResetsAt != nil {
+		t.Fatalf("Chat Completions status = %d, error = %+v", status, response.Error)
+	}
+}
+
+func TestAntigravityResponsesWithoutResetTime(t *testing.T) {
+	for _, test := range []struct {
+		name, detail, wantType, wantCode string
+	}{
+		{"missing", `"reason":"QUOTA_EXHAUSTED"`, "usage_limit_reached", "insufficient_quota"},
+		{
+			"invalid",
+			`"reason":"QUOTA_EXHAUSTED","metadata":{"quotaResetTimeStamp":"bad"}`,
+			"usage_limit_reached",
+			"insufficient_quota",
+		},
+		{
+			"capacity",
+			`"reason":"MODEL_CAPACITY_EXHAUSTED"`,
+			"rate_limit_error",
+			"upstream_rate_limited",
+		},
+		{
+			"throttled",
+			`"reason":"RATE_LIMIT_EXCEEDED","metadata":{"quotaResetDelay":"30s"}`,
+			"rate_limit_error",
+			"upstream_rate_limited",
+		},
+	} {
+		t.Run(
+			test.name,
+			func(t *testing.T) {
+				srv := newAntigravityRoutingServer(
+					t,
+					http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+						w.WriteHeader(http.StatusTooManyRequests)
+						_, _ = io.WriteString(
+							w,
+							`{"error":{"code":429,"details":[{"@type":"type.googleapis.com/google.rpc.ErrorInfo",`+test.detail+`}]}}`,
+						)
+					}),
+				)
+				status, response := serveOpenAIJSON(
+					t,
+					srv,
+					"/v1/responses",
+					"openai",
+					`{"model":"gemini-fixture","input":"hello"}`,
+				)
+				if status != http.StatusTooManyRequests || response.Error.Type != test.wantType ||
+					response.Error.Code != test.wantCode || response.Error.ResetsAt != nil {
+					t.Fatalf("status = %d, error = %+v", status, response.Error)
+				}
+			},
+		)
+	}
+}
+
 func TestAntigravityRateLimitForwardsRetryAfterOnOpenAIListener(t *testing.T) {
 	srv := newAntigravityRoutingServer(
 		t,

@@ -263,11 +263,12 @@ func (StreamErrorRenderer) emitErrorEvent(
 ) error {
 	envelopeType := envelopeTypeFor(info.Status, info)
 	body := ErrorBody{
-		Message: info.Message,
-		Type:    envelopeType,
-		Code:    info.Code,
-		Param:   info.Param,
-		Clyde:   info.Diagnostics,
+		Message:  info.Message,
+		Type:     envelopeType,
+		Code:     info.Code,
+		Param:    info.Param,
+		Clyde:    info.Diagnostics,
+		ResetsAt: nil,
 	}
 	envelope := ErrorResponse{Error: body}
 	b, err := json.Marshal(envelope)

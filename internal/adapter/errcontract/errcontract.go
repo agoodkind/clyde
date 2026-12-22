@@ -15,10 +15,13 @@ import (
 	adaptercompat "goodkind.io/clyde/internal/adapter/compat"
 )
 
-// ErrorInfo is the primitive payload the boundary hands to a family
-// renderer. Every field is a primitive string so the boundary never
-// imports a provider envelope type. An empty Code means omit the
-// field from the rendered envelope.
+// QuotaExhaustion records an exhausted allowance even when the provider
+// omits the reset time. ResetsAt uses Unix seconds.
+type QuotaExhaustion struct {
+	ResetsAt *int64
+}
+
+// ErrorInfo provides the error details that a route family renders.
 //
 // Class is the boundary's neutral error classification (the adapter's
 // own adapterErrorClass values such as "auth_failed" or
@@ -43,6 +46,7 @@ type ErrorInfo struct {
 	// string, so the generic boundary stays blind to envelope syntax.
 	UpstreamStatus int
 	Diagnostics    *ErrorDiagnostics
+	Quota          *QuotaExhaustion
 	// Contract selects the error contract that the family renderer encodes.
 	// The zero value selects the compatibility contract.
 	Contract ClientContract
@@ -64,6 +68,7 @@ type UpstreamDetails struct {
 	Code       string
 	Param      string
 	RetryAfter string
+	Quota      *QuotaExhaustion
 }
 
 // UpstreamErrorDecoder reads an error in its route family's wire format.

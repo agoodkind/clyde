@@ -118,12 +118,21 @@ func envelopeTypeFor(status int, info errcontract.ErrorInfo) string {
 func (ErrorRenderer) Render(w http.ResponseWriter, code int, info errcontract.ErrorInfo) error {
 	envelopeType := envelopeTypeFor(code, info)
 	body := ErrorBody{
-		Message: info.Message,
-		Type:    envelopeType,
-		Code:    info.Code,
-		Param:   info.Param,
-		Clyde:   info.Diagnostics,
+		Message:  info.Message,
+		Type:     envelopeType,
+		Code:     info.Code,
+		Param:    info.Param,
+		Clyde:    info.Diagnostics,
+		ResetsAt: nil,
 	}
+	if info.Contract == errcontract.ClientContractDocumented &&
+		code == http.StatusTooManyRequests &&
+		info.Quota != nil {
+		body.Type = "usage_limit_reached"
+		body.Code = "insufficient_quota"
+		body.ResetsAt = info.Quota.ResetsAt
+	}
+
 	if body.Code == "" {
 		body.Code = body.Type
 	}
@@ -187,6 +196,7 @@ func (UpstreamErrorMapper) DecodeUpstreamError(body []byte) errcontract.Upstream
 			Code:       "",
 			Param:      "",
 			RetryAfter: "",
+			Quota:      nil,
 		}
 	}
 
@@ -195,6 +205,7 @@ func (UpstreamErrorMapper) DecodeUpstreamError(body []byte) errcontract.Upstream
 		Code:       envelope.Error.Code,
 		Param:      envelope.Error.Param,
 		RetryAfter: "",
+		Quota:      nil,
 	}
 }
 
@@ -262,6 +273,7 @@ func openAIInvalidRequestMapping(code, message string) errcontract.UpstreamMappi
 			Param:          "",
 			UpstreamStatus: 0,
 			Diagnostics:    nil,
+			Quota:          nil,
 			Contract:       errcontract.ClientContractCompatibility,
 			Status:         http.StatusBadRequest,
 		},

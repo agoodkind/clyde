@@ -22,6 +22,7 @@ type UpstreamError struct {
 	Class      errcontract.UpstreamCodeClass
 	Retryable  bool
 	RetryAfter time.Duration
+	Quota      *errcontract.QuotaExhaustion
 }
 
 // Error returns the upstream HTTP status and sanitized error message.
@@ -54,10 +55,12 @@ type errorDetail struct {
 }
 
 type errorMetadata struct {
-	QuotaResetDelay string `json:"quotaResetDelay"`
-	QuotaID         string `json:"quotaId"`
-	QuotaIDSnake    string `json:"quota_id"`
-	ValidationLink  string `json:"validation_link"`
+	// A malformed reset timestamp must not invalidate the quota error.
+	QuotaResetTimeStamp json.RawMessage `json:"quotaResetTimeStamp"`
+	QuotaResetDelay     string          `json:"quotaResetDelay"`
+	QuotaID             string          `json:"quotaId"`
+	QuotaIDSnake        string          `json:"quota_id"`
+	ValidationLink      string          `json:"validation_link"`
 }
 
 type quotaViolation struct {
@@ -108,6 +111,7 @@ func ParseUpstreamError(status int, body []byte) *UpstreamError {
 		Retryable: !details.terminal && (class == errcontract.UpstreamClassServerError ||
 			(class == errcontract.UpstreamClassRateLimit && details.retryable)),
 		RetryAfter: details.retryDelay,
+		Quota:      details.quota,
 	}
 }
 

@@ -1,6 +1,7 @@
 package antigravity
 
 import (
+	"encoding/json"
 	"net/http"
 	"strings"
 	"time"
@@ -23,6 +24,7 @@ const (
 
 type classifiedDetails struct {
 	reason     errorReason
+	quota      *errcontract.QuotaExhaustion
 	link       string
 	retryDelay time.Duration
 	retryable  bool
@@ -71,8 +73,12 @@ func (result *classifiedDetails) applyErrorInfo(detail errorDetail) {
 		}
 
 		result.retryable = true
-	case reasonQuota, reasonCapacity:
-		result.reason = detail.Reason
+	case reasonQuota:
+		result.reason = reasonQuota
+		result.terminal = true
+		result.quota = &errcontract.QuotaExhaustion{ResetsAt: metadata.quotaResetUnix()}
+	case reasonCapacity:
+		result.reason = reasonCapacity
 		result.terminal = true
 	case reasonValidation:
 		result.reason = detail.Reason
@@ -82,6 +88,15 @@ func (result *classifiedDetails) applyErrorInfo(detail errorDetail) {
 			result.reason = detail.Reason
 		}
 	}
+}
+
+func (metadata errorMetadata) quotaResetUnix() *int64 {
+	var reset time.Time
+	if err := json.Unmarshal(metadata.QuotaResetTimeStamp, &reset); err != nil || reset.IsZero() {
+		return nil
+	}
+
+	return new(reset.Unix())
 }
 
 func isDailyQuota(quotaID string) bool {
