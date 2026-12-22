@@ -159,11 +159,9 @@ func (client *Client) Stream(
 
 	applyOutboundHeaders(request.Header, headers, accessToken)
 	started := clock.Now()
-	response, err := client.httpClient.Do(request)
+	response, err := client.sendStream(request)
 	if err != nil {
-		slog.WarnContext(ctx, "adapter.antigravity.request_send_failed")
-
-		return nil, fmt.Errorf("send Code Assist request: %w", err)
+		return nil, err
 	}
 
 	if client.capture.RecordingEnabled() {
