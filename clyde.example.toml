@@ -21,6 +21,10 @@ direct_oauth = true
 # even when MITM listeners are disabled. Adapter capture copies redact tokens,
 # account identifiers, and cookies without changing forwarded bytes.
 capture_ingress = false
+# Raw debug capture can save credentials and private content from streamed
+# Responses request bodies. It requires capture_ingress and active recording.
+# Clyde still redacts credential headers and response bodies.
+debug_raw_responses_capture = false
 # Provider-neutral list of capability tokens to drop from the outbound provider
 # capability header on egress (anthropic-beta on the Claude path,
 # x-codex-beta-features and openai-beta on the Codex path). Default empty replays

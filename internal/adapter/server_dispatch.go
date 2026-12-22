@@ -1,6 +1,7 @@
 package adapter
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -793,46 +794,57 @@ func parseMessagesFromInput(req *ChatRequest) (int, error) {
 
 	messages := make([]ChatMessage, 0, len(inputItems))
 	for _, item := range inputItems {
-		if message, ok := item.ToolMessage(); ok {
-			messages = append(messages, message)
-
-			continue
-		}
-
-		role := strings.TrimSpace(item.Role)
-		if role == "" {
-			continue
-		}
-
-		content, err := parseInputContent(item.Content)
+		var err error
+		messages, err = appendInputMessage(messages, item)
 		if err != nil {
 			return 0, err
 		}
-
-		messages = append(
-			messages,
-			ChatMessage{
-				Role:             role,
-				Content:          content,
-				Name:             "",
-				ToolCalls:        nil,
-				ToolCallID:       "",
-				Reasoning:        "",
-				ReasoningContent: "",
-				Refusal:          "",
-				Annotations:      nil,
-				ReplayParts:      nil,
-			},
-		)
 	}
 
-	if len(messages) == 0 {
-		return 0, nil
+	if len(messages) != 0 {
+		req.Messages = messages
 	}
-
-	req.Messages = messages
 
 	return len(messages), nil
+}
+
+func appendInputMessage(
+	messages []ChatMessage,
+	item adapteropenai.ResponsesInputMessage,
+) ([]ChatMessage, error) {
+	if message, ok := item.ToolMessage(); ok {
+		messages = append(messages, message)
+
+		return messages, nil
+	}
+
+	role := strings.TrimSpace(item.Role)
+	if role == "" {
+		return messages, nil
+	}
+
+	content, err := parseInputContent(item.Content)
+	if err != nil {
+		return nil, err
+	}
+
+	messages = append(
+		messages,
+		ChatMessage{
+			Role:             role,
+			Content:          content,
+			Name:             "",
+			ToolCalls:        nil,
+			ToolCallID:       "",
+			Reasoning:        "",
+			ReasoningContent: "",
+			Refusal:          "",
+			Annotations:      nil,
+			ReplayParts:      nil,
+		},
+	)
+
+	return messages, nil
 }
 
 type responsesInputContentPart struct {
@@ -852,15 +864,15 @@ type imageURLObject struct {
 }
 
 func parseInputContent(raw json.RawMessage) (json.RawMessage, error) {
-	trimmed := strings.TrimSpace(string(raw))
-	if trimmed == "" || trimmed == "null" {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || string(trimmed) == "null" {
 		return json.RawMessage(`""`), nil
 	}
 
 	switch trimmed[0] {
 	case '"':
-		// Plain OpenAI string content.
-		return json.RawMessage(trimmed), nil
+		// The input item already owns the decoded JSON bytes.
+		return trimmed, nil
 	case '{':
 		var part responsesInputContentPart
 		if err := json.Unmarshal(raw, &part); err != nil {

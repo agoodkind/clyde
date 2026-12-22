@@ -134,6 +134,26 @@ func (client *Client) Stream(
 	envelope CodeAssistEnvelope,
 	headers http.Header,
 ) (*http.Response, error) {
+	prepared, err := prepareStream(ctx, accessToken, envelope, headers)
+	if err != nil {
+		return nil, err
+	}
+
+	return client.streamPrepared(ctx, prepared)
+}
+
+type preparedStream struct {
+	body      []byte
+	headers   http.Header
+	sessionID string
+}
+
+func prepareStream(
+	ctx context.Context,
+	accessToken string,
+	envelope CodeAssistEnvelope,
+	headers http.Header,
+) (*preparedStream, error) {
 	if accessToken == "" {
 		return nil, errMissingAccessToken
 	}
@@ -145,11 +165,25 @@ func (client *Client) Stream(
 		return nil, fmt.Errorf("encode Code Assist request: %w", err)
 	}
 
+	outbound := make(http.Header)
+	applyOutboundHeaders(outbound, headers, accessToken)
+
+	return &preparedStream{
+		body:      body,
+		headers:   outbound,
+		sessionID: envelope.Request.SessionID,
+	}, nil
+}
+
+func (client *Client) streamPrepared(
+	ctx context.Context,
+	prepared *preparedStream,
+) (*http.Response, error) {
 	request, err := http.NewRequestWithContext(
 		ctx,
 		http.MethodPost,
 		client.baseURL+streamGenerateContentPath+"?"+streamGenerateContentQuery,
-		bytes.NewReader(body),
+		bytes.NewReader(prepared.body),
 	)
 	if err != nil {
 		slog.WarnContext(ctx, "adapter.antigravity.request_create_failed")
@@ -157,7 +191,7 @@ func (client *Client) Stream(
 		return nil, fmt.Errorf("create Code Assist request: %w", err)
 	}
 
-	applyOutboundHeaders(request.Header, headers, accessToken)
+	request.Header = prepared.headers.Clone()
 	started := clock.Now()
 	response, err := client.sendStream(request)
 	if err != nil {
@@ -170,9 +204,9 @@ func (client *Client) Stream(
 			correlation.FromContext(ctx),
 			request,
 			response,
-			body,
+			prepared.body,
 			captureConcern,
-			envelope.Request.SessionID,
+			prepared.sessionID,
 			started,
 		)
 	}

@@ -249,3 +249,19 @@ func responsesPreparedProviderError(
 
 	return aerr
 }
+
+// Providers opt in when validation and retries use projected messages alone.
+type projectedResponsesProvider interface {
+	AcceptsProjectedResponses() bool
+}
+
+func (s *Server) canStreamResponses(id adapterresolver.ProviderID) bool {
+	backend, err := s.providerRegistry.Lookup(id)
+	if err != nil {
+		return false
+	}
+
+	projected, ok := backend.(projectedResponsesProvider)
+
+	return ok && projected.AcceptsProjectedResponses()
+}

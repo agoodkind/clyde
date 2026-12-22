@@ -135,6 +135,9 @@ type AdapterConfig struct {
 	// retention cap. The daemon opens the shared capture store for this
 	// option even when MITM listeners are disabled.
 	CaptureIngress bool `json:"captureIngress,omitempty" toml:"capture_ingress,omitempty"`
+	// DebugRawResponsesCapture stores unredacted streamed Responses request
+	// bodies during ingress capture. They may include private credentials.
+	DebugRawResponsesCapture bool `json:"debugRawResponsesCapture,omitempty" toml:"debug_raw_responses_capture,omitempty"`
 	// StripWireFlags lists capability tokens to drop from the outbound
 	// provider capability header on egress (anthropic-beta on the Claude
 	// path, x-codex-beta-features and openai-beta on the Codex path), which
