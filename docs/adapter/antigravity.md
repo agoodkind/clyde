@@ -82,6 +82,19 @@ caches its project for the current credential fingerprint. An account
 without a project or tier needs an Antigravity sign in before Clyde can
 discover its project.
 
+## Account limits
+
+Each [account usage request](openai-conformance.md#account-usage) uses
+the Antigravity login for the listener that accepted it. Clyde asks Code
+Assist for the project's quota with `retrieveUserQuotaSummary`. The Gemini
+model group shares a five-hour limit and a weekly limit. Clyde converts
+the remaining fraction for each window to a percentage used and excludes
+other model groups.
+
+Concurrent requests for the same login share one lookup. Clyde reuses a
+successful result for up to one minute. An earlier quota reset or a change
+of credentials requires a fresh reading.
+
 ## Requests and tool calls
 
 Code Assist receives the Gemini request inside an envelope that identifies

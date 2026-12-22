@@ -281,6 +281,7 @@ func (s *Server) routes() *http.ServeMux {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/healthz", s.handle(adapterRouteHealth, s.handleHealth))
 	mux.HandleFunc("/v1/models", s.handle(adapterRouteOpenAI, s.auth(s.handleModels)))
+	mux.HandleFunc(usagePath, s.handle(adapterRouteOpenAI, s.auth(s.handleUsage)))
 	mux.HandleFunc("/v1/models/{model...}", s.handle(adapterRouteOpenAI, s.auth(s.handleModel)))
 	mux.HandleFunc("/v1/chat/completions", s.handle(adapterRouteOpenAI, s.auth(s.handleChat)))
 	mux.HandleFunc("/v1/responses", s.handle(adapterRouteOpenAI, s.auth(s.handleResponses)))
@@ -315,6 +316,7 @@ func (s *Server) handleRoot(ctx context.Context, hctx *handlerCtx) error {
 		Service: "clyde-adapter",
 		Paths: []string{
 			"/v1/models",
+			usagePath,
 			"/v1/models/{model}",
 			"/v1/chat/completions",
 			"/v1/responses",

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"goodkind.io/clyde/internal/adapter/provider"
+	"goodkind.io/clyde/internal/adapter/quota"
 	"goodkind.io/clyde/internal/adapter/resolver"
 	"goodkind.io/clyde/internal/adapter/retry"
 	"goodkind.io/clyde/internal/clock"
@@ -59,6 +60,7 @@ type Provider struct {
 	wireBaseline      *WireBaselineLoader
 	now               func() time.Time
 	includeThoughts   bool
+	usage             quota.Cache
 }
 
 var _ provider.Provider = (*Provider)(nil)
@@ -134,6 +136,7 @@ func NewProvider(deps provider.Deps, options ...ProviderOption) (*Provider, erro
 		wireBaseline:      NewWireBaselineLoader(),
 		now:               now,
 		includeThoughts:   settings.Reasoning.ResolvedIncludeThoughts(),
+		usage:             quota.Cache{},
 	}
 	instance.projects = NewProjectManager(ProjectManagerOptions{
 		HTTPClient: client.httpClient,

@@ -16,6 +16,7 @@ import (
 const (
 	captureClient          = "adapter.antigravity"
 	captureConcern         = "adapter.antigravity.egress"
+	quotaCaptureConcern    = "adapter.antigravity.quota"
 	captureResponseBodyCap = 8 << 20
 )
 
@@ -39,12 +40,13 @@ func (body *capturedResponseBody) Close() error {
 	return nil
 }
 
-func captureGeneration(
+func captureCodeAssist(
 	store *capture.Store,
 	corr correlation.Context,
 	request *http.Request,
 	response *http.Response,
 	requestBody []byte,
+	concern string,
 	sessionID string,
 	started time.Time,
 ) {
@@ -77,7 +79,7 @@ func captureGeneration(
 				capture.Exchange{
 					Client:             captureClient,
 					Provider:           "antigravity",
-					Concern:            captureConcern,
+					Concern:            concern,
 					Host:               request.URL.Host,
 					Method:             request.Method,
 					Path:               request.URL.Path,

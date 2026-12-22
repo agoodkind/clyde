@@ -31,6 +31,31 @@ OpenAI endpoints Clyde does not advertise:
 - Stateful response methods under `/v1/responses/{id}` (retrieve, delete, cancel, input items, compact, and input tokens)
 - Files, Audio, Images, Embeddings, Moderations, Batches, Fine-tuning, Assistants, Threads, Vector stores, Realtime, and stored Chat Completions methods
 
+## Account usage
+
+Clyde supports `GET /v1/usage/me` as an extension for clients that read
+the [Codex account rate limits](https://developers.openai.com/codex/app-server/).
+The request requires the adapter bearer token and a listener that exposes
+exactly one enabled provider with usage support. Clyde rejects ambiguous
+requests before querying a provider.
+
+The response uses the result of `account/rateLimits/read`. For example, an
+account with 97% of its five-hour allowance and 5% of its weekly allowance
+remaining returns the following measurements.
+
+```json
+{
+  "rateLimits": {
+    "primary": { "usedPercent": 3, "windowDurationMins": 300, "resetsAt": 1797929657 },
+    "secondary": { "usedPercent": 95, "windowDurationMins": 10080, "resetsAt": 1798175115 }
+  }
+}
+```
+
+`resetsAt` uses Unix seconds. A missing reset time or window appears as
+`null`. Clyde returns an error if the provider omits both windows or
+reports invalid or expired measurements.
+
 ## Clyde-specific behavior
 
 Behaviors that extend or narrow the standard OpenAI contract on a generic OpenAI listener:
