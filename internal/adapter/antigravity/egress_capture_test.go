@@ -6,10 +6,13 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 
 	"goodkind.io/clyde/internal/adapter/antigravity"
+	"goodkind.io/clyde/internal/adapter/provider"
+	"goodkind.io/clyde/internal/config"
 	"goodkind.io/clyde/internal/mitm/capture"
 )
 
@@ -98,13 +101,90 @@ func TestGenerationCaptureRedactsBearer(t *testing.T) {
 					t.Fatal(err)
 				}
 
-				assertGenerationCapture(t, segmentPath, token, test.status)
+				assertCodeAssistCapture(
+					t,
+					segmentPath,
+					token,
+					test.status,
+					"/v1internal:streamGenerateContent",
+					"adapter.antigravity.egress",
+				)
 			},
 		)
 	}
 }
 
-func assertGenerationCapture(t *testing.T, path, token string, wantStatus int) {
+func TestQuotaCaptureRedactsBearer(t *testing.T) {
+	store, err := capture.Open(t.Context(), capture.Config{Dir: t.TempDir()}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Cleanup(func() { _ = store.Close(t.Context(), "test cleanup") })
+	if err := store.StartWriter(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+
+	token, err := fixtureAuth{}.Token(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	transport := usageTransport(func(*http.Request) (*http.Response, error) {
+		body := `{"echo":"` + token +
+			`","groups":[{"buckets":[{"bucketId":"gemini-weekly","remainingFraction":0.5}]}]}`
+
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Body:       io.NopCloser(strings.NewReader(body)),
+			Header:     http.Header{"Content-Type": {"application/json"}},
+		}, nil
+	})
+	backend, err := antigravity.NewProvider(
+		provider.Deps{
+			Config: config.AdapterConfig{
+				Antigravity: config.AdapterAntigravity{
+					BaseURL:       "https://example.invalid",
+					Project:       "project",
+					ClientVersion: "1.0.0",
+				},
+			},
+			Auth:       fixtureAuth{},
+			HTTPClient: &http.Client{Transport: transport},
+		},
+		antigravity.WithCaptureStore(store),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := backend.ReadUsage(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+
+	path := store.CurrentSegmentPath()
+	if err := store.Close(t.Context(), "test"); err != nil {
+		t.Fatal(err)
+	}
+
+	assertCodeAssistCapture(
+		t,
+		path,
+		token,
+		http.StatusOK,
+		"/v1internal:retrieveUserQuotaSummary",
+		"adapter.antigravity.quota",
+	)
+}
+
+func assertCodeAssistCapture(
+	t *testing.T,
+	path string,
+	token string,
+	wantStatus int,
+	endpoint string,
+	concern string,
+) {
 	t.Helper()
 
 	db, err := sql.Open("sqlite3", "file:"+path)
@@ -113,17 +193,14 @@ func assertGenerationCapture(t *testing.T, path, token string, wantStatus int) {
 	}
 	defer db.Close()
 
+	query, err := os.ReadFile("testdata/exchange.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+
 	var status int
 	var requestHeaders, responseHeaders, upstreamID, responseBody string
-	err = db.QueryRowContext(
-		t.Context(),
-		`
-SELECT requests.status, req_headers, resp_headers, upstream_request_id, bodies.data
-FROM requests
-JOIN bodies ON bodies.request_row_id = requests.id AND bodies.which = 'response'
-WHERE requests.client = 'adapter.antigravity' AND requests.path = '/v1internal:streamGenerateContent'
-`,
-	).Scan(
+	err = db.QueryRowContext(t.Context(), string(query), endpoint, concern).Scan(
 		&status,
 		&requestHeaders,
 		&responseHeaders,

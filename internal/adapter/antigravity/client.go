@@ -165,12 +165,13 @@ func (client *Client) Stream(
 	}
 
 	if client.capture.RecordingEnabled() {
-		captureGeneration(
+		captureCodeAssist(
 			client.capture,
 			correlation.FromContext(ctx),
 			request,
 			response,
 			body,
+			captureConcern,
 			envelope.Request.SessionID,
 			started,
 		)
