@@ -16,6 +16,34 @@ starting at 500 milliseconds. Terminal errors such as `QUOTA_EXHAUSTED`,
 On the generic OpenAI listener, Clyde forwards upstream retry delays in
 the `Retry-After` HTTP header.
 
+## Group models by reasoning effort
+
+Advertise one model and map each effort to its provider model ID in
+`effort_wire_models`.
+
+For example, this Hydrogen profile allows 262,144 output tokens. The model
+declaration lowers that limit to 65,536 for extra-high effort only.
+
+```toml
+[adapter.models.Hydrogen]
+provider = "antigravity"
+profile = "gemini-text-262144"
+advertise = true
+default_effort = "low"
+effort_max_output_tokens = { xhigh = 65536 }
+
+[adapter.models.Hydrogen.effort_wire_models]
+low = "gemini-4-hydrogen-low"
+medium = "gemini-4-hydrogen-medium"
+high = "gemini-4-hydrogen-high"
+xhigh = "gemini-4-hydrogen-xhigh"
+```
+
+Each limit must match a configured effort and fall between 1 and the
+profile maximum. The catalog reports one maximum for the model. When a
+request selects an effort with a lower limit, Clyde sends that limit to
+Code Assist unless the client requests fewer tokens.
+
 ## Login and project
 
 Clyde checks its own managed token file before reading provider-owned logins.

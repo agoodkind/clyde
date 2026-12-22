@@ -97,6 +97,7 @@ type ResolvedAlias struct {
 	Efforts                 []string
 	EffortWireValues        map[string]string
 	EffortWireModels        map[string]string
+	EffortMaxOutputTokens   map[config.AdapterReasoningEffort]int
 	DefaultEffort           string
 	Effort                  string
 	WireEffort              string
@@ -350,23 +351,24 @@ func resolvedFromDeclaration(
 		SyntheticThinkingStyle: declaration.SyntheticThinkingStyle.Resolve(
 			declaration.RenderSyntheticThinking,
 		),
-		Context:              contextProfile.Tokens,
-		TransportLimits:      transportLimits,
-		Efforts:              efforts,
-		EffortWireValues:     effortWireValues,
-		EffortWireModels:     effortWireModels,
-		DefaultEffort:        effectiveDefaultEffort,
-		Effort:               string(binding.ReasoningEffort),
-		WireEffort:           "",
-		ThinkingModes:        thinkingModes,
-		Thinking:             thinking,
-		ThinkingBudgetTokens: thinkingBudgetTokens,
-		MaxOutputTokens:      profile.MaxOutputTokens,
-		ToolsCapability:      tools,
-		VisionCapability:     vision,
-		SupportsTools:        tools != nil && *tools,
-		SupportsVision:       vision != nil && *vision,
-		PassthroughOverride:  declaration.PassthroughOverride,
+		Context:               contextProfile.Tokens,
+		TransportLimits:       transportLimits,
+		Efforts:               efforts,
+		EffortWireValues:      effortWireValues,
+		EffortWireModels:      effortWireModels,
+		EffortMaxOutputTokens: maps.Clone(declaration.EffortMaxOutputTokens),
+		DefaultEffort:         effectiveDefaultEffort,
+		Effort:                string(binding.ReasoningEffort),
+		WireEffort:            "",
+		ThinkingModes:         thinkingModes,
+		Thinking:              thinking,
+		ThinkingBudgetTokens:  thinkingBudgetTokens,
+		MaxOutputTokens:       profile.MaxOutputTokens,
+		ToolsCapability:       tools,
+		VisionCapability:      vision,
+		SupportsTools:         tools != nil && *tools,
+		SupportsVision:        vision != nil && *vision,
+		PassthroughOverride:   declaration.PassthroughOverride,
 		PassthroughConfig: config.AdapterPassthroughOverride{
 			BaseURL:    "",
 			APIKey:     "",
@@ -867,6 +869,10 @@ func resolveEffortWireModel(
 	resolved := base
 	resolved.Alias = requested
 	resolved.WireModel = wireModel
+	if limit, ok := base.EffortMaxOutputTokens[config.AdapterReasoningEffort(effort)]; ok {
+		resolved.MaxOutputTokens = limit
+	}
+
 	resolved.Effort = effort
 	resolved.WireEffort = ""
 

@@ -168,6 +168,7 @@ func TestLoadModelCatalogRejectsPartialCurrentModelDeclarations(t *testing.T) {
 		{name: "passthrough override", body: "passthrough_override = \"legacy\"\n"},
 		{name: "wire profile", body: "wire_profile = \"claude-default\"\n"},
 		{name: "effort wire models", body: "effort_wire_models = { medium = \"gpt-medium\" }\n"},
+		{name: "effort output limits", body: "effort_max_output_tokens = { medium = 4000 }\n"},
 		{name: "default effort", body: "default_effort = \"medium\"\n"},
 	}
 	for _, test := range tests {
@@ -532,11 +533,34 @@ func TestLoadModelCatalogValidatesEffortWireModels(t *testing.T) {
 		"supports_tools = true\n" +
 		"supports_vision = false\n\n"
 
+	grouped := multiEffortProfile + "[adapter.codex]\nenabled = true\n" +
+		"[adapter.models.neon]\nprovider = \"codex\"\nprofile = \"multi\"\n" +
+		"effort_wire_models = { medium = \"neon-medium\" }\n"
+
 	tests := []struct {
 		name    string
 		body    string
 		wantSub string
 	}{
+		{
+			name: "lower output limit",
+			body: grouped + "effort_max_output_tokens = { medium = 4000 }\n",
+		},
+		{
+			name:    "limit without a wire model",
+			body:    grouped + "effort_max_output_tokens = { high = 4000 }\n",
+			wantSub: "effort_max_output_tokens.high must exist in effort_wire_models",
+		},
+		{
+			name:    "zero output limit",
+			body:    grouped + "effort_max_output_tokens = { medium = 0 }\n",
+			wantSub: "effort_max_output_tokens.medium must be positive",
+		},
+		{
+			name:    "output limit above profile maximum",
+			body:    grouped + "effort_max_output_tokens = { medium = 16001 }\n",
+			wantSub: "at most the profile max_output_tokens",
+		},
 		{
 			name: "omitted wire_model with profile default_effort",
 			body: multiEffortProfile + "[adapter.codex]\nenabled = true\n" +

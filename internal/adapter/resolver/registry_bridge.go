@@ -6,6 +6,7 @@ import (
 	"maps"
 
 	adaptermodel "goodkind.io/clyde/internal/adapter/model"
+	"goodkind.io/clyde/internal/config"
 )
 
 // ModelRegistryAdapter wraps the existing model.Registry so it satisfies
@@ -76,6 +77,7 @@ func (a *ModelRegistryAdapter) Resolve(
 	parsedEffort, _ := ParseEffort(effort)
 	parsedWireEffort, _ := ParseEffort(resolved.WireEffort)
 	thinkingLevel := resolved.EffortWireValues[effort]
+	_, hasEffortOutputLimit := resolved.EffortMaxOutputTokens[config.AdapterReasoningEffort(effort)]
 	if wireModelEncodesEffort {
 		parsedWireEffort = EffortUnset
 	} else if parsedWireEffort == EffortUnset {
@@ -97,6 +99,7 @@ func (a *ModelRegistryAdapter) Resolve(
 		ThinkingLevel:           thinkingLevel,
 		Context:                 resolved.Context,
 		MaxOutputTokens:         resolved.MaxOutputTokens,
+		HasEffortOutputLimit:    hasEffortOutputLimit,
 		Thinking:                resolved.Thinking,
 		ThinkingBudgetTokens:    resolved.ThinkingBudgetTokens,
 		Instructions:            resolved.Instructions,
