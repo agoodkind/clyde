@@ -13,6 +13,7 @@ enabled = true
 direct_oauth = true
 # Limit each Chat Completions and Responses request body in bytes.
 # Clyde checks both compressed and decoded sizes for Responses.
+# Set zero to disable both checks. Large requests still consume memory.
 # max_chat_request_body_bytes = 33554432
 # Persist the raw OpenAI-shape ingress request and the rendered reply to
 # capture.db tagged client="adapter.ingress", alongside the always-on BYOK

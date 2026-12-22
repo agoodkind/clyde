@@ -107,3 +107,32 @@ func TestResponsesStreamProjection(t *testing.T) {
 		}
 	}
 }
+
+func TestUnlimitedCompressedUpload(t *testing.T) {
+	const body = `{"model":"gemini-fixture","input":"hello","stream":true}`
+	const size = (32 << 20) + 1
+
+	data := bytes.Repeat([]byte(" "), size)
+	copy(data, body)
+	compressed := zstdEncodeNativeResponseBody(t, data)
+	server := newAntigravityRoutingServer(
+		t,
+		http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "text/event-stream")
+			_, _ = io.WriteString(
+				w,
+				"data: "+`{"response":{"candidates":[{"content":{"parts":[{"text":"answer"}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":2,"candidatesTokenCount":1,"totalTokenCount":3}}}`+"\n\n",
+			)
+		}),
+	)
+	limit := int64(0)
+	server.cfg.MaxChatRequestBodyBytes = &limit
+	req := httptest.NewRequest(http.MethodPost, "/v1/responses", bytes.NewReader(compressed))
+	req.ContentLength = -1
+	req.Header.Set("Content-Encoding", "zstd")
+	rec := httptest.NewRecorder()
+	sdkHandler(server, "cursor").ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "response.completed") {
+		t.Fatalf("status %d: %s", rec.Code, rec.Body)
+	}
+}

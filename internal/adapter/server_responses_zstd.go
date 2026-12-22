@@ -42,11 +42,11 @@ func openResponsesUpload(
 	request *http.Request,
 	limit int64,
 ) (*responsesUpload, error) {
-	if request.ContentLength > limit {
+	if limit > 0 && request.ContentLength > limit {
 		return nil, requestBodyTooLarge(limit)
 	}
 
-	source := http.MaxBytesReader(writer, request.Body, limit)
+	source := requestBodyReader(writer, request.Body, limit)
 	upload := &responsesUpload{reader: nil, wire: nil, decoder: nil, limit: limit}
 	if !nativeResponsesZstdEncoded(request.Header.Get("Content-Encoding")) {
 		upload.reader = bufio.NewReader(source)
@@ -55,17 +55,19 @@ func openResponsesUpload(
 	}
 
 	upload.wire = new(bytes.Buffer)
-	decoder, err := zstd.NewReader(
-		io.TeeReader(source, upload),
-		zstd.WithDecoderConcurrency(1),
-		zstd.WithDecoderMaxMemory(uint64(max(limit, zstd.MinWindowSize))),
-	)
+	options := []zstd.DOption{zstd.WithDecoderConcurrency(1)}
+	if limit > 0 {
+		window := uint64(max(limit, zstd.MinWindowSize))
+		options = append(options, zstd.WithDecoderMaxMemory(window))
+	}
+
+	decoder, err := zstd.NewReader(io.TeeReader(source, upload), options...)
 	if err != nil {
 		return nil, adapterErrInternal("create zstd request decoder", err)
 	}
 
 	upload.decoder = decoder
-	upload.reader = bufio.NewReader(http.MaxBytesReader(nil, decoder.IOReadCloser(), limit))
+	upload.reader = bufio.NewReader(requestBodyReader(nil, decoder.IOReadCloser(), limit))
 
 	return upload, nil
 }
@@ -85,7 +87,7 @@ func (upload *responsesUpload) Read(dst []byte) (int, error) {
 
 func (upload *responsesUpload) readError(err error) error {
 	if _, ok := errors.AsType[*http.MaxBytesError](err); ok ||
-		errors.Is(err, zstd.ErrDecoderSizeExceeded) {
+		(upload.limit > 0 && errors.Is(err, zstd.ErrDecoderSizeExceeded)) {
 		return requestBodyTooLarge(upload.limit)
 	}
 

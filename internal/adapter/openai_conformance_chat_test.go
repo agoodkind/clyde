@@ -113,20 +113,44 @@ func TestOpenAIConformanceChatRequestBodyLimit(t *testing.T) {
 	}
 }
 
-func TestOpenAIConformanceChatRequestBodyLimitRejectsNonpositiveConfig(t *testing.T) {
-	const invalidLimitMessage = "adapter.max_chat_request_body_bytes must be greater than zero"
+func TestNegativeRequestBodyLimit(t *testing.T) {
+	const message = "adapter.max_chat_request_body_bytes must be zero or greater"
 
-	for _, value := range []string{"0", "-1"} {
-		t.Run(
-			value,
-			func(t *testing.T) {
-				setting := "max_chat_request_body_bytes = " + value + "\n"
-				_, err := loadChatAdapterConfig(t, setting)
-				if err == nil || !strings.Contains(err.Error(), invalidLimitMessage) {
-					t.Fatalf("load global config returned %v for limit %s", err, value)
-				}
-			},
-		)
+	_, err := loadChatAdapterConfig(t, "max_chat_request_body_bytes = -1\n")
+	if err == nil || !strings.Contains(err.Error(), message) {
+		t.Fatalf("load global config returned %v for a negative limit", err)
+	}
+}
+
+func TestUnlimitedRequestBodies(t *testing.T) {
+	loaded, err := loadChatAdapterConfig(t, "max_chat_request_body_bytes = 0\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	cfg := baseConfig()
+	cfg.MaxChatRequestBodyBytes = loaded.Adapter.MaxChatRequestBodyBytes
+	upstream := newConformanceUpstream(conformanceUsageWithReasoning)
+	listeners := startConformanceServerWithConfig(t, upstream, cfg)
+	const size = (32 << 20) + 1
+
+	for _, test := range []struct {
+		path string
+		body string
+	}{
+		{
+			"/v1/chat/completions",
+			`{"model":"gpt-future","messages":[{"role":"user","content":"hi"}]}`,
+		},
+		{"/v1/responses", `{"model":"gpt-future","input":"hi"}`},
+	} {
+		body := test.body + strings.Repeat(" ", size-len(test.body))
+		response := postConformance(t, listeners.openAI+test.path, body)
+		if response.status != http.StatusOK {
+			t.Fatalf("%s returned %d: %s", test.path, response.status, response.body)
+		}
+
+		drainConformanceRequest(t, upstream)
 	}
 }
 
