@@ -89,6 +89,11 @@ the model, project, request, and conversation session. Both streaming and
 collected replies use the Code Assist stream. Clyde converts the stream
 into the response format the calling client requested.
 
+Clyde waits up to 120 seconds for Code Assist to return response headers.
+The headers and each subsequent read that returns bytes restart the
+120-second timer. An active stream can run longer than 120 seconds.
+If the caller cancels the request, Clyde stops reading immediately.
+
 Clyde resolves the Antigravity client version from `/Applications/Antigravity.app`
 when that bundle is installed. When the bundle is absent, Clyde uses
 `client_version` from `[adapter.antigravity]`. When both are absent, Clyde
