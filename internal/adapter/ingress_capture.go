@@ -114,14 +114,7 @@ func (s *Server) finishIngressCapture(
 		return
 	}
 
-	status := capW.status
-	if status == 0 && handlerErr != nil {
-		family := adapterRouteFamilyForPath(r.URL.Path)
-		contract := errorContractForListener(r.Context(), family)
-		status = applyContractShape(family, contract, adapterErrorFrom(handlerErr)).HTTPStatus
-	}
-
-	conversationID, conversationSource := ingressConversationFields(corr)
+	exchange := capW.exchange(corr, r, started, handlerErr)
 	requestSensitiveValues, requestSensitiveValuesComplete := capture.SensitiveHTTPHeaderValuesWithStatus(
 		r.Header,
 	)
@@ -137,29 +130,48 @@ func (s *Server) finishIngressCapture(
 		requestSensitiveValues,
 		requestSensitiveValuesComplete,
 	)
-	s.deps.CaptureStore.RecordExchange(
-		corr,
-		capture.Exchange{
-			Client:             captureClientIngress,
-			Provider:           "",
-			Concern:            captureIngressConcern,
-			Host:               r.Host,
-			Method:             r.Method,
-			Path:               r.URL.Path,
-			Status:             status,
-			UpstreamRequestID:  "",
-			SessionID:          "",
-			ConversationID:     conversationID,
-			ConversationSource: conversationSource,
-			RequestHeaders:     requestHeaders,
-			ResponseHeaders:    responseHeaders,
-			RequestBody:        requestBody,
-			ResponseBody:       responseBody,
-			RequestType:        r.Header.Get("Content-Type"),
-			ResponseType:       capW.Header().Get("Content-Type"),
-			Started:            started,
-		},
-	)
+	exchange.RequestHeaders = requestHeaders
+	exchange.RequestBody = requestBody
+	exchange.ResponseHeaders = responseHeaders
+	exchange.ResponseBody = responseBody
+	s.deps.CaptureStore.RecordExchange(corr, exchange)
+}
+
+func (capW *ingressCaptureWriter) exchange(
+	corr correlation.Context,
+	request *http.Request,
+	started time.Time,
+	handlerErr error,
+) capture.Exchange {
+	status := capW.status
+	if status == 0 && handlerErr != nil {
+		family := adapterRouteFamilyForPath(request.URL.Path)
+		contract := errorContractForListener(request.Context(), family)
+		status = applyContractShape(family, contract, adapterErrorFrom(handlerErr)).HTTPStatus
+	}
+
+	conversationID, conversationSource := ingressConversationFields(corr)
+
+	return capture.Exchange{
+		Client:             captureClientIngress,
+		Provider:           "",
+		Concern:            captureIngressConcern,
+		Host:               request.Host,
+		Method:             request.Method,
+		Path:               request.URL.Path,
+		Status:             status,
+		UpstreamRequestID:  "",
+		SessionID:          "",
+		ConversationID:     conversationID,
+		ConversationSource: conversationSource,
+		RequestHeaders:     nil,
+		ResponseHeaders:    nil,
+		RequestBody:        nil,
+		ResponseBody:       nil,
+		RequestType:        request.Header.Get("Content-Type"),
+		ResponseType:       capW.Header().Get("Content-Type"),
+		Started:            started,
+	}
 }
 
 // ingressConversationFields derives the capture row's conversation identity

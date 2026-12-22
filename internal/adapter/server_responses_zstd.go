@@ -16,45 +16,97 @@ import (
 
 const maxResponsesResponseBodyBytes = 8 * 1024 * 1024
 
-func readResponsesRequestBody(
+// responsesUpload preserves compressed bytes for native forwarding.
+type responsesUpload struct {
+	reader  *bufio.Reader
+	wire    *bytes.Buffer
+	decoder *zstd.Decoder
+	limit   int64
+}
+
+func (upload *responsesUpload) Write(data []byte) (int, error) {
+	if upload.wire == nil {
+		return len(data), nil
+	}
+
+	count, err := upload.wire.Write(data)
+	if err != nil {
+		return count, fmt.Errorf("buffer compressed request: %w", err)
+	}
+
+	return count, nil
+}
+
+func openResponsesUpload(
 	writer http.ResponseWriter,
 	request *http.Request,
 	limit int64,
-) ([]byte, []byte, error) {
-	if !nativeResponsesZstdEncoded(request.Header.Get("Content-Encoding")) {
-		body, err := readRequestBody(writer, request, limit)
-
-		return body, body, err
-	}
-
+) (*responsesUpload, error) {
 	if request.ContentLength > limit {
-		return nil, nil, requestBodyTooLarge(limit)
+		return nil, requestBodyTooLarge(limit)
 	}
 
-	// Native forwarding and ingress capture need the original compressed bytes.
-	var wire bytes.Buffer
-	source := io.TeeReader(http.MaxBytesReader(writer, request.Body, limit), &wire)
+	source := http.MaxBytesReader(writer, request.Body, limit)
+	upload := &responsesUpload{reader: nil, wire: nil, decoder: nil, limit: limit}
+	if !nativeResponsesZstdEncoded(request.Header.Get("Content-Encoding")) {
+		upload.reader = bufio.NewReader(source)
+
+		return upload, nil
+	}
+
+	upload.wire = new(bytes.Buffer)
 	decoder, err := zstd.NewReader(
-		source,
+		io.TeeReader(source, upload),
 		zstd.WithDecoderConcurrency(1),
 		zstd.WithDecoderMaxMemory(uint64(max(limit, zstd.MinWindowSize))),
 	)
 	if err != nil {
-		return nil, nil, adapterErrInternal("create zstd request decoder", err)
+		return nil, adapterErrInternal("create zstd request decoder", err)
 	}
-	defer decoder.Close()
 
-	decoded, err := io.ReadAll(http.MaxBytesReader(nil, decoder.IOReadCloser(), limit))
+	upload.decoder = decoder
+	upload.reader = bufio.NewReader(http.MaxBytesReader(nil, decoder.IOReadCloser(), limit))
+
+	return upload, nil
+}
+
+func (upload *responsesUpload) Read(dst []byte) (int, error) {
+	count, err := upload.reader.Read(dst)
+	if err != nil && !errors.Is(err, io.EOF) {
+		return count, upload.readError(err)
+	}
+
 	if err != nil {
-		var tooLarge *http.MaxBytesError
-		if errors.As(err, &tooLarge) || errors.Is(err, zstd.ErrDecoderSizeExceeded) {
-			return nil, nil, requestBodyTooLarge(limit)
-		}
-
-		return nil, nil, adapterErrInvalidRequest("invalid zstd request body", err)
+		return count, io.EOF
 	}
 
-	return wire.Bytes(), decoded, nil
+	return count, nil
+}
+
+func (upload *responsesUpload) readError(err error) error {
+	if _, ok := errors.AsType[*http.MaxBytesError](err); ok ||
+		errors.Is(err, zstd.ErrDecoderSizeExceeded) {
+		return requestBodyTooLarge(upload.limit)
+	}
+
+	if upload.decoder != nil {
+		return adapterErrInvalidRequest("invalid zstd request body", err)
+	}
+
+	return adapterErrInvalidRequest("failed to read body", err)
+}
+
+func (upload *responsesUpload) buffered() ([]byte, []byte, error) {
+	body, err := io.ReadAll(upload.reader)
+	if err != nil {
+		return nil, nil, upload.readError(err)
+	}
+
+	if upload.wire != nil {
+		return upload.wire.Bytes(), body, nil
+	}
+
+	return body, body, nil
 }
 
 func prepareNativeCodexResponsesCompaction(

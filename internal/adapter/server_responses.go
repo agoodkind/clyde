@@ -43,10 +43,39 @@ func (s *Server) handleResponses(ctx context.Context, hctx *handlerCtx) (err err
 
 	corr := hctx.Correlation
 	reqID := corr.RequestID
-	responseID := responsesResponseID(reqID)
 	clydeingress.SetHTTPHeaders(corr, w.Header())
 
-	wireBody, body, readErr := readResponsesRequestBody(w, r, s.cfg.ChatRequestBodyLimit())
+	upload, readErr := openResponsesUpload(w, r, s.cfg.ChatRequestBodyLimit())
+	if readErr != nil {
+		return readErr
+	}
+
+	if upload.decoder != nil {
+		defer upload.decoder.Close()
+	}
+
+	model, probeErr := s.streamableModel(ctx, r, upload)
+	if probeErr != nil {
+		return probeErr
+	}
+
+	if model != "" {
+		upload.wire = nil
+		recorder, captureErr := s.beginStreamedCapture(ctx, hctx)
+		if captureErr != nil {
+			return adapterErrInternal("prepare request capture", captureErr)
+		}
+
+		var source io.Reader = upload
+		if recorder != nil {
+			defer func() { recorder.finish(ctx, hctx, started, err) }()
+			source = io.TeeReader(source, recorder)
+		}
+
+		return s.streamResponses(ctx, hctx, model, source)
+	}
+
+	wireBody, body, readErr := upload.buffered()
 	if readErr != nil {
 		return readErr
 	}
@@ -80,13 +109,27 @@ func (s *Server) handleResponses(ctx context.Context, hctx *handlerCtx) (err err
 		return adapterErrInvalidJSON("invalid JSON: "+parseErr.Error(), parseErr)
 	}
 
+	return s.dispatchResponsesInput(ctx, hctx, rr, nil, wireBody, body)
+}
+
+func (s *Server) dispatchResponsesInput(
+	ctx context.Context,
+	hctx *handlerCtx,
+	responseRequest adapteropenai.ResponsesRequest,
+	messages []ChatMessage,
+	wireBody []byte,
+	body []byte,
+) error {
+	writer, request, corr := hctx.Writer, hctx.Request, hctx.Correlation
+	reqID := corr.RequestID
+	responseID := responsesResponseID(reqID)
 	if rejected := adaptercompat.RejectedParam(
-		func(param string) int { return int(rr.Fields.Presence(param)) },
+		func(param string) int { return int(responseRequest.Fields.Presence(param)) },
 	); rejected != "" {
 		return adapterErrInvalidRequest(rejected+" is not supported by Clyde", nil)
 	}
 
-	req, droppedTools, projectionErr := responsesRequestToChatRequest(rr)
+	req, droppedTools, projectionErr := projectResponsesRequest(responseRequest, messages)
 	if projectionErr != nil {
 		return projectionErr
 	}
@@ -102,16 +145,20 @@ func (s *Server) handleResponses(ctx context.Context, hctx *handlerCtx) (err err
 		return nativeResponsesResolverError(resolverErr)
 	}
 
+	if body == nil && !s.canStreamResponses(resolvedReq.Provider) {
+		return adapterErrInvalidRequest("model routing changed during upload", nil)
+	}
+
 	resolvedReq.RequestID = reqID
 	resolvedReq.Correlation = corr
-	resolvedReq.Responses = &rr
-	resolvedReq.ResponsesFields = rr.Fields
+	resolvedReq.Responses = &responseRequest
+	resolvedReq.ResponsesFields = responseRequest.Fields
 
 	if validateErr := s.validateResponsesDispatch(
 		ctx,
-		r,
+		request,
 		&req,
-		&rr,
+		&responseRequest,
 		droppedTools,
 		&resolvedReq,
 		reqID,
@@ -120,12 +167,27 @@ func (s *Server) handleResponses(ctx context.Context, hctx *handlerCtx) (err err
 	}
 
 	if resolvedReq.Provider == adapterresolver.ProviderPassthrough {
-		s.forwardPassthroughResponsesWire(w, r, reqID, &resolvedReq, wireBody, body)
+		s.forwardPassthroughResponsesWire(writer, request, reqID, &resolvedReq, wireBody, body)
+
 		return nil
 	}
 
-	warnings := responsesCompatibilityWarnings(ctx, rr, resolvedReq.Provider, droppedTools)
-	s.dispatchResolvedResponsesWithID(w, r, req, reqID, responseID, body, resolvedReq, warnings)
+	warnings := responsesCompatibilityWarnings(
+		ctx,
+		responseRequest,
+		resolvedReq.Provider,
+		droppedTools,
+	)
+	s.dispatchResolvedResponsesWithID(
+		writer,
+		request,
+		req,
+		reqID,
+		responseID,
+		body,
+		resolvedReq,
+		warnings,
+	)
 
 	return nil
 }
@@ -663,6 +725,13 @@ func (s *Server) copyNativeResponses(
 func responsesRequestToChatRequest(
 	rr adapteropenai.ResponsesRequest,
 ) (ChatRequest, []string, *adapterError) {
+	return projectResponsesRequest(rr, nil)
+}
+
+func projectResponsesRequest(
+	rr adapteropenai.ResponsesRequest,
+	messages []ChatMessage,
+) (ChatRequest, []string, *adapterError) {
 	if strings.TrimSpace(rr.Model) == "" {
 		return ChatRequest{}, nil, adapterErrInvalidRequest("model is required", nil)
 	}
@@ -670,7 +739,7 @@ func responsesRequestToChatRequest(
 	functionTools, droppedTools := adapteropenai.SplitResponsesTools(rr.Tools)
 	req := ChatRequest{
 		Model:                rr.Model,
-		Messages:             nil,
+		Messages:             messages,
 		Input:                rr.Input,
 		Stream:               rr.Stream != nil && *rr.Stream,
 		StreamOptions:        nil,

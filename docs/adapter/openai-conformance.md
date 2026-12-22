@@ -71,6 +71,26 @@ Behaviors that extend or narrow the standard OpenAI contract on a generic OpenAI
 - Optional no-op hints (`prompt_cache_key`, `prompt_cache_options`, `prompt_cache_retention`, `safety_identifier`, `prediction`, `user`, and `metadata`) are accepted without changing output.
 - Usage notice text insertion is outside this contract.
 
+## Streaming Responses input
+
+Clyde reads the input array one item at a time when the first field specifies
+an Antigravity model within the first 512 decoded bytes. An explicit backend
+override, a later model field, or a provider that needs the original bytes
+selects the buffered reader. Both readers validate the request before sending
+it to the provider. Clyde retains the converted conversation and reuses the
+encoded Code Assist request for retries.
+
+When ingress capture and recording are active, Clyde writes the decoded
+upload to a private temporary file. Clyde removes the directory entry before
+writing and closes the file after the exchange. It scans for credentials
+even beyond the capture limit. If Clyde cannot safely redact a partial
+request, it stores a redaction marker.
+
+Enabling `adapter.debug_raw_responses_capture` saves the original decoded
+request bytes up to the capture limit for this streaming path. These bytes
+can include credentials and private content. Clyde still redacts credential
+headers and responses. The setting defaults to false.
+
 ## Rejected fields and provider limits
 
 Fields rejected with HTTP 400 across all translated providers:

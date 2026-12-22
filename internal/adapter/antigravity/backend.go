@@ -164,6 +164,14 @@ func NewProvider(deps provider.Deps, options ...ProviderOption) (*Provider, erro
 //   - identifier: always returns resolver.ProviderAntigravity.
 func (p *Provider) ID() resolver.ProviderID { return resolver.ProviderAntigravity }
 
+// AcceptsProjectedResponses enables incremental input decoding.
+//
+// Code Assist retries reuse the encoded provider request.
+//
+// Results:
+//   - enabled: true for this provider.
+func (p *Provider) AcceptsProjectedResponses() bool { return true }
+
 // Execute sends a resolved Gemini request and emits normalized stream events.
 //
 // Execute validates the request before reading credentials or calling
@@ -247,10 +255,15 @@ func (p *Provider) openStream(
 	envelope CodeAssistEnvelope,
 	headers http.Header,
 ) (*http.Response, error) {
+	prepared, err := prepareStream(ctx, token, envelope, headers)
+	if err != nil {
+		return nil, err
+	}
+
 	var lastErr error
 
 	for attempt := range maxStreamRetries + 1 {
-		response, err := p.client.Stream(ctx, token, envelope, headers)
+		response, err := p.client.streamPrepared(ctx, prepared)
 		if err == nil {
 			return response, nil
 		}

@@ -30,10 +30,17 @@ const (
 // ResponsesFieldSet records each top-level CreateResponse field's presence.
 // It is populated while decoding, so later compatibility work does not need
 // to parse the untrusted request body again.
-type ResponsesFieldSet struct{ fields responsesRawFields }
+type ResponsesFieldSet struct {
+	fields        responsesRawFields
+	streamedInput ResponsesFieldPresence
+}
 
 // Presence returns the exact wire-presence classification for a known field.
 func (s ResponsesFieldSet) Presence(name string) ResponsesFieldPresence {
+	if name == inputField && s.streamedInput != ResponsesFieldAbsent {
+		return s.streamedInput
+	}
+
 	return responsesPresence(s.fields[name])
 }
 
@@ -42,7 +49,7 @@ func (s ResponsesFieldSet) Presence(name string) ResponsesFieldPresence {
 var knownResponsesRequestKeys = map[string]bool{
 	"access_programs":        true,
 	"previous_response_id":   true,
-	"model":                  true,
+	modelField:               true,
 	"background":             true,
 	"max_tool_calls":         true,
 	"text":                   true,
@@ -61,7 +68,7 @@ var knownResponsesRequestKeys = map[string]bool{
 	"prompt_cache_retention": true,
 	"truncation":             true,
 	"reasoning":              true,
-	"input":                  true,
+	inputField:               true,
 	"include":                true,
 	"parallel_tool_calls":    true,
 	"store":                  true,
@@ -175,7 +182,7 @@ func (r *ResponsesRequest) UnmarshalJSON(data []byte) error {
 	}
 
 	*r = ResponsesRequest(decoded)
-	r.Fields = ResponsesFieldSet{fields: fields}
+	r.Fields = ResponsesFieldSet{fields: fields, streamedInput: ResponsesFieldAbsent}
 
 	return nil
 }
@@ -194,10 +201,10 @@ func DecodeFieldSet(body []byte) (ResponsesFieldSet, error) {
 			err,
 		)
 
-		return ResponsesFieldSet{fields: nil}, fmt.Errorf("decode request field presence: %w", err)
+		return ResponsesFieldSet{}, fmt.Errorf("decode request field presence: %w", err)
 	}
 
-	return ResponsesFieldSet{fields: fields}, nil
+	return ResponsesFieldSet{fields: fields, streamedInput: ResponsesFieldAbsent}, nil
 }
 
 func responsesPresence(raw json.RawMessage) ResponsesFieldPresence {
