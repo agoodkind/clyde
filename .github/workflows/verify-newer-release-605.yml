@@ -1,0 +1,63 @@
+name: Verify newer Clyde releases for PR 605
+
+on:
+  push:
+    branches: [verify/ci-auto-update-605]
+
+jobs:
+  auto-update-debian:
+    name: 'Debian Trixie with the target from PR #${{ matrix.pr }}'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - pr: 599
+            target: 7b3974d65166143b29d1cb62d20f4709aaecaa17
+          - pr: 600
+            target: b8149196e103d65b02136837d03ea5c92abfff5b
+    runs-on: ubuntu-24.04
+    container: debian:trixie
+    timeout-minutes: 20
+    permissions:
+      attestations: read
+      contents: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Install system dependencies
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          apt-get update
+          apt-get install --yes --no-install-recommends \
+            ca-certificates \
+            gcc \
+            git \
+            libc6-dev \
+            tar
+      - uses: actions/checkout@v7
+        with:
+          ref: 8547a5374b5716cd63fe8a80604bd00e77f47589
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-go@v7
+        with:
+          cache: false
+          go-version-file: go.mod
+      - name: Cache staticembed model files
+        uses: actions/cache@v6
+        with:
+          path: |
+            internal/conversation/staticembed/model/model.safetensors
+            internal/conversation/staticembed/model/tokenizer.json
+          key: staticembed-model-v1-${{ hashFiles('internal/conversation/staticembed/model/manifest.json') }}
+      - name: Prepare embedded model
+        run: go run ./cmd/staticembed-model
+      - name: Trust the runner checkout
+        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+      - name: Show the tested commit
+        run: git rev-parse HEAD
+      - name: Run the automatic update test with the earlier workflow target
+        env:
+          TARGET_COMMIT: ${{ matrix.target }}
+        run: env GITHUB_SHA="$TARGET_COMMIT" go run ./cmd/ci-auto-update
