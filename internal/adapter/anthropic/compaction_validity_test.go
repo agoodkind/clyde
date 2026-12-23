@@ -234,3 +234,67 @@ func TestTruncateCompactionRequestStaysValidAtEveryCut(t *testing.T) {
 		}
 	}
 }
+
+// parallelToolCallsFixture is one assistant message with three tool calls and
+// one user message with all three results.
+const parallelToolCallsFixture = `{
+  "model": "claude-opus-5",
+  "messages": [
+    {"role": "user", "content": "start"},
+    {"role": "assistant", "content": [
+      {"type": "tool_use", "id": "toolu_01AA", "name": "Bash", "input": {"command": "first"}},
+      {"type": "tool_use", "id": "toolu_01BB", "name": "Bash", "input": {"command": "second"}},
+      {"type": "tool_use", "id": "toolu_01CC", "name": "Bash", "input": {"command": "third"}}]},
+    {"role": "user", "content": [
+      {"type": "tool_result", "tool_use_id": "toolu_01AA", "content": "first output"},
+      {"type": "tool_result", "tool_use_id": "toolu_01BB", "content": "second output"},
+      {"type": "tool_result", "tool_use_id": "toolu_01CC", "content": "third output"}]},
+    {"role": "user", "content": [
+      {"type": "text", "text": "Your task is to create a detailed summary"}]}
+  ]
+}`
+
+// TestTruncateCompactionRequestAnswersParallelCallsAtEveryCut covers a cut
+// between the results of parallel tool calls. Anthropic rejects the request
+// with a 400 when any of the calls has no result in the next message.
+func TestTruncateCompactionRequestAnswersParallelCallsAtEveryCut(t *testing.T) {
+	t.Parallel()
+
+	const (
+		instructionStart = 3
+		callCount        = 3
+	)
+
+	for messageIndex := 1; messageIndex < instructionStart; messageIndex++ {
+		for segmentIndex := range callCount {
+			for _, headRunes := range []int{0, 4} {
+				cut := CompactionCut{
+					MessageIndex: messageIndex,
+					SegmentIndex: segmentIndex,
+					HeadRunes:    headRunes,
+				}
+				t.Run(
+					fmt.Sprintf(
+						"message%d_segment%d_head%d",
+						messageIndex,
+						segmentIndex,
+						headRunes,
+					),
+					func(t *testing.T) {
+						t.Parallel()
+						out, err := TruncateCompactionRequest(
+							[]byte(parallelToolCallsFixture),
+							cut,
+							instructionStart,
+						)
+						if err != nil {
+							t.Fatalf("TruncateCompactionRequest: %v", err)
+						}
+
+						assertRequestValid(t, out)
+					},
+				)
+			}
+		}
+	}
+}
