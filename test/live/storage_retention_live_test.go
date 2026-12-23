@@ -84,7 +84,7 @@ func writeLiveRetentionExcludedFiles(t *testing.T, h *harness) []liveRetentionEx
 	t.Helper()
 	old := time.Now().Add(-14 * 24 * time.Hour)
 	var fixtures []liveRetentionExcludedFile
-	for _, directory := range []string{"desktop-via-clyde-backup", "search"} {
+	for _, directory := range []string{"unmanaged-backup", "search"} {
 		root := filepath.Join(h.stateRoot, "clyde", directory)
 		if err := os.MkdirAll(root, 0o700); err != nil {
 			t.Fatal(err)
