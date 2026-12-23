@@ -57,7 +57,8 @@ ships.
 ## The mechanism that works: a DYLD interpose plus a transparent front-door
 
 Two halves close the gap. The clyde half terminates and captures a transparently redirected
-connection. The desktop-via-clyde half redirects the extension host's sockets to clyde.
+connection. The client half redirects the extension host's sockets to clyde. Clyde does not provide
+the client half.
 
 ### clyde half: transparent raw-TLS front-door
 
@@ -67,7 +68,7 @@ the first byte, routes a `0x16` TLS record by SNI into the existing provider TLS
 captures it like a CONNECT-tunneled connection. The clyde repo added this front-door in the
 transparent-front-door change, reusing the HTTP/2 termination that shipped earlier.
 
-### desktop-via-clyde half: interpose redirect plus dev-signing
+### Client half: interpose redirect plus dev-signing
 
 A DYLD `__interpose` on `connect()` redirects the extension host's backend connections to the clyde
 Cursor MITM listener, loaded first via `DYLD_INSERT_LIBRARIES`. The redirect must be process-gated
@@ -143,7 +144,6 @@ isolated copy.
 ## Status at last update
 
 The interpose mechanism is proven on an isolated re-signed Cursor: the insert reached the
-`Cursor Helper (Plugin)` extension-host child. The clyde transparent front-door is merged. The
-desktop-via-clyde interpose plus Cursor dev-signing is up for review. The live end-to-end capture of
-`BidiAppend` and `RunSSE` is not yet confirmed, because it needs a signed-in Cursor probe after both
-changes deploy.
+`Cursor Helper (Plugin)` extension-host child. The clyde transparent front-door is merged. Clyde
+does not include the interpose or the Cursor re-signing step, and the live end-to-end capture of
+`BidiAppend` and `RunSSE` is not confirmed.

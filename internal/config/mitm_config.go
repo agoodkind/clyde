@@ -51,8 +51,7 @@ type MITMConfig struct {
 	// App maps each desktop (Electron) client name to its MITM listen endpoint,
 	// declared as [mitm.app.<name>] (for example [mitm.app.cursor]). CLI maps
 	// each CLI client name, declared as [mitm.cli.<name>] (for example
-	// [mitm.cli.claude-code]). The two groups mirror the desktop-via-clyde
-	// config's [apps.*] / [clis.*] split.
+	// [mitm.cli.claude-code]).
 	App map[string]MITMListenerConfig `json:"app,omitempty" toml:"app,omitempty"`
 	CLI map[string]MITMListenerConfig `json:"cli,omitempty" toml:"cli,omitempty"`
 	// Listeners is the flattened, normalized id->endpoint map derived from App

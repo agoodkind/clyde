@@ -141,7 +141,7 @@ enforce the command's requested boundary; they do not add recovery machinery.
 
 Preserve `config.toml` byte for byte, along with credentials, CA certificates and
 keys, raw logs, exported transcripts, provider settings, and provider databases.
-Do not touch repository checkouts or sibling tools such as `desktop-via-clyde`.
+Do not touch repository checkouts or sibling tools.
 Remove only Clyde's stale runtime socket/lock files after its processes stop.
 Do not wipe shared parent directories or the installed executable.
 

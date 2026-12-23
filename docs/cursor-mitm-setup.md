@@ -18,10 +18,6 @@ The host and port must match the `[mitm.app.cursor]` listener (`host = "localhos
 
 Cursor uses its `http.proxy` setting for BYOK network traffic. If the proxy address drifts from the `app.cursor` listener, Cursor silently routes through a dead port. Every BYOK turn fails with a generic `ConnectError: [internal] Failed to establish a socket connection to proxies: PROXY localhost:<stale>`. There is no visible error in Cursor's logs; the failure appears as a connection refusal at the system level.
 
-## The desktop-via-clyde patch role
-
-`desktop-via-clyde` patches `/Applications/Cursor.app` in place. The patched `Contents/MacOS/Cursor` executable is a Swift shim that checks the Clyde MITM CA file, checks the `app.cursor` proxy socket at `localhost:48725`, and then execs the original Cursor executable at `Contents/MacOS/Cursor.real`. The shim does not modify Cursor's `settings.json`. The settings file value is the user's responsibility.
-
 ## Detect drift manually
 
 If you suspect the proxy address has drifted or if Cursor BYOK turns are failing silently, use these two commands to check:
@@ -35,4 +31,4 @@ The first command prints the currently configured proxy address. The second comm
 
 ## Fix
 
-Open the Cursor user `settings.json` in a text editor. Find the `"http.proxy"` line and set it to `"http://localhost:48725"`. Save the file. Quit Cursor completely with Cmd+Q. Relaunch `/Applications/Cursor.app`, which starts the `desktop-via-clyde` shim when the app is patched. The proxy address takes effect when Cursor connects to the MITM listener.
+Open the Cursor user `settings.json` in a text editor. Find the `"http.proxy"` line and set it to `"http://localhost:48725"`. Save the file. Quit Cursor completely with Cmd+Q. Relaunch `/Applications/Cursor.app`. The proxy address takes effect when Cursor connects to the MITM listener.
