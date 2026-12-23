@@ -78,7 +78,7 @@ The forwarded request retains every message before the cut, the boundary message
 
 A `tool_use` block's `input` field must remain a JSON object. The rewrite drops whole `input` keys first, then truncates the last remaining string value, keeping the field a JSON object.
 
-Every retained tool call must have a matching `tool_result`. The rewrite appends one synthetic result per unanswered call, marked `is_error`, matching what Claude Code emits for the same case.
+Every retained tool call must have a matching `tool_result`. The rewrite adds one synthetic result per unanswered call, marked `is_error`, matching what Claude Code emits for the same case. Anthropic requires the results of parallel calls in one message. When the kept prefix ends with some of those results, the synthetic results join that message.
 
 A `system` message must precede an `assistant` message or end the array, and a `tool_result` block's matching `tool_use` must be the immediately previous message. The rewrite drops system reminders left last in the kept prefix, and drops a `tool_result` the previous message does not call.
 

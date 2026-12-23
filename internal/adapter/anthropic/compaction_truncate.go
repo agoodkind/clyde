@@ -50,7 +50,7 @@ type CompactionCut struct {
 //
 // Anthropic requires a result for every tool call in the same request.
 // Truncation deletes the results that answered the retained calls, so this
-// appends one synthetic result per unanswered call.
+// adds one synthetic result per unanswered call.
 func TruncateCompactionRequest(
 	body []byte,
 	cut CompactionCut,
@@ -104,13 +104,9 @@ func TruncateCompactionRequest(
 		return nil, err
 	}
 
-	synthetic, err := syntheticResultMessage(kept)
+	kept, err = answerInterruptedToolCalls(kept)
 	if err != nil {
 		return nil, err
-	}
-
-	if synthetic != nil {
-		kept = append(kept, synthetic)
 	}
 
 	kept = append(kept, messages[instructionStart:]...)
@@ -521,9 +517,13 @@ func headRunesOf(s string, count int) string {
 	return string(runes[:count])
 }
 
-// syntheticResultMessage returns one user message answering every tool call in
-// kept that no result answers. It returns nil when every call has its result.
-func syntheticResultMessage(kept []json.RawMessage) (json.RawMessage, error) {
+// answerInterruptedToolCalls adds one synthetic result for every tool call in
+// kept that no result answers. Anthropic requires every result for an
+// assistant message to appear in the next message. When a cut falls between
+// the results of parallel calls, the last kept message already has some of
+// those results, and the synthetic results join it. Otherwise they form a new
+// user message.
+func answerInterruptedToolCalls(kept []json.RawMessage) ([]json.RawMessage, error) {
 	calls := make([]string, 0)
 	answered := map[string]bool{}
 
@@ -572,7 +572,19 @@ func syntheticResultMessage(kept []json.RawMessage) (json.RawMessage, error) {
 	}
 
 	if len(blocks) == 0 {
-		return nil, nil
+		return kept, nil
+	}
+
+	last := len(kept) - 1
+	joined, err := joinToolResults(kept[last], blocks)
+	if err != nil {
+		return nil, err
+	}
+
+	if joined != nil {
+		kept[last] = joined
+
+		return kept, nil
 	}
 
 	encoded, err := json.Marshal(syntheticResultWireMessage{
@@ -583,7 +595,53 @@ func syntheticResultMessage(kept []json.RawMessage) (json.RawMessage, error) {
 		return nil, truncateError("encode synthetic tool result message", err)
 	}
 
-	return encoded, nil
+	return append(kept, encoded), nil
+}
+
+// joinToolResults inserts results after the last tool_result block of raw,
+// because Anthropic requires tool results before any other block in a message.
+// It returns nil when raw has no tool_result block.
+func joinToolResults(
+	raw json.RawMessage,
+	results []syntheticToolResult,
+) (json.RawMessage, error) {
+	blocks, plain, err := messageBlocks(raw)
+	if err != nil {
+		return nil, err
+	}
+
+	insertAt := 0
+
+	for index, block := range blocks {
+		var shape compactionBlockShape
+		if err := json.Unmarshal(block, &shape); err != nil {
+			return nil, truncateError("decode last kept block", err)
+		}
+
+		if wireBlockType(shape.Type) == wireBlockToolResult {
+			insertAt = index + 1
+		}
+	}
+
+	if insertAt == 0 {
+		return nil, nil
+	}
+
+	joined := make([]json.RawMessage, 0, len(blocks))
+	joined = append(joined, blocks[:insertAt]...)
+
+	for _, result := range results {
+		encoded, err := json.Marshal(result)
+		if err != nil {
+			return nil, truncateError("encode synthetic tool result", err)
+		}
+
+		joined = append(joined, encoded)
+	}
+
+	joined = append(joined, blocks[insertAt:]...)
+
+	return replaceMessageContent(raw, joined, plain)
 }
 
 type syntheticToolResult struct {
