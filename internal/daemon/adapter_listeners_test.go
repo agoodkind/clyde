@@ -20,31 +20,79 @@ import (
 func TestBuildPortLogins(t *testing.T) {
 	t.Parallel()
 
-	got, err := buildPortLogins(map[string]config.AdapterListenerConfig{
-		"personal": {
-			Port: 11436,
-			Logins: map[string]string{
-				"antigravity": "personal",
-				"codex":       "default",
+	stateDir := t.TempDir()
+	got, err := buildPortLogins(
+		config.AdapterConfig{
+			LoginPools: map[string]config.AdapterLoginPoolConfig{
+				"gemini_primary": {
+					Provider: "antigravity",
+					Profiles: []string{"turnsandcolds", "default"},
+				},
+			},
+			Listeners: map[string]config.AdapterListenerConfig{
+				"personal": {
+					Port: 11436,
+					Logins: map[string]string{
+						"antigravity": "gemini_primary",
+						"codex":       "default",
+					},
+				},
 			},
 		},
-	})
+		stateDir,
+	)
 	if err != nil {
 		t.Fatalf("buildPortLogins: %v", err)
 	}
 
-	if len(got[11436]["antigravity"]) != 1 || got[11436]["antigravity"][0] != "personal" ||
+	if len(got[11436]["antigravity"]) != 2 ||
+		got[11436]["antigravity"][0] != "turnsandcolds" ||
+		got[11436]["antigravity"][1] != "default" ||
 		len(got[11436]["codex"]) != 1 || got[11436]["codex"][0] != "default" {
 		t.Fatalf("portLogins[11436] = %+v", got[11436])
 	}
 
-	if _, err := buildPortLogins(map[string]config.AdapterListenerConfig{
-		"bad": {
-			Port:   11437,
-			Logins: map[string]string{"codex": "INVALID"},
+	if _, err := buildPortLogins(
+		config.AdapterConfig{
+			Listeners: map[string]config.AdapterListenerConfig{
+				"bad": {
+					Port:   11437,
+					Logins: map[string]string{"codex": "INVALID"},
+				},
+			},
 		},
-	}); err == nil {
+		stateDir,
+	); err == nil {
 		t.Fatalf("expected invalid profile ID error, got nil")
+	}
+
+	store, err := authprofile.NewStore(stateDir, "antigravity")
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+
+	if _, err := store.Write("work", []byte(`{"token":{"access_token":"tok"}}`)); err != nil {
+		t.Fatalf("store.Write: %v", err)
+	}
+
+	if _, err := buildPortLogins(
+		config.AdapterConfig{
+			LoginPools: map[string]config.AdapterLoginPoolConfig{
+				"work": {
+					Provider: "antigravity",
+					Profiles: []string{"turnsandcolds", "default"},
+				},
+			},
+			Listeners: map[string]config.AdapterListenerConfig{
+				"shadow": {
+					Port:   11438,
+					Logins: map[string]string{"antigravity": "work"},
+				},
+			},
+		},
+		stateDir,
+	); !errors.Is(err, errLoginPoolShadowsSavedProfile) {
+		t.Fatalf("shadowing error = %v, want errLoginPoolShadowsSavedProfile", err)
 	}
 }
 
