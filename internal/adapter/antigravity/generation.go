@@ -10,10 +10,12 @@ import (
 type toolChoiceMode string
 
 const (
-	toolChoiceAuto     toolChoiceMode = "auto"
-	toolChoiceRequired toolChoiceMode = "required"
-	toolChoiceNone     toolChoiceMode = "none"
-	callingModeAny                    = "ANY"
+	toolChoiceAuto           toolChoiceMode = "auto"
+	toolChoiceRequired       toolChoiceMode = "required"
+	toolChoiceNone           toolChoiceMode = "none"
+	callingModeAny                          = "ANY"
+	customToolChoiceType                    = "custom"
+	toolSearchToolChoiceType                = "tool_search"
 )
 
 type responseFormat string
@@ -28,6 +30,7 @@ func mapChoice(raw json.RawMessage) (*toolConfig, error) {
 	if len(raw) == 0 || string(raw) == "null" {
 		return nil, nil
 	}
+
 	var value toolChoiceMode
 	var selection callingConfig
 	if json.Unmarshal(raw, &value) == nil {
@@ -44,18 +47,34 @@ func mapChoice(raw json.RawMessage) (*toolConfig, error) {
 	} else {
 		var named struct {
 			Type     string `json:"type"`
+			Name     string `json:"name"`
 			Function struct {
 				Name string `json:"name"`
 			} `json:"function"`
 		}
-		if json.Unmarshal(
-			raw,
-			&named,
-		) != nil || named.Type != functionToolType || named.Function.Name == "" {
+		if json.Unmarshal(raw, &named) != nil {
 			return nil, invalid("tool_choice requires a named function")
 		}
-		selection = callingConfig{Mode: callingModeAny, Names: []string{named.Function.Name}}
+
+		var toolName string
+		switch named.Type {
+		case functionToolType:
+			toolName = cmp.Or(named.Function.Name, named.Name)
+		case customToolChoiceType:
+			toolName = named.Name
+		case toolSearchToolChoiceType:
+			toolName = toolSearchToolChoiceType
+		default:
+			return nil, invalid("tool_choice requires a named function")
+		}
+
+		if toolName == "" {
+			return nil, invalid("tool_choice requires a named function")
+		}
+
+		selection = callingConfig{Mode: callingModeAny, Names: []string{toolName}}
 	}
+
 	return &toolConfig{Calling: selection}, nil
 }
 

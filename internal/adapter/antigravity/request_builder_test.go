@@ -22,7 +22,7 @@ func TestBuildGenerateContent(t *testing.T) {
 		{
 			name:     "roles and tool round trip",
 			input:    `{"messages":[{"role":"system","content":"policy"},{"role":"developer","content":"tone"},{"role":"user","content":"start"},{"role":"assistant","content":"checking","tool_calls":[{"type":"function","id":"lookup-1","function":{"name":"lookup","arguments":"{\"id\":7}"}}]},{"role":"tool","tool_call_id":"lookup-1","content":"done"}],"tools":[{"type":"function","function":{"name":"lookup","parameters":{"type":"object"}}}],"tool_choice":{"type":"function","function":{"name":"lookup"}}}`,
-			expected: `{"systemInstruction":{"parts":[{"text":"policy"},{"text":"tone"}]},"contents":[{"role":"user","parts":[{"text":"start"}]},{"role":"model","parts":[{"text":"checking"},{"functionCall":{"id":"lookup-1","name":"lookup","args":{"id":7}}}]},{"role":"user","parts":[{"functionResponse":{"id":"lookup-1","name":"lookup","response":{"output":"done"}}}]}],"tools":[{"functionDeclarations":[{"name":"lookup","parametersJsonSchema":{"type":"object"}}]}],"toolConfig":{"functionCallingConfig":{"mode":"ANY","allowedFunctionNames":["lookup"]}}}`,
+			expected: `{"systemInstruction":{"parts":[{"text":"policy"},{"text":"tone"}]},"contents":[{"role":"user","parts":[{"text":"start"}]},{"role":"model","parts":[{"text":"checking"},{"functionCall":{"id":"lookup-1","name":"lookup","args":{"id":7}},"thoughtSignature":"skip_thought_signature_validator"}]},{"role":"user","parts":[{"functionResponse":{"id":"lookup-1","name":"lookup","response":{"output":"done"}}}]}],"tools":[{"functionDeclarations":[{"name":"lookup","parametersJsonSchema":{"type":"object"}}]}],"toolConfig":{"functionCallingConfig":{"mode":"ANY","allowedFunctionNames":["lookup"]}}}`,
 		},
 		{
 			name:     "image and schema",
@@ -56,6 +56,21 @@ func TestBuildGenerateContent(t *testing.T) {
 			budget:   2048,
 			input:    `{"tool_choice":"required","stop":["a","b"]}`,
 			expected: `{"contents":null,"toolConfig":{"functionCallingConfig":{"mode":"ANY"}},"generationConfig":{"stopSequences":["a","b"],"thinkingConfig":{"thinkingBudget":2048,"includeThoughts":false}}}`,
+		},
+		{
+			name:     "flattened function tool choice",
+			input:    `{"tool_choice":{"type":"function","name":"lookup"}}`,
+			expected: `{"contents":null,"toolConfig":{"functionCallingConfig":{"mode":"ANY","allowedFunctionNames":["lookup"]}}}`,
+		},
+		{
+			name:     "custom tool choice",
+			input:    `{"tool_choice":{"type":"custom","name":"apply_patch"}}`,
+			expected: `{"contents":null,"toolConfig":{"functionCallingConfig":{"mode":"ANY","allowedFunctionNames":["apply_patch"]}}}`,
+		},
+		{
+			name:     "tool search choice",
+			input:    `{"tool_choice":{"type":"tool_search"}}`,
+			expected: `{"contents":null,"toolConfig":{"functionCallingConfig":{"mode":"ANY","allowedFunctionNames":["tool_search"]}}}`,
 		},
 	}
 	for _, tc := range tests {

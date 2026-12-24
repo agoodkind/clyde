@@ -36,6 +36,12 @@ const (
 	// ResponsesInputTypeCustomToolCallOutput is the Responses input item type
 	// for a freeform custom tool result.
 	ResponsesInputTypeCustomToolCallOutput = "custom_tool_call_output"
+	// ResponsesInputTypeReasoning is the Responses input item type for a prior
+	// model reasoning summary or plain-text reasoning block.
+	ResponsesInputTypeReasoning = "reasoning"
+	// ResponsesInputTypeAdditionalTools is the Responses input item type for
+	// dynamically injected tool definitions.
+	ResponsesInputTypeAdditionalTools = "additional_tools"
 
 	responsesToolTypeToolSearch  = "tool_search"
 	responsesToolExecutionClient = "client"
@@ -131,7 +137,8 @@ func SplitResponsesToolsWithDiscovered(
 }
 
 // ExtractDiscoveredToolsFromInput scans a raw Responses `input` JSON array
-// and returns the raw `tools` arrays from every `tool_search_output` item.
+// and returns the raw `tools` arrays from every `tool_search_output` and
+// `additional_tools` item.
 func ExtractDiscoveredToolsFromInput(inputRaw json.RawMessage) []json.RawMessage {
 	trimmed := bytes.TrimSpace(inputRaw)
 	if len(trimmed) == 0 || trimmed[0] != '[' {
@@ -146,7 +153,7 @@ func ExtractDiscoveredToolsFromInput(inputRaw json.RawMessage) []json.RawMessage
 	var discovered []json.RawMessage
 
 	for _, item := range items {
-		if item.Type == ResponsesInputTypeToolSearchOutput && len(bytes.TrimSpace(item.Tools)) > 0 {
+		if item.HasDiscoveredTools() {
 			discovered = append(discovered, item.Tools)
 		}
 	}
@@ -489,19 +496,35 @@ func namespaceTools(
 	return tools, dropped
 }
 
+// ResponsesReasoningPart holds one text entry from a Responses `reasoning`
+// input item's `summary` or `content` array.
+type ResponsesReasoningPart struct {
+	Type string `json:"type"`
+	Text string `json:"text"`
+}
+
 // ResponsesInputMessage maps one Responses input item to chat history.
 type ResponsesInputMessage struct {
-	Type      string          `json:"type"`
-	Role      string          `json:"role"`
-	Content   json.RawMessage `json:"content"`
-	Name      string          `json:"name"`
-	Namespace string          `json:"namespace"`
-	CallID    string          `json:"call_id"`
-	Execution string          `json:"execution"`
-	Arguments json.RawMessage `json:"arguments"`
-	Input     string          `json:"input"`
-	Output    json.RawMessage `json:"output"`
-	Tools     json.RawMessage `json:"tools"`
+	Type      string                   `json:"type"`
+	Role      string                   `json:"role"`
+	Content   json.RawMessage          `json:"content"`
+	Summary   []ResponsesReasoningPart `json:"summary"`
+	Name      string                   `json:"name"`
+	Namespace string                   `json:"namespace"`
+	CallID    string                   `json:"call_id"`
+	Execution string                   `json:"execution"`
+	Arguments json.RawMessage          `json:"arguments"`
+	Input     string                   `json:"input"`
+	Output    json.RawMessage          `json:"output"`
+	Tools     json.RawMessage          `json:"tools"`
+}
+
+// HasDiscoveredTools reports whether this input item carries dynamically
+// discovered tool definitions to merge into the request's tool catalog.
+func (item ResponsesInputMessage) HasDiscoveredTools() bool {
+	return (item.Type == ResponsesInputTypeToolSearchOutput ||
+		item.Type == ResponsesInputTypeAdditionalTools) &&
+		len(bytes.TrimSpace(item.Tools)) > 0
 }
 
 const (
@@ -658,4 +681,55 @@ func (item ResponsesInputMessage) ToolMessage() (ChatMessage, bool) {
 	}
 
 	return message, true
+}
+
+// ReasoningMessage maps a Responses `reasoning` input item to an assistant
+// ChatMessage carrying plain-text reasoning when summary or content text is
+// present. Encrypted-only reasoning items without plain text return false.
+func (item ResponsesInputMessage) ReasoningMessage() (ChatMessage, bool) {
+	var message ChatMessage
+	if item.Type != ResponsesInputTypeReasoning {
+		return message, false
+	}
+
+	texts := extractReasoningTexts(item.Content)
+	if len(texts) == 0 {
+		texts = collectReasoningPartTexts(item.Summary)
+	}
+
+	if len(texts) == 0 {
+		return message, false
+	}
+
+	message.Role = assistantRole
+	message.Reasoning = strings.Join(texts, "\n\n")
+
+	return message, true
+}
+
+func extractReasoningTexts(raw json.RawMessage) []string {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || trimmed[0] != '[' {
+		return nil
+	}
+
+	var parts []ResponsesReasoningPart
+	if err := json.Unmarshal(trimmed, &parts); err != nil {
+		return nil
+	}
+
+	return collectReasoningPartTexts(parts)
+}
+
+func collectReasoningPartTexts(parts []ResponsesReasoningPart) []string {
+	var texts []string
+
+	for _, part := range parts {
+		text := strings.TrimSpace(part.Text)
+		if text != "" {
+			texts = append(texts, text)
+		}
+	}
+
+	return texts
 }

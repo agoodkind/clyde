@@ -34,6 +34,8 @@ const (
 	roleModel     messageRole = "model"
 )
 
+const skipThoughtSignatureValidator = "skip_thought_signature_validator"
+
 type contentPartType string
 
 const (
@@ -85,6 +87,8 @@ func BuildGenerateContent(
 			result.Contents = append(result.Contents, item)
 		}
 	}
+
+	ensureFunctionCallSignatures(result.Contents)
 
 	if len(system.Parts) > 0 {
 		result.SystemInstruction = &system
@@ -213,6 +217,36 @@ func mapMessage(message openai.ChatMessage, calls map[string]string) (content, e
 	}
 
 	return result, nil
+}
+
+// ensureFunctionCallSignatures populates Google's documented validator-bypass
+// sentinel on the first functionCall part of each contiguous model turn when
+// no real thoughtSignature was saved (such as after a cross-provider switch or
+// thread fork). Subsequent parallel calls in the same model turn keep their
+// existing signature value (empty unless Gemini explicitly supplied one).
+func ensureFunctionCallSignatures(contents []content) {
+	seenFunctionCallInTurn := false
+
+	for contentIndex := range contents {
+		if contents[contentIndex].Role != roleModel {
+			seenFunctionCallInTurn = false
+
+			continue
+		}
+
+		for partIndex := range contents[contentIndex].Parts {
+			if contents[contentIndex].Parts[partIndex].FunctionCall == nil {
+				continue
+			}
+
+			if !seenFunctionCallInTurn {
+				seenFunctionCallInTurn = true
+				if contents[contentIndex].Parts[partIndex].ThoughtSignature == "" {
+					contents[contentIndex].Parts[partIndex].ThoughtSignature = skipThoughtSignatureValidator
+				}
+			}
+		}
+	}
 }
 
 func appendReplayParts(

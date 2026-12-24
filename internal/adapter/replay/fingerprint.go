@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
+	"encoding/json/jsontext"
 	"hash"
 	"io"
 	"strings"
@@ -38,10 +39,24 @@ func Fingerprint(visible string, calls []openai.ToolCall) string {
 	for _, call := range calls {
 		writeField(digest, call.ID)
 		writeField(digest, call.Function.Name)
-		writeField(digest, call.Function.Arguments)
+		writeField(digest, canonicalizeToolArguments(call.Function.Arguments))
 	}
 
 	return hex.EncodeToString(digest.Sum(nil))
+}
+
+func canonicalizeToolArguments(arguments string) string {
+	trimmed := strings.TrimSpace(arguments)
+	if trimmed == "" {
+		return arguments
+	}
+
+	value := jsontext.Value(trimmed)
+	if err := value.Canonicalize(); err != nil {
+		return arguments
+	}
+
+	return string(value)
 }
 
 func writeField(digest hash.Hash, value string) {

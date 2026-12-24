@@ -35,6 +35,61 @@ func TestToolFingerprintRequiresEveryCallID(t *testing.T) {
 	}
 }
 
+func TestToolFingerprintCanonicalizesJSONArguments(t *testing.T) {
+	t.Parallel()
+
+	geminiSpaced := []openai.ToolCall{
+		{
+			ID: "call_1_0",
+			Function: openai.ToolCallFunction{
+				Name:      "apply_patch",
+				Arguments: `{"input": "*** Begin Patch\n<tag>&val\n*** End Patch"}`,
+			},
+		},
+		{
+			ID: "call_1_1",
+			Function: openai.ToolCallFunction{
+				Name:      "tool_search",
+				Arguments: `{"query": "tack", "limit": 2}`,
+			},
+		},
+	}
+	reencoded := []openai.ToolCall{
+		{
+			ID: "call_1_0",
+			Function: openai.ToolCallFunction{
+				Name:      "apply_patch",
+				Arguments: `{"input":"*** Begin Patch\n\u003ctag\u003e\u0026val\n*** End Patch"}`,
+			},
+		},
+		{
+			ID: "call_1_1",
+			Function: openai.ToolCallFunction{
+				Name:      "tool_search",
+				Arguments: `{"limit":2,"query":"tack"}`,
+			},
+		},
+	}
+
+	if replay.ToolFingerprint(geminiSpaced) != replay.ToolFingerprint(reencoded) {
+		t.Fatal("semantically identical JSON tool arguments produced different fingerprints")
+	}
+
+	changed := []openai.ToolCall{
+		reencoded[0],
+		{
+			ID: "call_1_1",
+			Function: openai.ToolCallFunction{
+				Name:      "tool_search",
+				Arguments: `{"limit":3,"query":"tack"}`,
+			},
+		},
+	}
+	if replay.ToolFingerprint(geminiSpaced) == replay.ToolFingerprint(changed) {
+		t.Fatal("changed JSON tool arguments collided with original fingerprint")
+	}
+}
+
 func TestFindToolReplyReadsEarlierSchemaAndRequiresUniqueMatch(t *testing.T) {
 	t.Parallel()
 	store := replay.Store{Path: filepath.Join(t.TempDir(), "replay.db")}
