@@ -7,6 +7,7 @@ import (
 
 const (
 	catalogShellCommand          = "shell_command"
+	catalogApplyPatchFreeform    = "freeform"
 	catalogVisibilityList        = "list"
 	catalogTruncationModeTokens  = "tokens"
 	catalogDefaultTruncationCap  = 10_000
@@ -34,28 +35,30 @@ type CatalogModelMessages struct {
 
 // CatalogModel describes one advertised model in the Codex CLI catalog.
 type CatalogModel struct {
-	Slug                       string                  `json:"slug"`
-	DisplayName                string                  `json:"display_name"`
-	Description                string                  `json:"description"`
-	DefaultReasoningLevel      string                  `json:"default_reasoning_level,omitempty"`
-	SupportedReasoningLevels   []CatalogReasoningLevel `json:"supported_reasoning_levels"`
-	ContextWindow              int                     `json:"context_window"`
-	MaxContextWindow           int                     `json:"max_context_window"`
-	MaxTokens                  int                     `json:"max_tokens"`
-	Priority                   int                     `json:"priority"`
-	SupportVerbosity           bool                    `json:"support_verbosity"`
-	ExperimentalSupportedTools []string                `json:"experimental_supported_tools"`
-	ModelMessages              CatalogModelMessages    `json:"model_messages"`
-	SupportsReasoningSummary   bool                    `json:"supports_reasoning_summaries"`
-	SupportsParallelTools      bool                    `json:"supports_parallel_tool_calls"`
-	SupportsSearchTool         bool                    `json:"supports_search_tool"`
-	SupportedInAPI             bool                    `json:"supported_in_api"`
-	ShellType                  string                  `json:"shell_type"`
-	Visibility                 string                  `json:"visibility"`
-	InputModalities            []string                `json:"input_modalities"`
-	TruncationPolicy           CatalogTruncationPolicy `json:"truncation_policy"`
-	PreferWebsockets           bool                    `json:"prefer_websockets"`
-	MinimalClientVersion       string                  `json:"minimal_client_version"`
+	Slug                         string                  `json:"slug"`
+	DisplayName                  string                  `json:"display_name"`
+	Description                  string                  `json:"description"`
+	DefaultReasoningLevel        string                  `json:"default_reasoning_level,omitempty"`
+	SupportedReasoningLevels     []CatalogReasoningLevel `json:"supported_reasoning_levels"`
+	ContextWindow                int                     `json:"context_window"`
+	MaxContextWindow             int                     `json:"max_context_window"`
+	MaxTokens                    int                     `json:"max_tokens"`
+	Priority                     int                     `json:"priority"`
+	SupportVerbosity             bool                    `json:"support_verbosity"`
+	ExperimentalSupportedTools   []string                `json:"experimental_supported_tools"`
+	ModelMessages                CatalogModelMessages    `json:"model_messages"`
+	SupportsReasoningSummary     bool                    `json:"supports_reasoning_summaries"`
+	SupportsParallelTools        bool                    `json:"supports_parallel_tool_calls"`
+	SupportsSearchTool           bool                    `json:"supports_search_tool"`
+	ApplyPatchToolType           string                  `json:"apply_patch_tool_type,omitempty"`
+	IncludeAppsUsageInstructions bool                    `json:"include_apps_usage_instructions"`
+	SupportedInAPI               bool                    `json:"supported_in_api"`
+	ShellType                    string                  `json:"shell_type"`
+	Visibility                   string                  `json:"visibility"`
+	InputModalities              []string                `json:"input_modalities"`
+	TruncationPolicy             CatalogTruncationPolicy `json:"truncation_policy"`
+	PreferWebsockets             bool                    `json:"prefer_websockets"`
+	MinimalClientVersion         string                  `json:"minimal_client_version"`
 }
 
 // CatalogReasoningLevel describes one selectable reasoning effort tier.
@@ -151,26 +154,33 @@ func catalogModelFromAlias(
 
 	preferWebsockets := mode.WebsocketEnabled && entry.Backend == adaptermodel.BackendCodex
 
+	applyPatchToolType := ""
+	if entry.SupportsTools {
+		applyPatchToolType = catalogApplyPatchFreeform
+	}
+
 	return CatalogModel{
-		Slug:                       entry.Alias,
-		DisplayName:                entry.Alias,
-		Description:                entry.Alias + " (" + entry.Backend.String() + ")",
-		DefaultReasoningLevel:      defaultReasoning,
-		SupportedReasoningLevels:   levels,
-		ContextWindow:              contextWindow,
-		MaxContextWindow:           maxContextWindow,
-		MaxTokens:                  entry.MaxOutputTokens,
-		Priority:                   priority,
-		SupportVerbosity:           false,
-		ExperimentalSupportedTools: []string{},
-		ModelMessages:              CatalogModelMessages{InstructionsTemplate: ""},
-		SupportsReasoningSummary:   len(levels) > 0,
-		SupportsParallelTools:      entry.SupportsTools,
-		SupportsSearchTool:         false,
-		SupportedInAPI:             true,
-		ShellType:                  catalogShellCommand,
-		Visibility:                 catalogVisibilityList,
-		InputModalities:            inputModalities,
+		Slug:                         entry.Alias,
+		DisplayName:                  entry.Alias,
+		Description:                  entry.Alias + " (" + entry.Backend.String() + ")",
+		DefaultReasoningLevel:        defaultReasoning,
+		SupportedReasoningLevels:     levels,
+		ContextWindow:                contextWindow,
+		MaxContextWindow:             maxContextWindow,
+		MaxTokens:                    entry.MaxOutputTokens,
+		Priority:                     priority,
+		SupportVerbosity:             false,
+		ExperimentalSupportedTools:   []string{},
+		ModelMessages:                CatalogModelMessages{InstructionsTemplate: ""},
+		SupportsReasoningSummary:     len(levels) > 0,
+		SupportsParallelTools:        entry.SupportsTools,
+		SupportsSearchTool:           entry.SupportsTools,
+		ApplyPatchToolType:           applyPatchToolType,
+		IncludeAppsUsageInstructions: false,
+		SupportedInAPI:               true,
+		ShellType:                    catalogShellCommand,
+		Visibility:                   catalogVisibilityList,
+		InputModalities:              inputModalities,
 		TruncationPolicy: CatalogTruncationPolicy{
 			Mode:  catalogTruncationModeTokens,
 			Limit: truncationLimit,

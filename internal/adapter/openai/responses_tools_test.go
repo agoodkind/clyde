@@ -13,7 +13,7 @@ func TestSplitResponsesToolsKeepsFunctionDropsBuiltins(t *testing.T) {
 		`[` +
 			`{"type":"function","function":{"name":"lookup","parameters":{"type":"object"}}},` +
 			`{"type":"web_search"},` +
-			`{"type":"custom","name":"weather","input_schema":{"type":"object"}}` +
+			`{"type":"tool_search","execution":"server","description":"server search"}` +
 			`]`,
 	)
 	functionTools, droppedTypes := SplitResponsesTools(raw)
@@ -25,8 +25,192 @@ func TestSplitResponsesToolsKeepsFunctionDropsBuiltins(t *testing.T) {
 		t.Fatalf("kept tool = %+v, want function lookup", functionTools[0])
 	}
 
-	if strings.Join(droppedTypes, ",") != "web_search,custom" {
-		t.Fatalf("dropped types = %v, want [web_search custom]", droppedTypes)
+	if strings.Join(droppedTypes, ",") != "web_search,tool_search" {
+		t.Fatalf("dropped types = %v, want [web_search tool_search]", droppedTypes)
+	}
+}
+
+func TestSplitResponsesToolsProjectsClientToolSearchCustomAndDiscovered(t *testing.T) {
+	t.Parallel()
+
+	raw := json.RawMessage(
+		`[` +
+			`{"type":"tool_search","execution":"client","description":"Search deferred tools","parameters":{"type":"object","properties":{"query":{"type":"string"}},"required":["query"]}},` +
+			`{"type":"custom","name":"apply_patch","description":"Edit files","format":{"type":"grammar","syntax":"lark","definition":"start: /.+/"}},` +
+			`{"type":"custom","name":"weather","description":"Schema custom","input_schema":{"type":"object","properties":{"zip":{"type":"string"}}}},` +
+			`{"type":"namespace","name":"editor","description":"Editor tools","tools":[{"type":"custom","name":"patch","description":"Patch buffer"}]}` +
+			`]`,
+	)
+	discovered := []json.RawMessage{
+		json.RawMessage(
+			`[{"type":"namespace","name":"mcp__tack","description":"Tack","tools":[{"type":"function","name":"list_issues","parameters":{"type":"object"}}]}]`,
+		),
+		// Duplicate discovered tool must be deduplicated.
+		json.RawMessage(
+			`[{"type":"namespace","name":"mcp__tack","description":"Tack","tools":[{"type":"function","name":"list_issues","parameters":{"type":"object"}}]}]`,
+		),
+	}
+
+	tools, dropped := SplitResponsesToolsWithDiscovered(raw, discovered)
+	if len(dropped) != 0 {
+		t.Fatalf("dropped = %v, want none", dropped)
+	}
+
+	if len(tools) != 5 {
+		t.Fatalf("tools = %d, want 5 (%+v)", len(tools), tools)
+	}
+
+	if tools[0].Function.Name != "tool_search" ||
+		tools[1].Function.Name != "apply_patch" ||
+		tools[2].Function.Name != "weather" ||
+		tools[3].Function.Name != ProjectFunctionName("editor", "patch") ||
+		tools[4].Function.Name != ProjectFunctionName("mcp__tack", "list_issues") {
+		t.Fatalf("unexpected projected tool names: %+v", tools)
+	}
+}
+
+func TestResponsesInputMessageToolSearchAndCustom(t *testing.T) {
+	t.Parallel()
+
+	var searchCall ResponsesInputMessage
+	if err := json.Unmarshal(
+		[]byte(
+			`{"type":"tool_search_call","call_id":"call_ts_1","execution":"client","arguments":{"query":"tack","limit":2}}`,
+		),
+		&searchCall,
+	); err != nil {
+		t.Fatalf("unmarshal tool_search_call: %v", err)
+	}
+
+	msg, ok := searchCall.ToolMessage()
+	if !ok || msg.Role != "assistant" || len(msg.ToolCalls) != 1 ||
+		msg.ToolCalls[0].Function.Name != "tool_search" ||
+		msg.ToolCalls[0].Function.Arguments != `{"query":"tack","limit":2}` {
+		t.Fatalf("tool_search_call message = %+v (ok=%v)", msg, ok)
+	}
+
+	var searchOut ResponsesInputMessage
+	if err := json.Unmarshal(
+		[]byte(
+			`{"type":"tool_search_output","call_id":"call_ts_1","status":"completed","execution":"client","tools":[{"type":"namespace","name":"mcp__tack","tools":[{"type":"function","name":"list_issues","parameters":{"type":"object"}}]}]}`,
+		),
+		&searchOut,
+	); err != nil {
+		t.Fatalf("unmarshal tool_search_output: %v", err)
+	}
+
+	outMsg, ok := searchOut.ToolMessage()
+	if !ok || outMsg.Role != "tool" || outMsg.ToolCallID != "call_ts_1" ||
+		!strings.Contains(string(outMsg.Content), ProjectFunctionName("mcp__tack", "list_issues")) {
+		t.Fatalf("tool_search_output message = %+v (ok=%v)", outMsg, ok)
+	}
+
+	var customCall ResponsesInputMessage
+	if err := json.Unmarshal(
+		[]byte(
+			`{"type":"custom_tool_call","call_id":"call_ap_1","name":"apply_patch","input":"*** Begin Patch\n*** End Patch"}`,
+		),
+		&customCall,
+	); err != nil {
+		t.Fatalf("unmarshal custom_tool_call: %v", err)
+	}
+
+	customMsg, ok := customCall.ToolMessage()
+	if !ok || customMsg.Role != "assistant" || len(customMsg.ToolCalls) != 1 ||
+		customMsg.ToolCalls[0].Function.Name != "apply_patch" ||
+		ExtractCustomToolInput(
+			customMsg.ToolCalls[0].Function.Arguments,
+		) != "*** Begin Patch\n*** End Patch" {
+		t.Fatalf("custom_tool_call message = %+v (ok=%v)", customMsg, ok)
+	}
+
+	var customOut ResponsesInputMessage
+	if err := json.Unmarshal(
+		[]byte(
+			`{"type":"custom_tool_call_output","call_id":"call_ap_1","output":"Success. Updated 1 file."}`,
+		),
+		&customOut,
+	); err != nil {
+		t.Fatalf("unmarshal custom_tool_call_output: %v", err)
+	}
+
+	customOutMsg, ok := customOut.ToolMessage()
+	if !ok || customOutMsg.Role != "tool" || customOutMsg.ToolCallID != "call_ap_1" {
+		t.Fatalf("custom_tool_call_output message = %+v (ok=%v)", customOutMsg, ok)
+	}
+}
+
+func TestResponsesEchoRestoresToolSearchCustomAndDiscoveredNamespace(t *testing.T) {
+	t.Parallel()
+
+	rr := ResponsesRequest{
+		Tools: json.RawMessage(
+			`[` +
+				`{"type":"tool_search","execution":"client","description":"Search"},` +
+				`{"type":"custom","name":"apply_patch","description":"Edit"}` +
+				`]`,
+		),
+		Input: json.RawMessage(
+			`[{"type":"tool_search_output","call_id":"call_1","status":"completed","execution":"client","tools":[{"type":"namespace","name":"mcp__tack","tools":[{"type":"function","name":"list_issues","parameters":{"type":"object"}}]}]}]`,
+		),
+	}
+
+	echo := NewResponsesEcho(rr)
+
+	tsItem := ResponsesOutputItem{
+		Type:      "function_call",
+		ID:        "fc_abc_0",
+		CallID:    "call_abc_0",
+		Name:      "tool_search",
+		Arguments: `{"query":"tack","limit":2}`,
+		Status:    ResponsesOutputItemStatusCompleted,
+	}
+	echo.RestoreFunction(&tsItem)
+	tsRaw, err := json.Marshal(tsItem)
+	if err != nil {
+		t.Fatalf("marshal tool_search_call: %v", err)
+	}
+
+	if !strings.Contains(string(tsRaw), `"type":"tool_search_call"`) ||
+		!strings.Contains(string(tsRaw), `"id":"tsc_abc_0"`) ||
+		!strings.Contains(string(tsRaw), `"execution":"client"`) ||
+		!strings.Contains(string(tsRaw), `"arguments":{"query":"tack","limit":2}`) {
+		t.Fatalf("tool_search_call json = %s", string(tsRaw))
+	}
+
+	apItem := ResponsesOutputItem{
+		Type:      "function_call",
+		ID:        "fc_abc_1",
+		CallID:    "call_abc_1",
+		Name:      "apply_patch",
+		Arguments: `{"input":"*** Begin Patch\n*** End Patch"}`,
+		Status:    ResponsesOutputItemStatusCompleted,
+	}
+	echo.RestoreFunction(&apItem)
+	apRaw, err := json.Marshal(apItem)
+	if err != nil {
+		t.Fatalf("marshal custom_tool_call: %v", err)
+	}
+
+	if !strings.Contains(string(apRaw), `"type":"custom_tool_call"`) ||
+		!strings.Contains(string(apRaw), `"id":"ctc_abc_1"`) ||
+		!strings.Contains(string(apRaw), `"name":"apply_patch"`) ||
+		!strings.Contains(string(apRaw), `"input":"*** Begin Patch\n*** End Patch"`) {
+		t.Fatalf("custom_tool_call json = %s", string(apRaw))
+	}
+
+	nsItem := ResponsesOutputItem{
+		Type:      "function_call",
+		ID:        "fc_abc_2",
+		CallID:    "call_abc_2",
+		Name:      ProjectFunctionName("mcp__tack", "list_issues"),
+		Arguments: `{}`,
+		Status:    ResponsesOutputItemStatusCompleted,
+	}
+	echo.RestoreFunction(&nsItem)
+	if nsItem.Type != "function_call" || nsItem.Namespace != "mcp__tack" ||
+		nsItem.Name != "list_issues" {
+		t.Fatalf("discovered namespace item = %+v", nsItem)
 	}
 }
 

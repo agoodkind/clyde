@@ -2,6 +2,7 @@ package adapter
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
@@ -48,9 +49,15 @@ func (s *Server) streamResponses(
 	source io.Reader,
 ) error {
 	var messages []ChatMessage
+	var discoveredTools []json.RawMessage
 	request, parseErr := adapteropenai.ReadResponsesRequest(
 		source,
 		func(item adapteropenai.ResponsesInputMessage) error {
+			if item.Type == adapteropenai.ResponsesInputTypeToolSearchOutput &&
+				len(item.Tools) > 0 {
+				discoveredTools = append(discoveredTools, item.Tools)
+			}
+
 			var itemErr error
 			messages, itemErr = appendInputMessage(messages, item)
 			if itemErr != nil {
@@ -67,6 +74,8 @@ func (s *Server) streamResponses(
 
 		return adapterErrInvalidJSON("invalid Responses request", parseErr)
 	}
+
+	request.DiscoveredTools = discoveredTools
 
 	if request.Model != model {
 		return adapterErrInvalidRequest("conflicting model fields", nil)

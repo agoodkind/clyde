@@ -736,7 +736,14 @@ func projectResponsesRequest(
 		return ChatRequest{}, nil, adapterErrInvalidRequest("model is required", nil)
 	}
 
-	functionTools, droppedTools := adapteropenai.SplitResponsesTools(rr.Tools)
+	if len(rr.DiscoveredTools) == 0 && len(rr.Input) > 0 {
+		rr.DiscoveredTools = adapteropenai.ExtractDiscoveredToolsFromInput(rr.Input)
+	}
+
+	functionTools, droppedTools := adapteropenai.SplitResponsesToolsWithDiscovered(
+		rr.Tools,
+		rr.DiscoveredTools,
+	)
 	req := ChatRequest{
 		Model:                rr.Model,
 		Messages:             messages,

@@ -118,7 +118,12 @@ var jsonNull = json.RawMessage(`null`)
 // sets it.
 func NewResponsesEcho(rr ResponsesRequest) ResponsesEcho {
 	names := make(map[string]qualifiedFunction)
-	_, _ = splitTools(rr.Tools, names)
+	discovered := rr.DiscoveredTools
+	if len(discovered) == 0 && len(rr.Input) > 0 {
+		discovered = ExtractDiscoveredToolsFromInput(rr.Input)
+	}
+
+	_, _ = splitToolsWithDiscovered(rr.Tools, discovered, names)
 
 	return ResponsesEcho{
 		names:              names,
@@ -247,16 +252,19 @@ type ResponsesError struct {
 // fields that belong to Type so each item matches the Responses wire
 // shape exactly.
 type ResponsesOutputItem struct {
-	Namespace string                    `json:"namespace,omitempty"`
-	Type      string                    `json:"type"`
-	ID        string                    `json:"id"`
-	Status    ResponsesOutputItemStatus `json:"status,omitempty"`
-	Role      string                    `json:"role,omitempty"`
-	Content   []ResponsesContentPart    `json:"content,omitempty"`
-	Summary   []ResponsesSummaryPart    `json:"summary,omitempty"`
-	CallID    string                    `json:"call_id,omitempty"`
-	Name      string                    `json:"name,omitempty"`
-	Arguments string                    `json:"arguments,omitempty"`
+	Namespace       string                    `json:"namespace,omitempty"`
+	Type            string                    `json:"type"`
+	ID              string                    `json:"id"`
+	Status          ResponsesOutputItemStatus `json:"status,omitempty"`
+	Role            string                    `json:"role,omitempty"`
+	Content         []ResponsesContentPart    `json:"content,omitempty"`
+	Summary         []ResponsesSummaryPart    `json:"summary,omitempty"`
+	CallID          string                    `json:"call_id,omitempty"`
+	Name            string                    `json:"name,omitempty"`
+	Arguments       string                    `json:"arguments,omitempty"`
+	Execution       string                    `json:"execution,omitempty"`
+	Input           string                    `json:"input,omitempty"`
+	SearchArguments json.RawMessage           `json:"search_arguments,omitempty"`
 }
 
 // responsesMessageItemWire is the exact JSON shape of a message output
@@ -291,16 +299,128 @@ type responsesFunctionCallItemWire struct {
 	Status    ResponsesOutputItemStatus `json:"status"`
 }
 
+// responsesCustomToolCallItemWire is the exact JSON shape of a
+// custom_tool_call output item.
+type responsesCustomToolCallItemWire struct {
+	Namespace string                    `json:"namespace,omitempty"`
+	Type      string                    `json:"type"`
+	ID        string                    `json:"id"`
+	CallID    string                    `json:"call_id"`
+	Name      string                    `json:"name"`
+	Input     string                    `json:"input"`
+	Status    ResponsesOutputItemStatus `json:"status"`
+}
+
+// responsesToolSearchCallItemWire is the exact JSON shape of a
+// tool_search_call output item.
+type responsesToolSearchCallItemWire struct {
+	Type      string                    `json:"type"`
+	ID        string                    `json:"id"`
+	CallID    string                    `json:"call_id"`
+	Execution string                    `json:"execution"`
+	Arguments json.RawMessage           `json:"arguments"`
+	Status    ResponsesOutputItemStatus `json:"status"`
+}
+
 // responsesOutputItemKind enumerates the Responses output item type
 // discriminators MarshalJSON routes on so each item emits only the
 // fields for its shape.
 type responsesOutputItemKind string
 
 const (
-	responsesItemMessage      responsesOutputItemKind = "message"
-	responsesItemReasoning    responsesOutputItemKind = "reasoning"
-	responsesItemFunctionCall responsesOutputItemKind = "function_call"
+	responsesItemMessage        responsesOutputItemKind = "message"
+	responsesItemReasoning      responsesOutputItemKind = "reasoning"
+	responsesItemFunctionCall   responsesOutputItemKind = "function_call"
+	responsesItemCustomToolCall responsesOutputItemKind = "custom_tool_call"
+	responsesItemToolSearchCall responsesOutputItemKind = "tool_search_call"
 )
+
+// NewResponsesMessageItem constructs a Responses message output item with all
+// non-message fields initialized to zero values.
+//
+// Callers pass the item ID, status, and content parts. For example:
+//
+//	{"type":"message","id":"msg_1","status":"completed","role":"assistant","content":[]}
+func NewResponsesMessageItem(
+	itemID string,
+	status ResponsesOutputItemStatus,
+	content []ResponsesContentPart,
+) ResponsesOutputItem {
+	return ResponsesOutputItem{
+		Type:            string(responsesItemMessage),
+		ID:              itemID,
+		Status:          status,
+		Role:            assistantRole,
+		Content:         content,
+		Summary:         nil,
+		CallID:          "",
+		Namespace:       "",
+		Name:            "",
+		Arguments:       "",
+		Execution:       "",
+		Input:           "",
+		SearchArguments: nil,
+	}
+}
+
+// NewResponsesReasoningItem constructs a Responses reasoning output item with
+// all non-reasoning fields initialized to zero values.
+//
+// Callers pass the item ID, status, and summary parts. For example:
+//
+//	{"type":"reasoning","id":"rs_1","status":"completed","summary":[]}
+func NewResponsesReasoningItem(
+	itemID string,
+	status ResponsesOutputItemStatus,
+	summary []ResponsesSummaryPart,
+) ResponsesOutputItem {
+	return ResponsesOutputItem{
+		Type:            string(responsesItemReasoning),
+		ID:              itemID,
+		Status:          status,
+		Role:            "",
+		Content:         nil,
+		Summary:         summary,
+		CallID:          "",
+		Namespace:       "",
+		Name:            "",
+		Arguments:       "",
+		Execution:       "",
+		Input:           "",
+		SearchArguments: nil,
+	}
+}
+
+// NewResponsesFunctionCallItem constructs a Responses function_call output
+// item with all non-call fields initialized to zero values.
+//
+// Callers pass the item ID, call ID, projected tool name, raw JSON arguments,
+// and item status. For example, a pending function call renders:
+//
+//	{"type":"function_call","id":"fc_1_0","call_id":"call_1_0","name":"read","arguments":"{}","status":"completed"}
+func NewResponsesFunctionCallItem(
+	itemID string,
+	callID string,
+	name string,
+	arguments string,
+	status ResponsesOutputItemStatus,
+) ResponsesOutputItem {
+	return ResponsesOutputItem{
+		Type:            string(responsesItemFunctionCall),
+		ID:              itemID,
+		Status:          status,
+		Role:            "",
+		Content:         nil,
+		Summary:         nil,
+		CallID:          callID,
+		Namespace:       "",
+		Name:            name,
+		Arguments:       arguments,
+		Execution:       "",
+		Input:           "",
+		SearchArguments: nil,
+	}
+}
 
 // MarshalJSON emits the output item using the wire shape for its Type
 // so reasoning, message, and function_call items each carry only their
@@ -351,6 +471,36 @@ func (i ResponsesOutputItem) MarshalJSON() ([]byte, error) {
 				Status:    i.Status,
 			},
 		)
+	case responsesItemCustomToolCall:
+		return marshalResponsesItemWire(
+			i.Type,
+			responsesCustomToolCallItemWire{
+				Type:      string(responsesItemCustomToolCall),
+				ID:        i.ID,
+				CallID:    i.CallID,
+				Name:      i.Name,
+				Namespace: i.Namespace,
+				Input:     i.Input,
+				Status:    i.Status,
+			},
+		)
+	case responsesItemToolSearchCall:
+		arguments := i.SearchArguments
+		if len(arguments) == 0 {
+			arguments = json.RawMessage(`{}`)
+		}
+
+		return marshalResponsesItemWire(
+			i.Type,
+			responsesToolSearchCallItemWire{
+				Type:      string(responsesItemToolSearchCall),
+				ID:        i.ID,
+				CallID:    i.CallID,
+				Execution: i.Execution,
+				Arguments: arguments,
+				Status:    i.Status,
+			},
+		)
 	default:
 		return nil, fmt.Errorf("unsupported responses output item type %q", i.Type)
 	}
@@ -383,9 +533,11 @@ type responsesOutputItemWire interface {
 	isResponsesOutputItemWire()
 }
 
-func (responsesMessageItemWire) isResponsesOutputItemWire()      {}
-func (responsesReasoningItemWire) isResponsesOutputItemWire()    {}
-func (responsesFunctionCallItemWire) isResponsesOutputItemWire() {}
+func (responsesMessageItemWire) isResponsesOutputItemWire()        {}
+func (responsesReasoningItemWire) isResponsesOutputItemWire()      {}
+func (responsesFunctionCallItemWire) isResponsesOutputItemWire()   {}
+func (responsesCustomToolCallItemWire) isResponsesOutputItemWire() {}
+func (responsesToolSearchCallItemWire) isResponsesOutputItemWire() {}
 
 // ResponsesContentPart is one content part inside a message output item.
 // Its marshal implementation permits only output_text and refusal parts.
@@ -643,16 +795,21 @@ func buildResponsesOutput(params ResponsesResponseParams) []ResponsesOutputItem 
 		output = append(
 			output,
 			ResponsesOutputItem{
-				Type:      "reasoning",
-				ID:        responsesReasoningItemID(params.ItemIDBase),
-				Status:    itemStatus,
-				Role:      "",
-				Content:   nil,
-				Summary:   []ResponsesSummaryPart{{Type: "summary_text", Text: params.Reasoning}},
-				CallID:    "",
-				Namespace: "",
-				Name:      "",
-				Arguments: "",
+				Type:    "reasoning",
+				ID:      responsesReasoningItemID(params.ItemIDBase),
+				Status:  itemStatus,
+				Role:    "",
+				Content: nil,
+				Summary: []ResponsesSummaryPart{
+					{Type: "summary_text", Text: params.Reasoning},
+				},
+				CallID:          "",
+				Namespace:       "",
+				Name:            "",
+				Arguments:       "",
+				Execution:       "",
+				Input:           "",
+				SearchArguments: nil,
 			},
 		)
 	}
@@ -686,16 +843,19 @@ func buildResponsesOutput(params ResponsesResponseParams) []ResponsesOutputItem 
 		output = append(
 			output,
 			ResponsesOutputItem{
-				Type:      "message",
-				ID:        responsesMessageItemID(params.ItemIDBase),
-				Status:    itemStatus,
-				Role:      assistantRole,
-				Content:   content,
-				Summary:   nil,
-				CallID:    "",
-				Namespace: "",
-				Name:      "",
-				Arguments: "",
+				Type:            "message",
+				ID:              responsesMessageItemID(params.ItemIDBase),
+				Status:          itemStatus,
+				Role:            assistantRole,
+				Content:         content,
+				Summary:         nil,
+				CallID:          "",
+				Namespace:       "",
+				Name:            "",
+				Arguments:       "",
+				Execution:       "",
+				Input:           "",
+				SearchArguments: nil,
 			},
 		)
 	}
@@ -703,18 +863,13 @@ func buildResponsesOutput(params ResponsesResponseParams) []ResponsesOutputItem 
 	for _, tc := range params.ToolCalls {
 		output = append(
 			output,
-			ResponsesOutputItem{
-				Type:      string(responsesItemFunctionCall),
-				ID:        responsesFunctionCallItemID(params.ItemIDBase, tc.Index),
-				Status:    itemStatus,
-				Role:      "",
-				Content:   nil,
-				Summary:   nil,
-				CallID:    ResponsesCallID(params.ItemIDBase, tc),
-				Namespace: "",
-				Name:      tc.Function.Name,
-				Arguments: tc.Function.Arguments,
-			},
+			NewResponsesFunctionCallItem(
+				responsesFunctionCallItemID(params.ItemIDBase, tc.Index),
+				ResponsesCallID(params.ItemIDBase, tc),
+				tc.Function.Name,
+				tc.Function.Arguments,
+				itemStatus,
+			),
 		)
 	}
 
@@ -814,14 +969,58 @@ func ResponsesCallBase(id string) string {
 	return suffix[:index]
 }
 
-// RestoreFunction restores the SDK namespace on a translated call.
+// ProjectedKind returns the Responses output item kind for a projected
+// provider tool name.
+func (echo *ResponsesEcho) ProjectedKind(projectedName string) ProjectedToolKind {
+	if echo == nil {
+		return ProjectedToolKindFunction
+	}
+
+	if entry, ok := echo.names[projectedName]; ok {
+		return entry.kind
+	}
+
+	return ProjectedToolKindFunction
+}
+
+// RestoreFunction restores the SDK namespace and Responses item kind
+// (function_call, custom_tool_call, or tool_search_call) on a translated call.
 func (echo *ResponsesEcho) RestoreFunction(item *ResponsesOutputItem) {
 	if echo == nil || item.Type != string(responsesItemFunctionCall) {
 		return
 	}
 
-	if fn, ok := echo.names[item.Name]; ok {
-		item.Namespace = fn.namespace
-		item.Name = fn.name
+	entry, ok := echo.names[item.Name]
+	if !ok {
+		return
 	}
+
+	switch entry.kind {
+	case ProjectedToolKindFunction:
+		item.Namespace = entry.namespace
+		item.Name = entry.name
+	case ProjectedToolKindCustom:
+		item.Type = string(responsesItemCustomToolCall)
+		item.ID = replaceOutputItemPrefix(item.ID, "fc_", "ctc_")
+		item.Namespace = entry.namespace
+		item.Name = entry.name
+		item.Input = ExtractCustomToolInput(item.Arguments)
+		item.Arguments = ""
+	case ProjectedToolKindToolSearch:
+		item.Type = string(responsesItemToolSearchCall)
+		item.ID = replaceOutputItemPrefix(item.ID, "fc_", "tsc_")
+		item.Execution = responsesToolExecutionClient
+		item.SearchArguments = NormalizeToolSearchArguments(item.Arguments)
+		item.Namespace = ""
+		item.Name = ""
+		item.Arguments = ""
+	}
+}
+
+func replaceOutputItemPrefix(id, oldPrefix, newPrefix string) string {
+	if suffix, ok := strings.CutPrefix(id, oldPrefix); ok {
+		return newPrefix + suffix
+	}
+
+	return id
 }

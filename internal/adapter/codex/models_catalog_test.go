@@ -64,6 +64,9 @@ func TestBuildModelsCatalogShapesEntriesAndCapabilities(t *testing.T) {
 		`"support_verbosity":false`,
 		`"experimental_supported_tools":[]`,
 		`"model_messages":{"instructions_template":""}`,
+		`"supports_search_tool":true`,
+		`"apply_patch_tool_type":"freeform"`,
+		`"include_apps_usage_instructions":false`,
 	} {
 		if !strings.Contains(rawText, wantSnippet) {
 			t.Fatalf("catalog json missing %s: %s", wantSnippet, rawText)
@@ -84,6 +87,9 @@ func TestBuildModelsCatalogShapesEntriesAndCapabilities(t *testing.T) {
 		len(codexModel.ExperimentalSupportedTools) != 0 ||
 		codexModel.ModelMessages.InstructionsTemplate != "" ||
 		!codexModel.SupportsParallelTools ||
+		!codexModel.SupportsSearchTool ||
+		codexModel.ApplyPatchToolType != "freeform" ||
+		codexModel.IncludeAppsUsageInstructions ||
 		!codexModel.SupportsReasoningSummary ||
 		!codexModel.SupportedInAPI ||
 		codexModel.ShellType != "shell_command" ||
@@ -120,6 +126,9 @@ func TestBuildModelsCatalogShapesEntriesAndCapabilities(t *testing.T) {
 		len(geminiModel.ExperimentalSupportedTools) != 0 ||
 		geminiModel.ModelMessages.InstructionsTemplate != "" ||
 		!slices.Equal(geminiModel.InputModalities, []string{"text"}) ||
+		!geminiModel.SupportsSearchTool ||
+		geminiModel.ApplyPatchToolType != "freeform" ||
+		geminiModel.IncludeAppsUsageInstructions ||
 		geminiModel.PreferWebsockets ||
 		geminiModel.ContextWindow != 1_000_000 ||
 		geminiModel.MaxContextWindow != 1_000_000 {
