@@ -15,6 +15,7 @@ import (
 	"goodkind.io/clyde/internal/adapter/quota"
 	"goodkind.io/clyde/internal/adapter/resolver"
 	"goodkind.io/clyde/internal/adapter/retry"
+	"goodkind.io/clyde/internal/authprofile"
 	"goodkind.io/clyde/internal/clock"
 	"goodkind.io/clyde/internal/clydeingress"
 	"goodkind.io/clyde/internal/mitm/capture"
@@ -272,6 +273,20 @@ func (p *Provider) openStream(
 
 		var upstream *UpstreamError
 		if !errors.As(err, &upstream) {
+			return nil, err
+		}
+
+		if upstream.Status == http.StatusTooManyRequests &&
+			authprofile.HasFallbackProfileFromContext(ctx) {
+			slog.DebugContext(
+				ctx,
+				"adapter.antigravity.stream_retry_yielded_to_fallback",
+				"status",
+				upstream.Status,
+				"code",
+				upstream.Code,
+			)
+
 			return nil, err
 		}
 

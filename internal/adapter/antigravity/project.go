@@ -220,10 +220,13 @@ func (manager *ProjectManager) Project(ctx context.Context, credential Credentia
 	}
 
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
-		return manager.failed(
-			ctx,
-			fmt.Errorf("%w: HTTP %d", errLoadCodeAssistStatus, response.StatusCode),
+		upstream := ParseUpstreamErrorWithHeaders(
+			response.StatusCode,
+			responseBody,
+			response.Header,
 		)
+
+		return manager.failed(ctx, fmt.Errorf("%w: %w", errLoadCodeAssistStatus, upstream))
 	}
 
 	var result loadCodeAssistResponse
