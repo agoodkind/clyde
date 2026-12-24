@@ -161,11 +161,14 @@ func AppendTextItem(body []byte, text string) ([]byte, error) {
 		Content: []ResponsesContentPart{
 			{Type: "output_text", Text: text, Refusal: "", Annotations: nil},
 		},
-		Summary:   nil,
-		CallID:    "",
-		Namespace: "",
-		Name:      "",
-		Arguments: "",
+		Summary:         nil,
+		CallID:          "",
+		Namespace:       "",
+		Name:            "",
+		Arguments:       "",
+		Execution:       "",
+		Input:           "",
+		SearchArguments: nil,
 	}
 	synthetic, err := writeResponseFeedbackEvents(item, outputIndex, maxSequence+1)
 	if err != nil {

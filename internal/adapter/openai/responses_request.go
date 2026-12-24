@@ -160,6 +160,7 @@ type ResponsesRequest struct {
 	N                    *int              `json:"n,omitempty"`
 	Stop                 json.RawMessage   `json:"stop,omitempty"`
 	Fields               ResponsesFieldSet `json:"-"`
+	DiscoveredTools      []json.RawMessage `json:"-"`
 	// Tools stays raw at this edge because the Responses tools array mixes
 	// client-owned function tools with OpenAI built-ins (web_search,
 	// file_search, computer_use, mcp) and public custom tools whose full

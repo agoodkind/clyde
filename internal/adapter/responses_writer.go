@@ -88,20 +88,11 @@ type responsesStreamReasoningItem struct {
 }
 
 func (r responsesStreamReasoningItem) outputItem() adapteropenai.ResponsesOutputItem {
-	return adapteropenai.ResponsesOutputItem{
-		Type:    "reasoning",
-		ID:      r.itemID,
-		Status:  r.status,
-		Role:    "",
-		Content: nil,
-		Summary: []adapteropenai.ResponsesSummaryPart{
-			{Type: "summary_text", Text: r.text},
-		},
-		CallID:    "",
-		Namespace: "",
-		Name:      "",
-		Arguments: "",
-	}
+	return adapteropenai.NewResponsesReasoningItem(
+		r.itemID,
+		r.status,
+		[]adapteropenai.ResponsesSummaryPart{{Type: "summary_text", Text: r.text}},
+	)
 }
 
 // startNextReasoningItem saves the previous segment before starting another.
@@ -402,18 +393,11 @@ func (p *responsesStreamWriter) openReasoning() error {
 	p.reasoningOutputIndex = p.nextOutputIndex
 	p.reasoningStatus = adapteropenai.ResponsesOutputItemStatusInProgress
 	p.nextOutputIndex++
-	item := adapteropenai.ResponsesOutputItem{
-		Type:      "reasoning",
-		ID:        p.reasoningItemID,
-		Status:    p.reasoningStatus,
-		Role:      "",
-		Content:   nil,
-		Summary:   []adapteropenai.ResponsesSummaryPart{},
-		CallID:    "",
-		Namespace: "",
-		Name:      "",
-		Arguments: "",
-	}
+	item := adapteropenai.NewResponsesReasoningItem(
+		p.reasoningItemID,
+		p.reasoningStatus,
+		[]adapteropenai.ResponsesSummaryPart{},
+	)
 	if err := p.emitOutputItem(
 		adapteropenai.ResponsesEventOutputItemAdded,
 		p.reasoningOutputIndex,
@@ -454,18 +438,11 @@ func (p *responsesStreamWriter) closeReasoning(
 		return err
 	}
 
-	item := adapteropenai.ResponsesOutputItem{
-		Type:      "reasoning",
-		ID:        p.reasoningItemID,
-		Status:    p.reasoningStatus,
-		Role:      "",
-		Content:   nil,
-		Summary:   []adapteropenai.ResponsesSummaryPart{{Type: "summary_text", Text: full}},
-		CallID:    "",
-		Namespace: "",
-		Name:      "",
-		Arguments: "",
-	}
+	item := adapteropenai.NewResponsesReasoningItem(
+		p.reasoningItemID,
+		p.reasoningStatus,
+		[]adapteropenai.ResponsesSummaryPart{{Type: "summary_text", Text: full}},
+	)
 
 	return p.emitOutputItem(
 		adapteropenai.ResponsesEventOutputItemDone,
@@ -543,18 +520,11 @@ func (p *responsesStreamWriter) openMessage() error {
 	p.messageOutputIndex = p.nextOutputIndex
 	p.messageStatus = adapteropenai.ResponsesOutputItemStatusInProgress
 	p.nextOutputIndex++
-	skeleton := adapteropenai.ResponsesOutputItem{
-		Type:      "message",
-		ID:        p.messageItemID,
-		Status:    adapteropenai.ResponsesOutputItemStatusInProgress,
-		Role:      "assistant",
-		Content:   []adapteropenai.ResponsesContentPart{},
-		Summary:   nil,
-		CallID:    "",
-		Namespace: "",
-		Name:      "",
-		Arguments: "",
-	}
+	skeleton := adapteropenai.NewResponsesMessageItem(
+		p.messageItemID,
+		adapteropenai.ResponsesOutputItemStatusInProgress,
+		[]adapteropenai.ResponsesContentPart{},
+	)
 	if err := p.emitOutputItem(
 		adapteropenai.ResponsesEventOutputItemAdded,
 		p.messageOutputIndex,
@@ -653,18 +623,7 @@ func (p *responsesStreamWriter) closeMessage(status adapteropenai.ResponsesOutpu
 		content = append(content, part)
 	}
 
-	item := adapteropenai.ResponsesOutputItem{
-		Type:      "message",
-		ID:        p.messageItemID,
-		Status:    p.messageStatus,
-		Role:      "assistant",
-		Content:   content,
-		Summary:   nil,
-		CallID:    "",
-		Namespace: "",
-		Name:      "",
-		Arguments: "",
-	}
+	item := adapteropenai.NewResponsesMessageItem(p.messageItemID, p.messageStatus, content)
 
 	return p.emitOutputItem(adapteropenai.ResponsesEventOutputItemDone, p.messageOutputIndex, item)
 }
@@ -680,19 +639,19 @@ func (p *responsesStreamWriter) handleToolCalls(toolCalls []adapteropenai.ToolCa
 		}
 
 		state, isNew := p.getOrCreateTool(tc)
-		if isNew {
-			item := adapteropenai.ResponsesOutputItem{
-				Type:      responseFunctionCall,
-				ID:        state.itemID,
-				Status:    adapteropenai.ResponsesOutputItemStatusInProgress,
-				Role:      "",
-				Content:   nil,
-				Summary:   nil,
-				CallID:    state.callID,
-				Namespace: "",
-				Name:      state.name,
-				Arguments: "",
-			}
+		if !isNew && tc.Function.Name != "" {
+			state.name = tc.Function.Name
+		}
+
+		kind := p.echo.ProjectedKind(state.name)
+		if isNew && kind == adapteropenai.ProjectedToolKindFunction {
+			item := adapteropenai.NewResponsesFunctionCallItem(
+				state.itemID,
+				state.callID,
+				state.name,
+				"",
+				adapteropenai.ResponsesOutputItemStatusInProgress,
+			)
 			if err := p.emitOutputItem(
 				adapteropenai.ResponsesEventOutputItemAdded,
 				state.outputIndex,
@@ -702,26 +661,22 @@ func (p *responsesStreamWriter) handleToolCalls(toolCalls []adapteropenai.ToolCa
 			}
 		}
 
-		if !isNew {
-			if tc.Function.Name != "" {
-				state.name = tc.Function.Name
-			}
-		}
-
 		if tc.Function.Arguments != "" {
 			state.args.WriteString(tc.Function.Arguments)
-			evt := adapteropenai.ResponsesFunctionArgsDeltaEvent{
-				Type:           adapteropenai.ResponsesEventFunctionArgsDelta,
-				ItemID:         state.itemID,
-				OutputIndex:    state.outputIndex,
-				Delta:          tc.Function.Arguments,
-				SequenceNumber: p.nextSeq(),
-			}
-			if err := p.marshalSend(
-				adapteropenai.ResponsesEventFunctionArgsDelta,
-				evt,
-			); err != nil {
-				return err
+			if kind == adapteropenai.ProjectedToolKindFunction {
+				evt := adapteropenai.ResponsesFunctionArgsDeltaEvent{
+					Type:           adapteropenai.ResponsesEventFunctionArgsDelta,
+					ItemID:         state.itemID,
+					OutputIndex:    state.outputIndex,
+					Delta:          tc.Function.Arguments,
+					SequenceNumber: p.nextSeq(),
+				}
+				if err := p.marshalSend(
+					adapteropenai.ResponsesEventFunctionArgsDelta,
+					evt,
+				); err != nil {
+					return err
+				}
 			}
 		}
 	}
@@ -756,35 +711,36 @@ func (p *responsesStreamWriter) closeTools(status adapteropenai.ResponsesOutputI
 	for _, idx := range p.toolOrder {
 		state := p.toolStates[idx]
 		args := state.args.String()
-		var function adapteropenai.ResponsesOutputItem
-		function.Type = responseFunctionCall
-		function.Name = state.name
-		p.echo.RestoreFunction(&function)
+		kind := p.echo.ProjectedKind(state.name)
+		if kind == adapteropenai.ProjectedToolKindFunction {
+			var function adapteropenai.ResponsesOutputItem
+			function.Type = responseFunctionCall
+			function.Name = state.name
+			p.echo.RestoreFunction(&function)
 
-		done := adapteropenai.ResponsesFunctionArgsDoneEvent{
-			Type:           adapteropenai.ResponsesEventFunctionArgsDone,
-			ItemID:         state.itemID,
-			OutputIndex:    state.outputIndex,
-			Name:           function.Name,
-			Arguments:      args,
-			SequenceNumber: p.nextSeq(),
-		}
-		if err := p.marshalSend(adapteropenai.ResponsesEventFunctionArgsDone, done); err != nil {
-			return err
+			done := adapteropenai.ResponsesFunctionArgsDoneEvent{
+				Type:           adapteropenai.ResponsesEventFunctionArgsDone,
+				ItemID:         state.itemID,
+				OutputIndex:    state.outputIndex,
+				Name:           function.Name,
+				Arguments:      args,
+				SequenceNumber: p.nextSeq(),
+			}
+			if err := p.marshalSend(
+				adapteropenai.ResponsesEventFunctionArgsDone,
+				done,
+			); err != nil {
+				return err
+			}
 		}
 
-		item := adapteropenai.ResponsesOutputItem{
-			Type:      responseFunctionCall,
-			ID:        state.itemID,
-			Status:    status,
-			Role:      "",
-			Content:   nil,
-			Summary:   nil,
-			CallID:    state.callID,
-			Namespace: "",
-			Name:      state.name,
-			Arguments: args,
-		}
+		item := adapteropenai.NewResponsesFunctionCallItem(
+			state.itemID,
+			state.callID,
+			state.name,
+			args,
+			status,
+		)
 		if err := p.emitOutputItem(
 			adapteropenai.ResponsesEventOutputItemDone,
 			state.outputIndex,
@@ -878,18 +834,11 @@ func (p *responsesStreamWriter) orderedOutput() []adapteropenai.ResponsesOutputI
 			content = append(content, responsesContentPart(state.kind, state.text.String()))
 		}
 
-		output[p.messageOutputIndex] = adapteropenai.ResponsesOutputItem{
-			Type:      "message",
-			ID:        p.messageItemID,
-			Status:    p.messageStatus,
-			Role:      "assistant",
-			Content:   content,
-			Summary:   nil,
-			CallID:    "",
-			Namespace: "",
-			Name:      "",
-			Arguments: "",
-		}
+		output[p.messageOutputIndex] = adapteropenai.NewResponsesMessageItem(
+			p.messageItemID,
+			p.messageStatus,
+			content,
+		)
 	}
 
 	for _, reasoning := range p.completedReasoning {
@@ -908,18 +857,13 @@ func (p *responsesStreamWriter) orderedOutput() []adapteropenai.ResponsesOutputI
 
 	for _, index := range p.toolOrder {
 		state := p.toolStates[index]
-		output[state.outputIndex] = adapteropenai.ResponsesOutputItem{
-			Type:      responseFunctionCall,
-			ID:        state.itemID,
-			Status:    state.status,
-			Role:      "",
-			Content:   nil,
-			Summary:   nil,
-			CallID:    state.callID,
-			Namespace: "",
-			Name:      state.name,
-			Arguments: state.args.String(),
-		}
+		output[state.outputIndex] = adapteropenai.NewResponsesFunctionCallItem(
+			state.itemID,
+			state.callID,
+			state.name,
+			state.args.String(),
+			state.status,
+		)
 	}
 
 	return output
@@ -967,18 +911,11 @@ func (r *collectedReasoning) appendDelta(
 
 	return append(
 		output,
-		adapteropenai.ResponsesOutputItem{
-			Type:      "reasoning",
-			ID:        itemID,
-			Status:    itemStatus,
-			Role:      "",
-			Content:   nil,
-			Summary:   []adapteropenai.ResponsesSummaryPart{{Type: "summary_text", Text: text}},
-			CallID:    "",
-			Namespace: "",
-			Name:      "",
-			Arguments: "",
-		},
+		adapteropenai.NewResponsesReasoningItem(
+			itemID,
+			itemStatus,
+			[]adapteropenai.ResponsesSummaryPart{{Type: "summary_text", Text: text}},
+		),
 	)
 }
 
@@ -1044,18 +981,13 @@ func responsesOutputFromEvents(
 					toolIndexes[toolCall.Index] = outputIndex
 					output = append(
 						output,
-						adapteropenai.ResponsesOutputItem{
-							Type:      responseFunctionCall,
-							ID:        "fc_" + base + "_" + strconv.Itoa(toolCall.Index),
-							Status:    itemStatus,
-							Role:      "",
-							Content:   nil,
-							Summary:   nil,
-							CallID:    adapteropenai.ResponsesCallID(base, toolCall),
-							Namespace: "",
-							Name:      toolCall.Function.Name,
-							Arguments: toolCall.Function.Arguments,
-						},
+						adapteropenai.NewResponsesFunctionCallItem(
+							"fc_"+base+"_"+strconv.Itoa(toolCall.Index),
+							adapteropenai.ResponsesCallID(base, toolCall),
+							toolCall.Function.Name,
+							toolCall.Function.Arguments,
+							itemStatus,
+						),
 					)
 					continue
 				}
@@ -1089,18 +1021,11 @@ func appendCollectedMessagePart(
 		messageIndex = len(output)
 		output = append(
 			output,
-			adapteropenai.ResponsesOutputItem{
-				Type:      "message",
-				ID:        "msg_" + base,
-				Status:    status,
-				Role:      "assistant",
-				Content:   []adapteropenai.ResponsesContentPart{},
-				Summary:   nil,
-				CallID:    "",
-				Namespace: "",
-				Name:      "",
-				Arguments: "",
-			},
+			adapteropenai.NewResponsesMessageItem(
+				"msg_"+base,
+				status,
+				[]adapteropenai.ResponsesContentPart{},
+			),
 		)
 	}
 

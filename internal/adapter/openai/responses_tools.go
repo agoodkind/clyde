@@ -1,6 +1,7 @@
 package openai
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
@@ -22,10 +23,59 @@ const responsesToolLabelMalformed = "malformed"
 // values.
 const responsesToolLabelUnsupported = "unsupported"
 
+const (
+	// ResponsesInputTypeToolSearchCall is the Responses input item type for a
+	// client-executed tool discovery invocation.
+	ResponsesInputTypeToolSearchCall = "tool_search_call"
+	// ResponsesInputTypeToolSearchOutput is the Responses input item type for
+	// client-executed tool discovery results.
+	ResponsesInputTypeToolSearchOutput = "tool_search_output"
+	// ResponsesInputTypeCustomToolCall is the Responses input item type for a
+	// freeform custom tool invocation.
+	ResponsesInputTypeCustomToolCall = "custom_tool_call"
+	// ResponsesInputTypeCustomToolCallOutput is the Responses input item type
+	// for a freeform custom tool result.
+	ResponsesInputTypeCustomToolCallOutput = "custom_tool_call_output"
+
+	responsesToolTypeToolSearch  = "tool_search"
+	responsesToolExecutionClient = "client"
+	responsesToolSearchName      = "tool_search"
+)
+
+// ProjectedToolKind identifies which Responses wire item shape a projected
+// provider function tool must restore to when the model invokes it.
+type ProjectedToolKind int
+
+const (
+	// ProjectedToolKindFunction restores to a Responses function_call item.
+	ProjectedToolKindFunction ProjectedToolKind = iota
+	// ProjectedToolKindCustom restores to a Responses custom_tool_call item.
+	ProjectedToolKindCustom
+	// ProjectedToolKindToolSearch restores to a Responses tool_search_call item.
+	ProjectedToolKindToolSearch
+)
+
+// customToolInputSchema is the JSON Schema used when projecting a freeform
+// Responses `type: "custom"` tool into a provider-compatible function tool.
+var customToolInputSchema = json.RawMessage(
+	`{"type":"object","properties":{"input":{"type":"string",` +
+		`"description":"Raw tool input payload."}},` +
+		`"required":["input"],"additionalProperties":false}`,
+)
+
+// defaultToolSearchSchema is the fallback JSON Schema used when a client
+// `type: "tool_search"` tool omits an explicit parameters schema.
+var defaultToolSearchSchema = json.RawMessage(
+	`{"type":"object","properties":{"query":{"type":"string",` +
+		`"description":"Search query for deferred tools."},` +
+		`"limit":{"type":"number","description":"Maximum number of tools to return."}},` +
+		`"required":["query"],"additionalProperties":false}`,
+)
+
 // knownDroppableToolTypes is the set of recognized OpenAI Responses built-in
-// and custom tool kinds Clyde drops when projecting to a chat-completions
-// provider. Only these stable discriminators are safe to report verbatim in
-// a dropped-tool warning label; any other type clamps to "unsupported".
+// tool kinds Clyde drops when projecting to a chat-completions provider. Only
+// these stable discriminators are safe to report verbatim in a dropped-tool
+// warning label; any other type clamps to "unsupported".
 var knownDroppableToolTypes = map[string]bool{
 	"web_search":           true,
 	"web_search_preview":   true,
@@ -36,7 +86,7 @@ var knownDroppableToolTypes = map[string]bool{
 	"image_generation":     true,
 	"local_shell":          true,
 	"mcp":                  true,
-	"custom":               true,
+	"tool_search":          true,
 }
 
 // responsesToolEnvelope is the lenient view of one Responses `tools`
@@ -49,26 +99,63 @@ var knownDroppableToolTypes = map[string]bool{
 type responsesToolEnvelope struct {
 	Tools       []json.RawMessage   `json:"tools"`
 	Type        string              `json:"type"`
+	Execution   string              `json:"execution"`
 	Function    *ToolFunctionSchema `json:"function"`
 	Name        string              `json:"name"`
 	Description string              `json:"description"`
 	Parameters  json.RawMessage     `json:"parameters"`
 	InputSchema json.RawMessage     `json:"input_schema"`
+	Format      json.RawMessage     `json:"format"`
 	Strict      *bool               `json:"strict"`
 }
 
 // SplitResponsesTools leniently parses a Responses `tools` array. It keeps
-// function tools as typed Tool values (client-owned functions) and reports
-// the tool `type` label of every entry it drops (built-in / custom tools
-// Clyde cannot project to a chat-completions provider), so the caller can
-// forward the function tools and warn about the dropped ones. A nil or
-// empty raw yields (nil, nil). Malformed entries are dropped and reported
-// with the label "malformed".
+// function, custom, namespace, and client tool_search tools as typed Tool
+// values and reports the tool `type` label of every entry it drops (server
+// built-ins Clyde cannot project to a chat-completions provider), so the
+// caller can forward the projected tools and warn about the dropped ones.
+// A nil or empty raw yields (nil, nil). Malformed entries are dropped and
+// reported with the label "malformed".
 func SplitResponsesTools(raw json.RawMessage) (functionTools []Tool, droppedTypes []string) {
 	return splitTools(raw, nil)
 }
 
+// SplitResponsesToolsWithDiscovered parses top-level Responses `tools` and
+// merges any tools returned by earlier client `tool_search_output` items,
+// deduplicating by projected function name while preserving declaration order.
+func SplitResponsesToolsWithDiscovered(
+	raw json.RawMessage,
+	discovered []json.RawMessage,
+) ([]Tool, []string) {
+	return splitToolsWithDiscovered(raw, discovered, nil)
+}
+
+// ExtractDiscoveredToolsFromInput scans a raw Responses `input` JSON array
+// and returns the raw `tools` arrays from every `tool_search_output` item.
+func ExtractDiscoveredToolsFromInput(inputRaw json.RawMessage) []json.RawMessage {
+	trimmed := bytes.TrimSpace(inputRaw)
+	if len(trimmed) == 0 || trimmed[0] != '[' {
+		return nil
+	}
+
+	var items []ResponsesInputMessage
+	if err := json.Unmarshal(trimmed, &items); err != nil {
+		return nil
+	}
+
+	var discovered []json.RawMessage
+
+	for _, item := range items {
+		if item.Type == ResponsesInputTypeToolSearchOutput && len(bytes.TrimSpace(item.Tools)) > 0 {
+			discovered = append(discovered, item.Tools)
+		}
+	}
+
+	return discovered
+}
+
 type qualifiedFunction struct {
+	kind      ProjectedToolKind
 	namespace string
 	name      string
 }
@@ -82,6 +169,36 @@ func ProjectFunctionName(namespace, name string) string {
 	digest := sha256.Sum256([]byte(namespace + "\x00" + name))
 
 	return fmt.Sprintf("ns_%x_%.40s", digest[:10], name)
+}
+
+func splitToolsWithDiscovered(
+	raw json.RawMessage,
+	discovered []json.RawMessage,
+	names map[string]qualifiedFunction,
+) ([]Tool, []string) {
+	tools, dropped := splitTools(raw, names)
+	if len(discovered) == 0 {
+		return tools, dropped
+	}
+
+	seen := make(map[string]bool, len(tools))
+	for _, tool := range tools {
+		seen[tool.Function.Name] = true
+	}
+
+	for _, batch := range discovered {
+		extra, _ := splitTools(batch, names)
+		for _, tool := range extra {
+			if seen[tool.Function.Name] {
+				continue
+			}
+
+			seen[tool.Function.Name] = true
+			tools = append(tools, tool)
+		}
+	}
+
+	return tools, dropped
 }
 
 func splitTools(
@@ -116,6 +233,27 @@ func splitTools(
 			continue
 		}
 
+		if env.Type == responsesToolTypeToolSearch {
+			if env.Execution != "" && env.Execution != responsesToolExecutionClient {
+				droppedTypes = append(droppedTypes, droppedToolLabel(env))
+				continue
+			}
+
+			functionTools = append(functionTools, toolSearchFromEnvelope(env, names))
+			continue
+		}
+
+		if env.Type == string(openAIToolWireTypeCustom) {
+			tool, ok := customToolFromEnvelope(env, "", "", names)
+			if !ok {
+				droppedTypes = append(droppedTypes, responsesToolLabelMalformed)
+				continue
+			}
+
+			functionTools = append(functionTools, tool)
+			continue
+		}
+
 		if envelopeIsFunctionTool(env) {
 			functionTools = append(functionTools, toolFromEnvelope(env))
 			continue
@@ -131,8 +269,8 @@ func splitTools(
 // function tool. An entry qualifies when its type is "function", when it
 // carries a nested function object, or when it carries a top-level name
 // plus a parameters or input_schema schema and no non-function type. Any
-// other entry (web_search, file_search, computer_use, mcp, custom) is a
-// built-in or custom tool the chat-completions projection drops.
+// other entry (web_search, file_search, computer_use, mcp) is a server
+// built-in tool the chat-completions projection drops.
 func envelopeIsFunctionTool(env responsesToolEnvelope) bool {
 	if env.Type == string(openAIToolWireTypeFunction) {
 		return true
@@ -178,9 +316,102 @@ func toolFromEnvelope(env responsesToolEnvelope) Tool {
 	}
 }
 
+func toolSearchFromEnvelope(
+	env responsesToolEnvelope,
+	names map[string]qualifiedFunction,
+) Tool {
+	parameters := env.Parameters
+	if len(bytes.TrimSpace(parameters)) == 0 {
+		parameters = defaultToolSearchSchema
+	}
+
+	if names != nil {
+		names[responsesToolSearchName] = qualifiedFunction{
+			kind:      ProjectedToolKindToolSearch,
+			namespace: "",
+			name:      responsesToolSearchName,
+		}
+	}
+
+	return Tool{
+		Type: string(openAIToolWireTypeFunction),
+		Function: ToolFunctionSchema{
+			Name:        responsesToolSearchName,
+			Description: env.Description,
+			Parameters:  parameters,
+			Strict:      nil,
+		},
+		Format: nil,
+	}
+}
+
+func customToolFromEnvelope(
+	env responsesToolEnvelope,
+	namespace string,
+	namespaceDesc string,
+	names map[string]qualifiedFunction,
+) (Tool, bool) {
+	if env.Name == "" {
+		var zero Tool
+
+		return zero, false
+	}
+
+	projectedName := ProjectFunctionName(namespace, env.Name)
+	description := strings.TrimSpace(namespaceDesc + " " + env.Description)
+
+	parameters := env.Parameters
+	if len(parameters) == 0 {
+		parameters = env.InputSchema
+	}
+
+	// Anthropic-style `type: "custom"` carries a JSON schema and behaves as a
+	// normal function tool; OpenAI freeform `type: "custom"` carries no schema
+	// and uses `custom_tool_call` / `custom_tool_call_output` with raw text.
+	if len(bytes.TrimSpace(parameters)) > 0 {
+		if names != nil && namespace != "" {
+			names[projectedName] = qualifiedFunction{
+				kind:      ProjectedToolKindFunction,
+				namespace: namespace,
+				name:      env.Name,
+			}
+		}
+
+		return Tool{
+			Type: string(openAIToolWireTypeFunction),
+			Function: ToolFunctionSchema{
+				Name:        projectedName,
+				Description: description,
+				Parameters:  parameters,
+				Strict:      env.Strict,
+			},
+			Format: nil,
+		}, true
+	}
+
+	if names != nil {
+		names[projectedName] = qualifiedFunction{
+			kind:      ProjectedToolKindCustom,
+			namespace: namespace,
+			name:      env.Name,
+		}
+	}
+
+	return Tool{
+		Type: string(openAIToolWireTypeFunction),
+		Function: ToolFunctionSchema{
+			Name:        projectedName,
+			Description: description,
+			Parameters:  customToolInputSchema,
+			Strict:      nil,
+		},
+		Format: nil,
+	}, true
+}
+
 // droppedToolLabel returns the reported label for a dropped entry. It is the
 // entry's type value only when that value is a recognized tool kind (e.g.
-// "web_search", "custom"), "unsupported" when the type is present but not
+// "web_search", "tool_search"), "unsupported" when the type is present but not
 // recognized, or "unnamed" when the entry has no usable type discriminator.
 // Unrecognized types clamp to the fixed label so a compatibility warning
 // never carries an arbitrary client-supplied string.
@@ -215,6 +446,17 @@ func namespaceTools(
 			continue
 		}
 
+		if child.Type == string(openAIToolWireTypeCustom) {
+			tool, ok := customToolFromEnvelope(child, env.Name, env.Description, names)
+			if !ok {
+				dropped = append(dropped, responsesToolLabelMalformed)
+				continue
+			}
+
+			tools = append(tools, tool)
+			continue
+		}
+
 		if child.Type != string(openAIToolWireTypeFunction) {
 			dropped = append(dropped, droppedToolLabel(child))
 
@@ -234,7 +476,11 @@ func namespaceTools(
 			env.Description + " " + tool.Function.Description,
 		)
 		if names != nil {
-			names[tool.Function.Name] = qualifiedFunction{namespace: env.Name, name: name}
+			names[tool.Function.Name] = qualifiedFunction{
+				kind:      ProjectedToolKindFunction,
+				namespace: env.Name,
+				name:      name,
+			}
 		}
 
 		tools = append(tools, tool)
@@ -251,18 +497,112 @@ type ResponsesInputMessage struct {
 	Name      string          `json:"name"`
 	Namespace string          `json:"namespace"`
 	CallID    string          `json:"call_id"`
-	Arguments string          `json:"arguments"`
+	Execution string          `json:"execution"`
+	Arguments json.RawMessage `json:"arguments"`
+	Input     string          `json:"input"`
 	Output    json.RawMessage `json:"output"`
+	Tools     json.RawMessage `json:"tools"`
 }
 
-const assistantRole = "assistant"
+const (
+	assistantRole = "assistant"
+	toolRole      = "tool"
+)
+
+type customToolInputPayload struct {
+	Input string `json:"input"`
+}
+
+// ExtractCustomToolInput unwraps the projected `{"input": "..."}` JSON
+// arguments emitted by a provider for a freeform custom tool. When the
+// arguments are not a JSON object with an "input" string field, it falls
+// back to the raw arguments string.
+func ExtractCustomToolInput(arguments string) string {
+	var parsed customToolInputPayload
+	if err := json.Unmarshal([]byte(arguments), &parsed); err == nil && parsed.Input != "" {
+		return parsed.Input
+	}
+
+	var rawMap map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(arguments), &rawMap); err == nil {
+		if rawInput, ok := rawMap["input"]; ok {
+			var str string
+			if err := json.Unmarshal(rawInput, &str); err == nil {
+				return str
+			}
+		}
+	}
+
+	return arguments
+}
+
+// NormalizeToolSearchArguments converts provider function arguments into a
+// valid JSON object for a Responses `tool_search_call` item.
+func NormalizeToolSearchArguments(arguments string) json.RawMessage {
+	trimmed := bytes.TrimSpace([]byte(arguments))
+	if len(trimmed) > 0 && trimmed[0] == '{' && json.Valid(trimmed) {
+		return append(json.RawMessage(nil), trimmed...)
+	}
+
+	return json.RawMessage(`{}`)
+}
+
+func decodeArgumentsString(raw json.RawMessage) string {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 {
+		return ""
+	}
+
+	if trimmed[0] == '"' {
+		var unquoted string
+		if err := json.Unmarshal(trimmed, &unquoted); err == nil {
+			return unquoted
+		}
+	}
+
+	return string(trimmed)
+}
+
+func marshalCustomToolInput(input string) string {
+	encoded, err := json.Marshal(customToolInputPayload{Input: input})
+	if err != nil {
+		return "{}"
+	}
+
+	return string(encoded)
+}
+
+type toolSearchResultSummary struct {
+	LoadedTools []string `json:"loaded_tools"`
+}
+
+func summarizeToolSearchOutput(rawTools json.RawMessage) json.RawMessage {
+	tools, _ := splitTools(rawTools, nil)
+	loaded := make([]string, 0, len(tools))
+
+	for _, tool := range tools {
+		loaded = append(loaded, tool.Function.Name)
+	}
+
+	payload, err := json.Marshal(toolSearchResultSummary{LoadedTools: loaded})
+	if err != nil {
+		return json.RawMessage(`"{\"loaded_tools\":[]}"`)
+	}
+
+	quoted, err := json.Marshal(string(payload))
+	if err != nil {
+		return json.RawMessage(`"{\"loaded_tools\":[]}"`)
+	}
+
+	return quoted
+}
 
 // ToolMessage maps a tool call or result to Chat Completions.
 func (item ResponsesInputMessage) ToolMessage() (ChatMessage, bool) {
 	var message ChatMessage
 
-	switch {
-	case item.Type == string(responsesItemFunctionCall):
+	switch item.Type {
+	case string(responsesItemFunctionCall):
 		message.Role = assistantRole
 		message.ToolCalls = []ToolCall{
 			{
@@ -271,14 +611,48 @@ func (item ResponsesInputMessage) ToolMessage() (ChatMessage, bool) {
 				Type:  string(openAIToolWireTypeFunction),
 				Function: ToolCallFunction{
 					Name:      ProjectFunctionName(item.Namespace, item.Name),
-					Arguments: item.Arguments,
+					Arguments: decodeArgumentsString(item.Arguments),
 				},
 			},
 		}
-	case item.Type == "function_call_output":
-		message.Role = "tool"
+	case "function_call_output":
+		message.Role = toolRole
 		message.ToolCallID = item.CallID
 		message.Content = item.Output
+	case ResponsesInputTypeCustomToolCall:
+		message.Role = assistantRole
+		message.ToolCalls = []ToolCall{
+			{
+				Index: 0,
+				ID:    item.CallID,
+				Type:  string(openAIToolWireTypeFunction),
+				Function: ToolCallFunction{
+					Name:      ProjectFunctionName(item.Namespace, item.Name),
+					Arguments: marshalCustomToolInput(item.Input),
+				},
+			},
+		}
+	case ResponsesInputTypeCustomToolCallOutput:
+		message.Role = toolRole
+		message.ToolCallID = item.CallID
+		message.Content = item.Output
+	case ResponsesInputTypeToolSearchCall:
+		message.Role = assistantRole
+		message.ToolCalls = []ToolCall{
+			{
+				Index: 0,
+				ID:    item.CallID,
+				Type:  string(openAIToolWireTypeFunction),
+				Function: ToolCallFunction{
+					Name:      responsesToolSearchName,
+					Arguments: decodeArgumentsString(item.Arguments),
+				},
+			},
+		}
+	case ResponsesInputTypeToolSearchOutput:
+		message.Role = toolRole
+		message.ToolCallID = item.CallID
+		message.Content = summarizeToolSearchOutput(item.Tools)
 	default:
 		return message, false
 	}
