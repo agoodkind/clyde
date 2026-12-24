@@ -308,3 +308,99 @@ func TestSplitResponsesToolsUnnamedEntry(t *testing.T) {
 		t.Fatalf("dropped types = %v, want [unnamed]", droppedTypes)
 	}
 }
+
+func TestResponsesInputReasoningMessage(t *testing.T) {
+	t.Parallel()
+
+	t.Run(
+		"summary text",
+		func(t *testing.T) {
+			t.Parallel()
+
+			var item ResponsesInputMessage
+			raw := `{"type":"reasoning","summary":[{"type":"summary_text","text":"Check git status first."}]}`
+			if err := json.Unmarshal([]byte(raw), &item); err != nil {
+				t.Fatalf("unmarshal reasoning item: %v", err)
+			}
+
+			msg, ok := item.ReasoningMessage()
+			if !ok {
+				t.Fatal("ReasoningMessage() = false, want true")
+			}
+
+			if msg.Role != "assistant" || msg.Reasoning != "Check git status first." {
+				t.Fatalf(
+					"got (%q, %q), want (assistant, Check git status first.)",
+					msg.Role,
+					msg.Reasoning,
+				)
+			}
+		},
+	)
+
+	t.Run(
+		"prefers content over summary",
+		func(t *testing.T) {
+			t.Parallel()
+
+			var item ResponsesInputMessage
+			raw := `{"type":"reasoning","summary":[{"type":"summary_text","text":"Short summary"}],"content":[{"type":"reasoning_text","text":"Full reasoning step 1."},{"type":"text","text":"Full reasoning step 2."}]}`
+			if err := json.Unmarshal([]byte(raw), &item); err != nil {
+				t.Fatalf("unmarshal reasoning item: %v", err)
+			}
+
+			msg, ok := item.ReasoningMessage()
+			if !ok {
+				t.Fatal("ReasoningMessage() = false, want true")
+			}
+
+			want := "Full reasoning step 1.\n\nFull reasoning step 2."
+			if msg.Reasoning != want {
+				t.Fatalf("Reasoning = %q, want %q", msg.Reasoning, want)
+			}
+		},
+	)
+
+	t.Run(
+		"skips empty or encrypted-only reasoning",
+		func(t *testing.T) {
+			t.Parallel()
+
+			var item ResponsesInputMessage
+			raw := `{"type":"reasoning","summary":[],"encrypted_content":"opaque-blob"}`
+			if err := json.Unmarshal([]byte(raw), &item); err != nil {
+				t.Fatalf("unmarshal reasoning item: %v", err)
+			}
+
+			if _, ok := item.ReasoningMessage(); ok {
+				t.Fatal("ReasoningMessage() = true, want false for encrypted-only reasoning")
+			}
+		},
+	)
+}
+
+func TestExtractDiscoveredToolsFromInputIncludesAdditionalTools(t *testing.T) {
+	t.Parallel()
+
+	input := json.RawMessage(
+		`[
+		{"type":"additional_tools","role":"developer","tools":[{"type":"function","name":"extra_tool","parameters":{"type":"object"}}]},
+		{"type":"tool_search_output","call_id":"call_1","tools":[{"type":"custom","name":"apply_patch"}]}
+	]`,
+	)
+
+	discovered := ExtractDiscoveredToolsFromInput(input)
+	if len(discovered) != 2 {
+		t.Fatalf("discovered batches = %d, want 2", len(discovered))
+	}
+
+	tools, dropped := SplitResponsesToolsWithDiscovered(nil, discovered)
+	if len(dropped) != 0 {
+		t.Fatalf("dropped = %v, want none", dropped)
+	}
+
+	if len(tools) != 2 || tools[0].Function.Name != "extra_tool" ||
+		tools[1].Function.Name != "apply_patch" {
+		t.Fatalf("tools = %+v, want [extra_tool apply_patch]", tools)
+	}
+}

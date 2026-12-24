@@ -80,6 +80,40 @@ func TestResponsesReplaysToolSignaturesAcrossRounds(t *testing.T) {
 	}
 }
 
+func TestResponsesReplaysToolSignaturesForCustomAndToolSearch(t *testing.T) {
+	probe := responsesReplayProbe{store: testReplyStore(t), listener: "openai", stream: true}
+	parts := `{"functionCall":{"name":"apply_patch","args":{"input": "*** Begin Patch\n<tag>&val\n*** End Patch"}},"thoughtSignature":"sig-apply-patch"},` +
+		`{"functionCall":{"name":"tool_search","args":{"query": "tack", "limit": 2}},"thoughtSignature":"sig-tool-search"}`
+
+	first, _ := probe.post(t, "custom-thread", "", parts)
+	if len(first) != 2 ||
+		first[0].Type != openai.ResponsesInputTypeCustomToolCall ||
+		first[1].Type != openai.ResponsesInputTypeToolSearchCall {
+		t.Fatalf("unexpected first turn output: %+v", first)
+	}
+
+	// Simulate Codex re-serializing tool_search_call arguments with sorted keys and no spaces.
+	history := fmt.Sprintf(
+		`,{"type":"custom_tool_call","call_id":%q,"name":"apply_patch","input":"*** Begin Patch\n<tag>&val\n*** End Patch"}`+
+			`,{"type":"tool_search_call","call_id":%q,"execution":"client","arguments":{"limit":2,"query":"tack"}}`+
+			`,{"type":"custom_tool_call_output","call_id":%q,"output":"Success."}`+
+			`,{"type":"tool_search_output","call_id":%q,"status":"completed","execution":"client","tools":[]}`,
+		first[0].CallID,
+		first[1].CallID,
+		first[0].CallID,
+		first[1].CallID,
+	)
+
+	_, wire := probe.post(t, "custom-thread", history, `{"text":"done"}`)
+	want := []signedReplayCall{
+		{first[0].CallID, "sig-apply-patch"},
+		{first[1].CallID, "sig-tool-search"},
+	}
+	if !slices.Equal(wire.calls, want) {
+		t.Fatalf("replayed signatures = %+v, want %+v", wire.calls, want)
+	}
+}
+
 func TestResponsesWithholdsSignaturesForUnmatchedCalls(t *testing.T) {
 	probe := responsesReplayProbe{store: testReplyStore(t), listener: "openai", stream: true}
 	output, _ := probe.post(t, "source", "", lookupParts("signature-two"))
@@ -121,8 +155,9 @@ func TestResponsesWithholdsSignaturesForUnmatchedCalls(t *testing.T) {
 				}
 
 				for _, call := range wire.calls {
-					if call.signature != "" {
-						t.Fatal("an unmatched reply reused a stored signature")
+					if call.signature != "" &&
+						call.signature != "skip_thought_signature_validator" {
+						t.Fatalf("an unmatched reply reused a stored signature: %q", call.signature)
 					}
 				}
 			},
@@ -162,8 +197,12 @@ func TestResponsesRejectsForeignAndAmbiguousSignatures(t *testing.T) {
 		client := probe
 		client.store = store
 		_, wire := client.post(t, "", history, `{"text":"done"}`)
-		if len(wire.calls) != 1 || wire.calls[0].signature != "" {
-			t.Fatal("expected one unsigned tool call")
+		if len(wire.calls) != 1 ||
+			wire.calls[0].signature != "skip_thought_signature_validator" {
+			t.Fatalf(
+				"expected validator-bypass sentinel on unmatched tool call, got %+v",
+				wire.calls,
+			)
 		}
 	}
 
@@ -225,10 +264,23 @@ func replayWithResults(t *testing.T, output []openai.ResponsesOutputItem) string
 	}
 
 	for _, item := range output {
-		if item.Type == "function_call" {
+		switch item.Type {
+		case "function_call":
 			fmt.Fprintf(
 				&history,
 				`,{"type":"function_call_output","call_id":%q,"output":"ok"}`,
+				item.CallID,
+			)
+		case openai.ResponsesInputTypeCustomToolCall:
+			fmt.Fprintf(
+				&history,
+				`,{"type":"custom_tool_call_output","call_id":%q,"output":"Success."}`,
+				item.CallID,
+			)
+		case openai.ResponsesInputTypeToolSearchCall:
+			fmt.Fprintf(
+				&history,
+				`,{"type":"tool_search_output","call_id":%q,"status":"completed","execution":"client","tools":[]}`,
 				item.CallID,
 			)
 		}
@@ -277,7 +329,9 @@ func (p responsesReplayProbe) exchange(
 	payload := fmt.Sprintf(
 		`{"model":"gemini-fixture","stream":%t,
 		"tools":[{"type":"namespace","name":"files","tools":[{"type":"function","name":"lookup"}]},
-			{"type":"function","name":"check"}],
+			{"type":"function","name":"check"},
+			{"type":"custom","name":"apply_patch","description":"Edit files"},
+			{"type":"tool_search","execution":"client","description":"Search tools"}],
 		"input":[{"role":"user","content":"check"}%s]}`,
 		p.stream,
 		history,
@@ -365,4 +419,133 @@ func observeReplay(t *testing.T, reader io.Reader) replayObservation {
 	}
 
 	return wire
+}
+
+func TestResponsesForwardsReasoningAdditionalToolsAndFlattenedToolChoice(t *testing.T) {
+	t.Parallel()
+
+	requests := make(chan string, 1)
+	srv := newAntigravityRoutingServer(
+		t,
+		http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			raw, err := io.ReadAll(r.Body)
+			if err != nil {
+				t.Errorf("read upstream body: %v", err)
+			}
+
+			requests <- string(raw)
+
+			w.Header().Set("Content-Type", "text/event-stream")
+			_, _ = io.WriteString(
+				w,
+				"data: "+
+					`{"response":{"candidates":[{"content":{"parts":[{"text":"done"}]},"finishReason":"STOP"}],`+
+					`"usageMetadata":{"promptTokenCount":3,"candidatesTokenCount":1,"totalTokenCount":4}}}`+"\n\n",
+			)
+		}),
+	)
+
+	payload := `{
+		"model":"gemini-fixture",
+		"stream":false,
+		"tools":[{"type":"custom","name":"apply_patch","description":"Edit files"}],
+		"tool_choice":{"type":"custom","name":"apply_patch"},
+		"input":[
+			{"role":"user","content":"start"},
+			{"type":"additional_tools","role":"developer","tools":[{"type":"function","name":"extra_tool","parameters":{"type":"object"}}]},
+			{"type":"reasoning","summary":[{"type":"summary_text","text":"Check git status first."}]},
+			{"type":"custom_tool_call","call_id":"call_1","name":"apply_patch","input":"*** Begin Patch\n*** End Patch"},
+			{"type":"custom_tool_call_output","call_id":"call_1","output":"ok"}
+		]
+	}`
+
+	req := httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(payload))
+	req.Header.Set("Content-Type", "application/json")
+	req = req.WithContext(context.WithValue(req.Context(), ingressLabelKey{}, "openai"))
+	rec := httptest.NewRecorder()
+	srv.mux.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200: %s", rec.Code, rec.Body.String())
+	}
+
+	raw := <-requests
+	var body struct {
+		Request struct {
+			SystemInstruction *struct {
+				Parts []struct {
+					Text string `json:"text"`
+				} `json:"parts"`
+			} `json:"systemInstruction"`
+			Contents []struct {
+				Role  string `json:"role"`
+				Parts []struct {
+					Text         string `json:"text"`
+					FunctionCall *struct {
+						Name string `json:"name"`
+					} `json:"functionCall"`
+					Signature string `json:"thoughtSignature"`
+				} `json:"parts"`
+			} `json:"contents"`
+			Tools []struct {
+				Declarations []struct {
+					Name string `json:"name"`
+				} `json:"functionDeclarations"`
+			} `json:"tools"`
+			ToolConfig *struct {
+				Calling struct {
+					Mode  string   `json:"mode"`
+					Names []string `json:"allowedFunctionNames"`
+				} `json:"functionCallingConfig"`
+			} `json:"toolConfig"`
+		} `json:"request"`
+	}
+	if err := json.Unmarshal([]byte(raw), &body); err != nil {
+		t.Fatalf("decode upstream request: %v", err)
+	}
+
+	if body.Request.SystemInstruction != nil {
+		t.Fatalf(
+			"unexpected systemInstruction from additional_tools: %+v",
+			body.Request.SystemInstruction,
+		)
+	}
+
+	if len(body.Request.Contents) != 4 {
+		t.Fatalf("contents len = %d, want 4: %s", len(body.Request.Contents), raw)
+	}
+
+	if body.Request.Contents[1].Role != "model" ||
+		len(body.Request.Contents[1].Parts) != 1 ||
+		body.Request.Contents[1].Parts[0].Text != "Check git status first." {
+		t.Fatalf("reasoning content = %+v, want model text part", body.Request.Contents[1])
+	}
+
+	if body.Request.Contents[2].Parts[0].Signature != "skip_thought_signature_validator" {
+		t.Fatalf(
+			"tool call signature = %q, want skip_thought_signature_validator",
+			body.Request.Contents[2].Parts[0].Signature,
+		)
+	}
+
+	foundExtra := false
+
+	for _, group := range body.Request.Tools {
+		for _, decl := range group.Declarations {
+			if decl.Name == "extra_tool" {
+				foundExtra = true
+			}
+		}
+	}
+
+	if !foundExtra {
+		t.Fatalf("extra_tool from additional_tools missing in upstream tools: %s", raw)
+	}
+
+	if body.Request.ToolConfig == nil ||
+		body.Request.ToolConfig.Calling.Mode != "ANY" ||
+		len(body.Request.ToolConfig.Calling.Names) != 1 ||
+		body.Request.ToolConfig.Calling.Names[0] != "apply_patch" {
+		t.Fatalf("toolConfig = %+v, want ANY [apply_patch]", body.Request.ToolConfig)
+	}
 }

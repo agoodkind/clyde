@@ -820,7 +820,17 @@ func appendInputMessage(
 	messages []ChatMessage,
 	item adapteropenai.ResponsesInputMessage,
 ) ([]ChatMessage, error) {
+	if item.Type == adapteropenai.ResponsesInputTypeAdditionalTools {
+		return messages, nil
+	}
+
 	if message, ok := item.ToolMessage(); ok {
+		messages = append(messages, message)
+
+		return messages, nil
+	}
+
+	if message, ok := item.ReasoningMessage(); ok {
 		messages = append(messages, message)
 
 		return messages, nil

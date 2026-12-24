@@ -53,8 +53,7 @@ func (s *Server) streamResponses(
 	request, parseErr := adapteropenai.ReadResponsesRequest(
 		source,
 		func(item adapteropenai.ResponsesInputMessage) error {
-			if item.Type == adapteropenai.ResponsesInputTypeToolSearchOutput &&
-				len(item.Tools) > 0 {
+			if item.HasDiscoveredTools() {
 				discoveredTools = append(discoveredTools, item.Tools)
 			}
 

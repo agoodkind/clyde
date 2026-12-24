@@ -506,6 +506,54 @@ func (i ResponsesOutputItem) MarshalJSON() ([]byte, error) {
 	}
 }
 
+// UnmarshalJSON decodes any Responses output item shape, mapping object
+// `arguments` on `tool_search_call` items into SearchArguments.
+func (i *ResponsesOutputItem) UnmarshalJSON(data []byte) error {
+	type wire struct {
+		Namespace string                    `json:"namespace,omitempty"`
+		Type      string                    `json:"type"`
+		ID        string                    `json:"id"`
+		Status    ResponsesOutputItemStatus `json:"status,omitempty"`
+		Role      string                    `json:"role,omitempty"`
+		Content   []ResponsesContentPart    `json:"content,omitempty"`
+		Summary   []ResponsesSummaryPart    `json:"summary,omitempty"`
+		CallID    string                    `json:"call_id,omitempty"`
+		Name      string                    `json:"name,omitempty"`
+		Arguments json.RawMessage           `json:"arguments,omitempty"`
+		Execution string                    `json:"execution,omitempty"`
+		Input     string                    `json:"input,omitempty"`
+	}
+
+	var decoded wire
+	if err := json.Unmarshal(data, &decoded); err != nil {
+		return fmt.Errorf("unmarshal responses output item: %w", err)
+	}
+
+	i.Namespace = decoded.Namespace
+	i.Type = decoded.Type
+	i.ID = decoded.ID
+	i.Status = decoded.Status
+	i.Role = decoded.Role
+	i.Content = decoded.Content
+	i.Summary = decoded.Summary
+	i.CallID = decoded.CallID
+	i.Name = decoded.Name
+	i.Execution = decoded.Execution
+	i.Input = decoded.Input
+	i.Arguments = ""
+	i.SearchArguments = nil
+
+	if responsesOutputItemKind(decoded.Type) == responsesItemToolSearchCall {
+		i.SearchArguments = decoded.Arguments
+
+		return nil
+	}
+
+	i.Arguments = decodeArgumentsString(decoded.Arguments)
+
+	return nil
+}
+
 // marshalResponsesItemWire marshals one output item wire shape and wraps
 // any marshal error with the item type for context.
 func marshalResponsesItemWire(itemType string, wire responsesOutputItemWire) ([]byte, error) {
