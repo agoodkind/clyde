@@ -168,7 +168,17 @@ func (s *Server) executeAntigravityProvider(
 	)
 	defer release("antigravity.egress.done")
 
-	result, err := backend.Execute(egressCtx, resolved, writer)
+	result, err := s.executeWithProfileFailover(
+		egressCtx,
+		backend.ID(),
+		resolved.Model,
+		resolved.RequestID,
+		writer,
+		antigravityProviderAdapterError,
+		func(attemptCtx context.Context) (adapterprovider.Result, error) {
+			return backend.Execute(attemptCtx, resolved, writer)
+		},
+	)
 	if err != nil {
 		s.log.WarnContext(
 			egressCtx,

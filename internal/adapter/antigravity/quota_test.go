@@ -38,10 +38,10 @@ func scopedQuotaAuth(t *testing.T) *authprofile.ScopedAuth {
 				}), nil
 			},
 		},
-		PortLogins: map[int]map[authprofile.ProviderKey]authprofile.ProfileID{
-			11436: {"antigravity": "first"},
-			11437: {"antigravity": "second"},
-			11438: {"antigravity": "missing"},
+		PortLogins: map[int]map[authprofile.ProviderKey][]authprofile.ProfileID{
+			11436: {"antigravity": {"first"}},
+			11437: {"antigravity": {"second"}},
+			11438: {"antigravity": {"missing"}},
 		},
 	})
 	if err != nil {

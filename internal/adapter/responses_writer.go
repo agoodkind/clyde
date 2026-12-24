@@ -1177,4 +1177,8 @@ func (p *responsesStreamWriter) marshalSend(
 	return p.send(name, payload)
 }
 
+func (p *responsesStreamWriter) streamCommitted() bool {
+	return p != nil && p.began
+}
+
 var _ adapterprovider.EventWriter = (*responsesStreamWriter)(nil)

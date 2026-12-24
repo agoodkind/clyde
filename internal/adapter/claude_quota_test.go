@@ -38,10 +38,10 @@ func TestClaudeAccountQuota(t *testing.T) {
 				}), nil
 			},
 		},
-		PortLogins: map[int]map[authprofile.ProviderKey]authprofile.ProfileID{
-			work:     {"anthropic": "work"},
-			personal: {"anthropic": "personal"},
-			missing:  {"anthropic": "missing"},
+		PortLogins: map[int]map[authprofile.ProviderKey][]authprofile.ProfileID{
+			work:     {"anthropic": {"work"}},
+			personal: {"anthropic": {"personal"}},
+			missing:  {"anthropic": {"missing"}},
 		},
 	})
 	if err != nil {

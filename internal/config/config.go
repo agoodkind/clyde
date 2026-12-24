@@ -90,8 +90,12 @@ type AdapterConfig struct {
 	CursorIngressPort int `json:"cursorIngressPort,omitempty" toml:"cursor_ingress_port,omitempty"`
 	// Listeners declares named additional adapter listener ports. Each listener
 	// binds one port on Host, selects the openai or cursor ingress surface, and
-	// maps each exposed provider to one login profile ID.
+	// maps each exposed provider to one login profile ID or declared login pool.
 	Listeners map[string]AdapterListenerConfig `json:"listeners,omitempty" toml:"listeners,omitempty"`
+	// LoginPools declares named, ordered login profile pools per provider.
+	// Listener logins entries may reference a pool name wherever a single
+	// profile ID is accepted.
+	LoginPools map[string]AdapterLoginPoolConfig `json:"loginPools,omitempty" toml:"login_pools,omitempty"`
 	// SyntheticThinkingStyle selects the Cursor BYOK thinking display.
 	SyntheticThinkingStyle SyntheticThinkingStyle `json:"syntheticThinkingStyle,omitempty" toml:"synthetic_thinking_style,omitempty"`
 

@@ -105,6 +105,18 @@ func TestClassifyConfigChange(t *testing.T) {
 			},
 			RouteReload,
 		},
+		{
+			"adapter login pools",
+			func(c *Config) {
+				c.Adapter.LoginPools = map[string]AdapterLoginPoolConfig{
+					"gemini_primary": {
+						Provider: "antigravity",
+						Profiles: []string{"turnsandcolds", "default"},
+					},
+				}
+			},
+			RouteReload,
+		},
 	}
 	for _, tc := range cases {
 		t.Run(

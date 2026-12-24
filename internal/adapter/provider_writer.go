@@ -609,7 +609,19 @@ func (p *providerCollectorWriter) Flush() error {
 	return nil
 }
 
+func (p *providerCollectorWriter) resetForRetry() {
+	if p == nil {
+		return
+	}
+
+	p.events = nil
+}
+
 var _ adapterprovider.EventWriter = (*providerCollectorWriter)(nil)
+
+func (p *providerStreamWriter) streamCommitted() bool {
+	return p != nil && p.headersWritten
+}
 
 func (p *providerStreamWriter) createdUnix() int64 {
 	if p != nil && p.renderer != nil {

@@ -684,7 +684,8 @@ func startAdapter(
 	errCh chan<- error,
 	inheritedListeners map[string]net.Listener,
 ) (*adapter.Server, net.Listener, net.Listener, map[string]net.Listener, error) {
-	if _, err := buildPortLogins(cfg.Adapter.Listeners); err != nil {
+	dispatcher, err := newAuthDispatcherWithStateDir(cfg, log, config.DefaultStateDir())
+	if err != nil {
 		log.WarnContext(
 			ctx,
 			"daemon.adapter.port_logins_invalid",
@@ -703,7 +704,8 @@ func startAdapter(
 		ScratchDir:             ensureScratchDir,
 		RequestEvents:          stats.record,
 		RuntimeLogging:         adapter.NewRuntimeLogging(cfg.Logging),
-		GetAuth:                getAuth(cfg, log),
+		GetAuth:                authLookupFromDispatcher(dispatcher),
+		AuthDispatcher:         dispatcher,
 		RawResponsesCompaction: codexCompactionSplitter(cfg),
 		CaptureStore:           store,
 		ReplyStore:             replay.DefaultStore(),
@@ -869,6 +871,38 @@ func getAuthWithStateDir(
 	log *slog.Logger,
 	stateDir string,
 ) func(adapterresolver.ProviderID) adapterprovider.AuthLookup {
+	dispatcher, err := newAuthDispatcherWithStateDir(cfg, log, stateDir)
+	if err != nil {
+		return func(adapterresolver.ProviderID) adapterprovider.AuthLookup {
+			return nil
+		}
+	}
+
+	return authLookupFromDispatcher(dispatcher)
+}
+
+func authLookupFromDispatcher(
+	dispatcher *authprofile.Dispatcher,
+) func(adapterresolver.ProviderID) adapterprovider.AuthLookup {
+	return func(provider adapterresolver.ProviderID) adapterprovider.AuthLookup {
+		if dispatcher == nil {
+			return nil
+		}
+
+		scoped := dispatcher.ProviderAuth(authprofile.ProviderKey(provider.String()))
+		if scoped == nil {
+			return nil
+		}
+
+		return scoped
+	}
+}
+
+func newAuthDispatcherWithStateDir(
+	cfg *config.Config,
+	log *slog.Logger,
+	stateDir string,
+) (*authprofile.Dispatcher, error) {
 	loaders := map[authprofile.ProviderKey]authprofile.ProfileLoader{
 		authprofile.ProviderKey(adapterresolver.ProviderAnthropic): newAnthropicProfileLoader(
 			cfg.Adapter.Anthropic.OAuth,
@@ -886,7 +920,7 @@ func getAuthWithStateDir(
 		)] = newAntigravityProfileLoader(cfg.Adapter.Antigravity, stateDir)
 	}
 
-	portLogins, err := buildPortLogins(cfg.Adapter.Listeners)
+	portLogins, err := buildPortLogins(cfg.Adapter, stateDir)
 	if err != nil {
 		log.Warn(
 			"daemon.authprofile.port_logins_invalid",
@@ -896,14 +930,13 @@ func getAuthWithStateDir(
 			err,
 		)
 
-		return func(adapterresolver.ProviderID) adapterprovider.AuthLookup {
-			return nil
-		}
+		return nil, err
 	}
 
 	dispatcher, err := authprofile.NewDispatcher(authprofile.DispatcherOptions{
 		Loaders:    loaders,
 		PortLogins: portLogins,
+		Now:        nil,
 	})
 	if err != nil {
 		log.Warn(
@@ -914,19 +947,10 @@ func getAuthWithStateDir(
 			err,
 		)
 
-		return func(adapterresolver.ProviderID) adapterprovider.AuthLookup {
-			return nil
-		}
+		return nil, fmt.Errorf("create authprofile dispatcher: %w", err)
 	}
 
-	return func(provider adapterresolver.ProviderID) adapterprovider.AuthLookup {
-		scoped := dispatcher.ProviderAuth(authprofile.ProviderKey(provider.String()))
-		if scoped == nil {
-			return nil
-		}
-
-		return scoped
-	}
+	return dispatcher, nil
 }
 
 func newAnthropicProfileLoader(

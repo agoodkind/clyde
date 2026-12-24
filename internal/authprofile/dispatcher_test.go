@@ -58,15 +58,15 @@ func TestDispatcherResolvesDefaultCustomAndOmittedPorts(t *testing.T) {
 				}), nil
 			},
 		},
-		PortLogins: map[int]map[authprofile.ProviderKey]authprofile.ProfileID{
+		PortLogins: map[int]map[authprofile.ProviderKey][]authprofile.ProfileID{
 			11436: {
-				"antigravity": "work",
-				"anthropic":   "work",
-				"codex":       "work",
+				"antigravity": {"work"},
+				"anthropic":   {"work"},
+				"codex":       {"work"},
 			},
 			11437: {
-				"antigravity": "alt",
-				"codex":       "work",
+				"antigravity": {"alt"},
+				"codex":       {"work"},
 			},
 		},
 	})
@@ -144,8 +144,8 @@ func TestNewDispatcherRejectsInvalidOptions(t *testing.T) {
 	t.Parallel()
 
 	_, err := authprofile.NewDispatcher(authprofile.DispatcherOptions{
-		PortLogins: map[int]map[authprofile.ProviderKey]authprofile.ProfileID{
-			0: {"antigravity": "work"},
+		PortLogins: map[int]map[authprofile.ProviderKey][]authprofile.ProfileID{
+			0: {"antigravity": {"work"}},
 		},
 	})
 	if !errors.Is(err, authprofile.ErrInvalidPort) {
@@ -153,12 +153,102 @@ func TestNewDispatcherRejectsInvalidOptions(t *testing.T) {
 	}
 
 	_, err = authprofile.NewDispatcher(authprofile.DispatcherOptions{
-		PortLogins: map[int]map[authprofile.ProviderKey]authprofile.ProfileID{
-			11436: {"antigravity": "../bad"},
+		PortLogins: map[int]map[authprofile.ProviderKey][]authprofile.ProfileID{
+			11436: {"antigravity": {"../bad"}},
 		},
 	})
 	if !errors.Is(err, authprofile.ErrInvalidProfileID) {
 		t.Fatalf("invalid profile error = %v, want ErrInvalidProfileID", err)
+	}
+
+	_, err = authprofile.NewDispatcher(authprofile.DispatcherOptions{
+		PortLogins: map[int]map[authprofile.ProviderKey][]authprofile.ProfileID{
+			11436: {"antigravity": nil},
+		},
+	})
+	if !errors.Is(err, authprofile.ErrEmptyProfileList) {
+		t.Fatalf("empty profile list error = %v, want ErrEmptyProfileList", err)
+	}
+
+	_, err = authprofile.NewDispatcher(authprofile.DispatcherOptions{
+		PortLogins: map[int]map[authprofile.ProviderKey][]authprofile.ProfileID{
+			11436: {"antigravity": {"work", "work"}},
+		},
+	})
+	if !errors.Is(err, authprofile.ErrDuplicateProfile) {
+		t.Fatalf("duplicate profile error = %v, want ErrDuplicateProfile", err)
+	}
+}
+
+func TestDispatcherResolveProfilesAndProfileOverride(t *testing.T) {
+	t.Parallel()
+
+	dispatcher, err := authprofile.NewDispatcher(authprofile.DispatcherOptions{
+		Loaders: map[authprofile.ProviderKey]authprofile.ProfileLoader{
+			"antigravity": func(profile authprofile.ProfileID) (authprofile.TokenSource, error) {
+				return authprofile.TokenSourceFunc(func(context.Context) (string, error) {
+					return "ag-" + profile.String(), nil
+				}), nil
+			},
+		},
+		PortLogins: map[int]map[authprofile.ProviderKey][]authprofile.ProfileID{
+			11438: {"antigravity": {"turnsandcolds", "default"}},
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewDispatcher: %v", err)
+	}
+
+	portCtx := authprofile.WithIngressPort(context.Background(), 11438)
+	profiles, err := dispatcher.ResolveProfiles(portCtx, "antigravity")
+	if err != nil {
+		t.Fatalf("ResolveProfiles: %v", err)
+	}
+
+	if len(profiles) != 2 || profiles[0] != "turnsandcolds" || profiles[1] != "default" {
+		t.Fatalf("ResolveProfiles = %v, want [turnsandcolds default]", profiles)
+	}
+
+	scoped := dispatcher.ProviderAuth("antigravity")
+	firstToken, err := scoped.Token(portCtx)
+	if err != nil || firstToken != "ag-turnsandcolds" {
+		t.Fatalf("Token(default order) = (%q, %v), want ag-turnsandcolds", firstToken, err)
+	}
+
+	overrideCtx := authprofile.WithProfileOverride(portCtx, "antigravity", "default")
+	overrideToken, err := scoped.Token(overrideCtx)
+	if err != nil || overrideToken != "ag-default" {
+		t.Fatalf("Token(override) = (%q, %v), want ag-default", overrideToken, err)
+	}
+
+	otherProviderCtx := authprofile.WithProfileOverride(portCtx, "codex", "default")
+	otherProviderToken, err := scoped.Token(otherProviderCtx)
+	if err != nil || otherProviderToken != "ag-turnsandcolds" {
+		t.Fatalf(
+			"Token(other provider override) = (%q, %v), want ag-turnsandcolds",
+			otherProviderToken,
+			err,
+		)
+	}
+
+	nonMemberCtx := authprofile.WithProfileOverride(portCtx, "antigravity", "unlisted")
+	nonMemberToken, err := scoped.Token(nonMemberCtx)
+	if err != nil || nonMemberToken != "ag-turnsandcolds" {
+		t.Fatalf(
+			"Token(non-member override) = (%q, %v), want ag-turnsandcolds",
+			nonMemberToken,
+			err,
+		)
+	}
+
+	if !authprofile.HasFallbackProfileFromContext(
+		authprofile.WithHasFallbackProfile(portCtx, true),
+	) {
+		t.Fatal("HasFallbackProfileFromContext should report true when set")
+	}
+
+	if authprofile.HasFallbackProfileFromContext(portCtx) {
+		t.Fatal("HasFallbackProfileFromContext should default to false")
 	}
 }
 
@@ -193,9 +283,9 @@ func TestDispatcherForwardsAccountIDPerPort(t *testing.T) {
 				}, nil
 			},
 		},
-		PortLogins: map[int]map[authprofile.ProviderKey]authprofile.ProfileID{
-			11436: {"codex": "work"},
-			11437: {"codex": "plain"},
+		PortLogins: map[int]map[authprofile.ProviderKey][]authprofile.ProfileID{
+			11436: {"codex": {"work"}},
+			11437: {"codex": {"plain"}},
 		},
 	})
 	if err != nil {

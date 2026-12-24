@@ -202,13 +202,13 @@ func TestCustomListenersFilterModelsRejectOmittedProvidersAndStampPort(t *testin
 				return authprofile.TokenSourceFunc(recordPort), nil
 			},
 		},
-		PortLogins: map[int]map[authprofile.ProviderKey]authprofile.ProfileID{
+		PortLogins: map[int]map[authprofile.ProviderKey][]authprofile.ProfileID{
 			listenerPort(t, customOpenAI): {
-				"antigravity": "personal",
-				"codex":       "default",
+				"antigravity": {"personal"},
+				"codex":       {"default"},
 			},
 			listenerPort(t, customCursor): {
-				"codex": "work",
+				"codex": {"work"},
 			},
 		},
 	})

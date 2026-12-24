@@ -224,6 +224,20 @@ func (m *AuthManager) readCredential(ctx context.Context) (Credential, error) {
 			wrapped,
 		)
 
+		if ctx.Err() == nil && !errors.Is(err, context.Canceled) &&
+			!errors.Is(err, context.DeadlineExceeded) {
+			return Credential{
+				AccessToken:  "",
+				RefreshToken: "",
+				ExpiresAt:    time.Time{},
+				Fingerprint:  "",
+			}, &AuthRefreshError{
+				Permanent: true,
+				Code:      "credentials_unavailable",
+				Cause:     wrapped,
+			}
+		}
+
 		return Credential{
 			AccessToken:  "",
 			RefreshToken: "",
