@@ -6,6 +6,7 @@ import (
 	"goodkind.io/clyde/internal/adapter/replay"
 	adapterresolver "goodkind.io/clyde/internal/adapter/resolver"
 	adapterruntime "goodkind.io/clyde/internal/adapter/runtime"
+	"goodkind.io/clyde/internal/authprofile"
 	"goodkind.io/clyde/internal/livetrack"
 	"goodkind.io/clyde/internal/mitm/capture"
 )
@@ -28,6 +29,9 @@ type Deps struct {
 	// to inject one. A nil result lets the adapter build the provider's
 	// default auth manager.
 	GetAuth func(adapterresolver.ProviderID) adapterprovider.AuthLookup
+	// AuthDispatcher resolves ordered login profiles per listener port and
+	// tracks shared profile cooldowns across failover attempts.
+	AuthDispatcher *authprofile.Dispatcher
 	// RawResponsesCompaction plans the native Codex compaction split. The
 	// daemon supplies the generic reorient splitter with the Codex provider;
 	// nil disables the split.

@@ -159,6 +159,24 @@ func (w *responsesReplayWriter) WriteEvent(event render.Event) error {
 	return nil
 }
 
+func (w *responsesReplayWriter) streamCommitted() bool {
+	if w == nil {
+		return false
+	}
+
+	return writerCommitted(w.EventWriter)
+}
+
+func (w *responsesReplayWriter) resetForRetry() {
+	if w == nil {
+		return
+	}
+
+	w.deltas = nil
+	w.signatures = nil
+	resetWriterForRetry(w.EventWriter)
+}
+
 // Save signatures before either writer publishes the completed call.
 func (s *Server) executeResponsesWithReplay(
 	ctx context.Context,
