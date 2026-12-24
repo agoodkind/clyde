@@ -58,7 +58,15 @@ func (listener AdapterListenerConfig) EffectiveSurface() AdapterIngressSurface {
 }
 
 func applyAdapterListenerDefaultsAndValidate(adapter *AdapterConfig) error {
-	if adapter == nil || len(adapter.Listeners) == 0 {
+	if adapter == nil {
+		return nil
+	}
+
+	if err := validateAdapterLoginPools(adapter); err != nil {
+		return err
+	}
+
+	if len(adapter.Listeners) == 0 {
 		return nil
 	}
 
@@ -82,7 +90,12 @@ func applyAdapterListenerDefaultsAndValidate(adapter *AdapterConfig) error {
 	slices.Sort(names)
 
 	for _, name := range names {
-		validated, err := validateSingleAdapterListener(name, adapter.Listeners[name], usedPorts)
+		validated, err := validateSingleAdapterListener(
+			name,
+			adapter.Listeners[name],
+			adapter.LoginPools,
+			usedPorts,
+		)
 		if err != nil {
 			return err
 		}
@@ -96,6 +109,7 @@ func applyAdapterListenerDefaultsAndValidate(adapter *AdapterConfig) error {
 func validateSingleAdapterListener(
 	name string,
 	listener AdapterListenerConfig,
+	loginPools map[string]AdapterLoginPoolConfig,
 	usedPorts map[int]string,
 ) (AdapterListenerConfig, error) {
 	if strings.TrimSpace(name) == "" || strings.TrimSpace(name) != name {
@@ -154,7 +168,7 @@ func validateSingleAdapterListener(
 	}
 
 	listener.Surface = surface
-	if err := validateAdapterListenerLogins(name, listener.Logins); err != nil {
+	if err := validateAdapterListenerLogins(name, listener.Logins, loginPools); err != nil {
 		return listener, err
 	}
 
@@ -211,7 +225,11 @@ func validateAdapterListenerSurface(
 	}
 }
 
-func validateAdapterListenerLogins(name string, logins map[string]string) error {
+func validateAdapterListenerLogins(
+	name string,
+	logins map[string]string,
+	loginPools map[string]AdapterLoginPoolConfig,
+) error {
 	if len(logins) == 0 {
 		return fmt.Errorf("adapter.listeners.%s.logins: %w", name, errAdapterListenerLoginsEmpty)
 	}
@@ -224,30 +242,41 @@ func validateAdapterListenerLogins(name string, logins map[string]string) error 
 	slices.Sort(providers)
 
 	for _, provider := range providers {
-		switch AdapterModelProvider(provider) {
-		case AdapterModelProviderAntigravity,
-			AdapterModelProviderAnthropic,
-			AdapterModelProviderCodex:
-		case AdapterModelProviderPassthroughOverride:
-			return fmt.Errorf(
-				"adapter.listeners.%s.logins.%s references %q: %w",
-				name,
-				provider,
-				provider,
-				errAdapterListenerProviderUnsupported,
-			)
-		default:
-			return fmt.Errorf(
-				"adapter.listeners.%s.logins.%s references %q: %w",
-				name,
-				provider,
-				provider,
-				errAdapterListenerProviderUnsupported,
-			)
+		fieldPath := fmt.Sprintf("adapter.listeners.%s.logins.%s", name, provider)
+		if err := validateSupportedLoginProvider(fieldPath, provider); err != nil {
+			return err
 		}
 
-		profile := logins[provider]
-		if _, err := authprofile.ParseProfileID(profile); err != nil {
+		ref := logins[provider]
+		if pool, isPool := loginPools[ref]; isPool {
+			if pool.Provider != provider {
+				slog.Warn(
+					"config.adapter_listeners.pool_provider_mismatch",
+					"concern",
+					"config",
+					"listener",
+					name,
+					"provider",
+					provider,
+					"pool",
+					ref,
+					"pool_provider",
+					pool.Provider,
+				)
+
+				return fmt.Errorf(
+					"%s references pool %q (provider %q): %w",
+					fieldPath,
+					ref,
+					pool.Provider,
+					errAdapterLoginPoolProviderMismatch,
+				)
+			}
+
+			continue
+		}
+
+		if _, err := authprofile.ParseProfileID(ref); err != nil {
 			slog.Warn(
 				"config.adapter_listeners.profile_invalid",
 				"concern",
@@ -260,7 +289,7 @@ func validateAdapterListenerLogins(name string, logins map[string]string) error 
 				err,
 			)
 
-			return fmt.Errorf("adapter.listeners.%s.logins.%s: %w", name, provider, err)
+			return fmt.Errorf("%s: %w", fieldPath, err)
 		}
 	}
 
