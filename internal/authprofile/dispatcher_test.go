@@ -215,10 +215,30 @@ func TestDispatcherResolveProfilesAndProfileOverride(t *testing.T) {
 		t.Fatalf("Token(default order) = (%q, %v), want ag-turnsandcolds", firstToken, err)
 	}
 
-	overrideCtx := authprofile.WithProfileOverride(portCtx, "default")
+	overrideCtx := authprofile.WithProfileOverride(portCtx, "antigravity", "default")
 	overrideToken, err := scoped.Token(overrideCtx)
 	if err != nil || overrideToken != "ag-default" {
 		t.Fatalf("Token(override) = (%q, %v), want ag-default", overrideToken, err)
+	}
+
+	otherProviderCtx := authprofile.WithProfileOverride(portCtx, "codex", "default")
+	otherProviderToken, err := scoped.Token(otherProviderCtx)
+	if err != nil || otherProviderToken != "ag-turnsandcolds" {
+		t.Fatalf(
+			"Token(other provider override) = (%q, %v), want ag-turnsandcolds",
+			otherProviderToken,
+			err,
+		)
+	}
+
+	nonMemberCtx := authprofile.WithProfileOverride(portCtx, "antigravity", "unlisted")
+	nonMemberToken, err := scoped.Token(nonMemberCtx)
+	if err != nil || nonMemberToken != "ag-turnsandcolds" {
+		t.Fatalf(
+			"Token(non-member override) = (%q, %v), want ag-turnsandcolds",
+			nonMemberToken,
+			err,
+		)
 	}
 
 	if !authprofile.HasFallbackProfileFromContext(

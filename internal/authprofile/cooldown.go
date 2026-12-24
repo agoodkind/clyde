@@ -58,6 +58,21 @@ func NewCooldownTracker(now func() time.Time) *CooldownTracker {
 	}
 }
 
+// Now returns the current timestamp from the tracker's configured clock.
+//
+// Callers use Now when computing cooldown expiration timestamps so expiry
+// checks and deadline calculations share one clock.
+//
+// Results:
+//   - current: current time from the tracker clock, or [time.Now] when nil.
+func (tracker *CooldownTracker) Now() time.Time {
+	if tracker == nil || tracker.now == nil {
+		return time.Now()
+	}
+
+	return tracker.now()
+}
+
 // RecordQuotaCooldown marks (provider, profile, model) as cooled down until
 // until.
 //

@@ -12,7 +12,6 @@ import (
 	adapterprovider "goodkind.io/clyde/internal/adapter/provider"
 	adapterresolver "goodkind.io/clyde/internal/adapter/resolver"
 	"goodkind.io/clyde/internal/authprofile"
-	"goodkind.io/clyde/internal/clock"
 )
 
 const (
@@ -73,7 +72,7 @@ func (s *Server) executeWithProfileFailover(
 		}
 
 		hasFallback := idx < len(candidates)-1
-		attemptCtx := authprofile.WithProfileOverride(ctx, profile)
+		attemptCtx := authprofile.WithProfileOverride(ctx, providerKey, profile)
 		attemptCtx = authprofile.WithHasFallbackProfile(attemptCtx, hasFallback)
 
 		result, err := attempt(attemptCtx)
@@ -86,11 +85,11 @@ func (s *Server) executeWithProfileFailover(
 		lastResult = result
 		lastErr = err
 
-		if writerCommitted(writer) {
+		if writerCommitted(writer) || isContextCancellationError(ctx, err) {
 			return lastResult, lastErr
 		}
 
-		reason, until, eligible := classifyFailoverError(err, classify, clock.Now())
+		reason, until, status, eligible := classifyFailoverError(err, classify, cooldowns.Now())
 		if !eligible {
 			return lastResult, lastErr
 		}
@@ -106,6 +105,7 @@ func (s *Server) executeWithProfileFailover(
 				candidates[idx+1],
 				model,
 				reason,
+				status,
 				until,
 			)
 
@@ -115,6 +115,8 @@ func (s *Server) executeWithProfileFailover(
 		s.log.WarnContext(
 			ctx,
 			"adapter.authprofile.pool_exhausted",
+			"concern",
+			"adapter.providers",
 			"component",
 			"adapter",
 			"subcomponent",
@@ -133,6 +135,12 @@ func (s *Server) executeWithProfileFailover(
 	return lastResult, lastErr
 }
 
+func isContextCancellationError(ctx context.Context, err error) bool {
+	return ctx.Err() != nil ||
+		errors.Is(err, context.Canceled) ||
+		errors.Is(err, context.DeadlineExceeded)
+}
+
 func (s *Server) logProfileFailover(
 	ctx context.Context,
 	requestID string,
@@ -141,11 +149,14 @@ func (s *Server) logProfileFailover(
 	nextProfile authprofile.ProfileID,
 	model string,
 	reason authprofile.CooldownReason,
+	status int,
 	until time.Time,
 ) {
 	s.log.InfoContext(
 		ctx,
 		"adapter.authprofile.failover",
+		"concern",
+		"adapter.providers",
 		"component",
 		"adapter",
 		"subcomponent",
@@ -162,6 +173,8 @@ func (s *Server) logProfileFailover(
 		model,
 		"reason",
 		string(reason),
+		"status",
+		status,
 		"cooldown_until",
 		until.UTC().Format(time.RFC3339),
 	)
@@ -188,29 +201,34 @@ func classifyFailoverError(
 	err error,
 	classify func(error) *adapterError,
 	now time.Time,
-) (authprofile.CooldownReason, time.Time, bool) {
+) (authprofile.CooldownReason, time.Time, int, bool) {
 	if errors.Is(err, os.ErrNotExist) {
-		return authprofile.CooldownReasonAuth, now.Add(defaultAuthCooldown), true
+		return authprofile.CooldownReasonAuth, now.Add(defaultAuthCooldown), 0, true
 	}
 
 	if classify == nil {
-		return "", time.Time{}, false
+		return "", time.Time{}, 0, false
 	}
 
 	mapped := classify(err)
 	if mapped == nil {
-		return "", time.Time{}, false
+		return "", time.Time{}, 0, false
+	}
+
+	status := mapped.UpstreamStatus
+	if status == 0 {
+		status = mapped.HTTPStatus
 	}
 
 	if isQuotaFailoverError(mapped) {
-		return authprofile.CooldownReasonQuota, quotaCooldownUntil(mapped, now), true
+		return authprofile.CooldownReasonQuota, quotaCooldownUntil(mapped, now), status, true
 	}
 
 	if isAuthFailoverError(mapped) {
-		return authprofile.CooldownReasonAuth, now.Add(defaultAuthCooldown), true
+		return authprofile.CooldownReasonAuth, now.Add(defaultAuthCooldown), status, true
 	}
 
-	return "", time.Time{}, false
+	return "", time.Time{}, 0, false
 }
 
 func isQuotaFailoverError(mapped *adapterError) bool {

@@ -56,41 +56,68 @@ func isValidPort(port int) bool {
 	return port > 0 && port <= maxTCPPort
 }
 
-// WithProfileOverride pins one login profile ID for a single provider attempt.
+type profileOverride struct {
+	provider ProviderKey
+	profile  ProfileID
+}
+
+// WithProfileOverride pins one login profile ID for provider during a single
+// adapter attempt.
 //
-// Invalid profile IDs leave ctx unchanged.
+// Invalid provider keys or profile IDs leave ctx unchanged.
 //
 // Results:
-//   - derived: context containing the validated profile override.
-func WithProfileOverride(ctx context.Context, profile ProfileID) context.Context {
+//   - derived: context containing the validated provider-scoped override.
+func WithProfileOverride(
+	ctx context.Context,
+	provider ProviderKey,
+	profile ProfileID,
+) context.Context {
 	if ctx == nil {
 		ctx = context.Background()
 	}
 
-	parsed, err := ParseProfileID(profile.String())
+	parsedProvider, err := ParseProviderKey(provider.String())
 	if err != nil {
 		return ctx
 	}
 
-	return context.WithValue(ctx, profileOverrideKey, parsed)
+	parsedProfile, err := ParseProfileID(profile.String())
+	if err != nil {
+		return ctx
+	}
+
+	return context.WithValue(
+		ctx,
+		profileOverrideKey,
+		profileOverride{provider: parsedProvider, profile: parsedProfile},
+	)
 }
 
-// ProfileOverrideFromContext reads the per-attempt profile override from ctx.
+// ProfileOverrideFromContext reads the per-attempt profile override for
+// provider from ctx.
+//
+// Overrides scoped to a different provider return empty and false.
 //
 // Results:
-//   - profile: overridden ProfileID when present and valid.
-//   - ok: true when ctx contains a valid profile override.
-func ProfileOverrideFromContext(ctx context.Context) (ProfileID, bool) {
+//   - profile: overridden ProfileID when present for provider and valid.
+//   - ok: true when ctx contains a valid override matching provider.
+func ProfileOverrideFromContext(ctx context.Context, provider ProviderKey) (ProfileID, bool) {
 	if ctx == nil {
 		return "", false
 	}
 
-	profile, ok := ctx.Value(profileOverrideKey).(ProfileID)
-	if !ok || !profile.Valid() {
+	parsedProvider, err := ParseProviderKey(provider.String())
+	if err != nil {
 		return "", false
 	}
 
-	return profile, true
+	override, ok := ctx.Value(profileOverrideKey).(profileOverride)
+	if !ok || override.provider != parsedProvider || !override.profile.Valid() {
+		return "", false
+	}
+
+	return override.profile, true
 }
 
 // WithHasFallbackProfile records whether another candidate profile remains in

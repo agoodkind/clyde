@@ -461,3 +461,60 @@ func TestExecuteWithProfileFailoverStopsAfterStreamCommitted(t *testing.T) {
 		t.Fatalf("attempts after committed stream = %d, want 1", calls)
 	}
 }
+
+func TestExecuteWithProfileFailoverDoesNotCooldownOnCanceledContext(t *testing.T) {
+	t.Parallel()
+
+	dispatcher, err := authprofile.NewDispatcher(authprofile.DispatcherOptions{
+		PortLogins: map[int]map[authprofile.ProviderKey][]authprofile.ProfileID{
+			failoverPoolPort: {
+				"antigravity": {"turnsandcolds", "default"},
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewDispatcher: %v", err)
+	}
+
+	srv := &Server{
+		deps: Deps{AuthDispatcher: dispatcher},
+		log:  slog.New(slog.NewTextHandler(io.Discard, nil)),
+	}
+
+	canceledCtx, cancel := context.WithCancel(
+		authprofile.WithIngressPort(t.Context(), failoverPoolPort),
+	)
+	cancel()
+
+	var calls int
+	_, runErr := srv.executeWithProfileFailover(
+		canceledCtx,
+		adapterresolver.ProviderAntigravity,
+		"gemini-2.5-pro",
+		"req-cancel",
+		newProviderCollectorWriter(),
+		func(e error) *adapterError {
+			return &adapterError{Class: adapterErrorUpstreamAuthFailed, Cause: e}
+		},
+		func(context.Context) (adapterprovider.Result, error) {
+			calls++
+
+			return adapterprovider.Result{}, context.Canceled
+		},
+	)
+	if !errors.Is(runErr, context.Canceled) {
+		t.Fatalf("canceled error = %v, want context.Canceled", runErr)
+	}
+
+	if calls != 1 {
+		t.Fatalf("attempts on canceled context = %d, want 1", calls)
+	}
+
+	if _, _, cooled := dispatcher.Cooldowns().IsCooledDown(
+		"antigravity",
+		"turnsandcolds",
+		"gemini-2.5-pro",
+	); cooled {
+		t.Fatal("canceled request must not cool down primary profile")
+	}
+}

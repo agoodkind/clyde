@@ -131,3 +131,32 @@ func TestProjectManagerReturnsTypedUpstreamErrorOnNon2xx(t *testing.T) {
 		t.Fatalf("UpstreamError.Status = %d, want 401", upstreamErr.Status)
 	}
 }
+
+type failingCredSource struct {
+	err error
+}
+
+func (f failingCredSource) Read(context.Context) (antigravity.Credential, error) {
+	return antigravity.Credential{}, f.err
+}
+
+func (failingCredSource) Source() string { return "clyde:missing" }
+
+func TestAuthManagerWrapsMissingCredentialAsPermanentAuthRefreshError(t *testing.T) {
+	t.Parallel()
+
+	manager := antigravity.NewAuthManager(
+		failingCredSource{err: errors.New("missing credentials")},
+		antigravity.AuthManagerOptions{
+			ClientID:     "client",
+			ClientSecret: "secret",
+		},
+	)
+
+	_, err := manager.Token(t.Context())
+
+	var refreshErr *antigravity.AuthRefreshError
+	if !errors.As(err, &refreshErr) || !refreshErr.Permanent {
+		t.Fatalf("Token error = %v, want permanent *AuthRefreshError", err)
+	}
+}

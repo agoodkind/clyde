@@ -112,7 +112,7 @@ func antigravityProviderAdapterError(err error) *adapterError {
 		}
 	case errors.As(err, &invalid):
 		mapped = adapterErrInvalidRequest(invalid.Error(), err)
-	case errors.As(err, &refresh):
+	case errors.As(err, &refresh) && refresh.Permanent:
 		mapped = mapUpstreamForFamily(
 			adapterRouteOpenAI,
 			provider,

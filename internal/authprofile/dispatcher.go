@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"slices"
 	"sync"
 	"time"
 )
@@ -288,7 +289,8 @@ func (dispatcher *Dispatcher) ResolveProfile(
 		return "", err
 	}
 
-	if override, ok := ProfileOverrideFromContext(ctx); ok {
+	if override, ok := ProfileOverrideFromContext(ctx, provider); ok &&
+		slices.Contains(profiles, override) {
 		return override, nil
 	}
 
