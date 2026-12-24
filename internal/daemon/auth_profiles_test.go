@@ -96,9 +96,9 @@ func TestAntigravityProfileLoaderIsolatesAuthManagers(t *testing.T) {
 		Loaders: map[authprofile.ProviderKey]authprofile.ProfileLoader{
 			"antigravity": loader,
 		},
-		PortLogins: map[int]map[authprofile.ProviderKey]authprofile.ProfileID{
-			11434: {"antigravity": authprofile.DefaultProfile},
-			11436: {"antigravity": "work"},
+		PortLogins: map[int]map[authprofile.ProviderKey][]authprofile.ProfileID{
+			11434: {"antigravity": {authprofile.DefaultProfile}},
+			11436: {"antigravity": {"work"}},
 		},
 	})
 	if err != nil {

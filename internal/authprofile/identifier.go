@@ -36,6 +36,12 @@ var (
 	ErrAccountIDUnavailable = errors.New(
 		"authprofile: token source does not provide account identity",
 	)
+	// ErrEmptyProfileList reports an empty profile list bound to a port.
+	ErrEmptyProfileList = errors.New("authprofile: port login profile list must be non-empty")
+	// ErrDuplicateProfile reports a repeated profile ID in one port binding.
+	ErrDuplicateProfile = errors.New(
+		"authprofile: port login profile list contains duplicate profile",
+	)
 )
 
 // ProviderKey identifies one credential provider namespace on disk and in

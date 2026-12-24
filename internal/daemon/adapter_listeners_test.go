@@ -33,7 +33,8 @@ func TestBuildPortLogins(t *testing.T) {
 		t.Fatalf("buildPortLogins: %v", err)
 	}
 
-	if got[11436]["antigravity"] != "personal" || got[11436]["codex"] != "default" {
+	if len(got[11436]["antigravity"]) != 1 || got[11436]["antigravity"][0] != "personal" ||
+		len(got[11436]["codex"]) != 1 || got[11436]["codex"][0] != "default" {
 		t.Fatalf("portLogins[11436] = %+v", got[11436])
 	}
 

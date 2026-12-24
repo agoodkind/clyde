@@ -49,9 +49,9 @@ func TestCodexQuotaByLogin(t *testing.T) {
 				return logins[profile], nil
 			},
 		},
-		PortLogins: map[int]map[authprofile.ProviderKey]authprofile.ProfileID{
-			12001: {"codex": "work"},
-			12002: {"codex": "personal"},
+		PortLogins: map[int]map[authprofile.ProviderKey][]authprofile.ProfileID{
+			12001: {"codex": {"work"}},
+			12002: {"codex": {"personal"}},
 		},
 	})
 	if err != nil {

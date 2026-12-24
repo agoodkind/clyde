@@ -108,14 +108,14 @@ func bindAdapterListeners(
 
 func buildPortLogins(
 	listeners map[string]config.AdapterListenerConfig,
-) (map[int]map[authprofile.ProviderKey]authprofile.ProfileID, error) {
+) (map[int]map[authprofile.ProviderKey][]authprofile.ProfileID, error) {
 	if len(listeners) == 0 {
 		return nil, nil
 	}
 
-	portLogins := make(map[int]map[authprofile.ProviderKey]authprofile.ProfileID, len(listeners))
+	portLogins := make(map[int]map[authprofile.ProviderKey][]authprofile.ProfileID, len(listeners))
 	for name, listener := range listeners {
-		bindings := make(map[authprofile.ProviderKey]authprofile.ProfileID, len(listener.Logins))
+		bindings := make(map[authprofile.ProviderKey][]authprofile.ProfileID, len(listener.Logins))
 		for rawProvider, rawProfile := range listener.Logins {
 			provider, err := authprofile.ParseProviderKey(rawProvider)
 			if err != nil {
@@ -151,7 +151,7 @@ func buildPortLogins(
 				return nil, fmt.Errorf("adapter.listeners.%s.logins.%s: %w", name, rawProvider, err)
 			}
 
-			bindings[provider] = profile
+			bindings[provider] = []authprofile.ProfileID{profile}
 		}
 
 		portLogins[listener.Port] = bindings

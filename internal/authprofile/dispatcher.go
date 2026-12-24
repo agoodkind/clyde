@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log/slog"
 	"sync"
+	"time"
 )
 
 // TokenSource retrieves the active bearer token for one login profile.
@@ -82,7 +83,8 @@ func (*ProviderNotExposedError) Unwrap() error {
 // listener port login bindings.
 type DispatcherOptions struct {
 	Loaders    map[ProviderKey]ProfileLoader
-	PortLogins map[int]map[ProviderKey]ProfileID
+	PortLogins map[int]map[ProviderKey][]ProfileID
+	Now        func() time.Time
 }
 
 type profileCacheKey struct {
@@ -94,7 +96,8 @@ type profileCacheKey struct {
 // profiles and caches one TokenSource per (provider, profile) pair.
 type Dispatcher struct {
 	loaders    map[ProviderKey]ProfileLoader
-	portLogins map[int]map[ProviderKey]ProfileID
+	portLogins map[int]map[ProviderKey][]ProfileID
+	cooldowns  *CooldownTracker
 	mu         sync.Mutex
 	sources    map[profileCacheKey]TokenSource
 }
@@ -124,25 +127,41 @@ func NewDispatcher(options DispatcherOptions) (*Dispatcher, error) {
 		loaders[parsedProvider] = loader
 	}
 
-	portLogins := make(map[int]map[ProviderKey]ProfileID, len(options.PortLogins))
+	portLogins := make(map[int]map[ProviderKey][]ProfileID, len(options.PortLogins))
 	for port, bindings := range options.PortLogins {
 		if !isValidPort(port) {
 			return nil, ErrInvalidPort
 		}
 
-		copiedBindings := make(map[ProviderKey]ProfileID, len(bindings))
-		for provider, profile := range bindings {
+		copiedBindings := make(map[ProviderKey][]ProfileID, len(bindings))
+		for provider, profiles := range bindings {
 			parsedProvider, err := ParseProviderKey(provider.String())
 			if err != nil {
 				return nil, err
 			}
 
-			parsedProfile, err := ParseProfileID(profile.String())
-			if err != nil {
-				return nil, err
+			if len(profiles) == 0 {
+				return nil, ErrEmptyProfileList
 			}
 
-			copiedBindings[parsedProvider] = parsedProfile
+			parsedList := make([]ProfileID, 0, len(profiles))
+			seen := make(map[ProfileID]bool, len(profiles))
+
+			for _, profile := range profiles {
+				parsedProfile, parseErr := ParseProfileID(profile.String())
+				if parseErr != nil {
+					return nil, parseErr
+				}
+
+				if seen[parsedProfile] {
+					return nil, ErrDuplicateProfile
+				}
+
+				seen[parsedProfile] = true
+				parsedList = append(parsedList, parsedProfile)
+			}
+
+			copiedBindings[parsedProvider] = parsedList
 		}
 
 		portLogins[port] = copiedBindings
@@ -151,9 +170,22 @@ func NewDispatcher(options DispatcherOptions) (*Dispatcher, error) {
 	return &Dispatcher{
 		loaders:    loaders,
 		portLogins: portLogins,
+		cooldowns:  NewCooldownTracker(options.Now),
 		mu:         sync.Mutex{},
 		sources:    make(map[profileCacheKey]TokenSource),
 	}, nil
+}
+
+// Cooldowns returns the shared in-memory cooldown tracker owned by dispatcher.
+//
+// Results:
+//   - tracker: shared CooldownTracker, or nil when dispatcher is nil.
+func (dispatcher *Dispatcher) Cooldowns() *CooldownTracker {
+	if dispatcher == nil {
+		return nil
+	}
+
+	return dispatcher.cooldowns
 }
 
 // AllowsProvider reports whether the listener port in ctx exposes provider.
@@ -189,11 +221,60 @@ func (dispatcher *Dispatcher) AllowsProvider(ctx context.Context, provider Provi
 	return exposed
 }
 
-// ResolveProfile selects the login profile for provider from the request's
-// accepted listener port.
+// ResolveProfiles returns the ordered login profiles for provider on the
+// request's accepted listener port.
+//
+// Default ports and contexts without a port return [DefaultProfile]. Custom
+// ports return a copy of their configured ordered profile list, or
+// ProviderNotExposedError when provider is omitted.
+//
+// Results:
+//   - profiles: ordered slice of ProfileIDs for the request.
+//   - error: ErrInvalidProviderKey or *ProviderNotExposedError.
+func (dispatcher *Dispatcher) ResolveProfiles(
+	ctx context.Context,
+	provider ProviderKey,
+) ([]ProfileID, error) {
+	if dispatcher == nil {
+		return nil, ErrProviderLoaderMissing
+	}
+
+	parsedProvider, err := ParseProviderKey(provider.String())
+	if err != nil {
+		return nil, err
+	}
+
+	port, hasPort := IngressPortFromContext(ctx)
+	if !hasPort {
+		return []ProfileID{DefaultProfile}, nil
+	}
+
+	bindings, isCustom := dispatcher.portLogins[port]
+	if !isCustom {
+		return []ProfileID{DefaultProfile}, nil
+	}
+
+	profiles, exposed := bindings[parsedProvider]
+	if !exposed || len(profiles) == 0 {
+		return nil, &ProviderNotExposedError{
+			Port:     port,
+			Provider: parsedProvider,
+		}
+	}
+
+	out := make([]ProfileID, len(profiles))
+	copy(out, profiles)
+
+	return out, nil
+}
+
+// ResolveProfile selects the active login profile for provider from the
+// request's accepted listener port, honoring any per-attempt profile override
+// set by WithProfileOverride.
 //
 // Default ports and contexts without a port return DefaultProfile. Custom
-// ports return their mapped profile or ProviderNotExposedError when omitted.
+// ports return their first mapped profile or ProviderNotExposedError when
+// omitted.
 //
 // Results:
 //   - profile: resolved ProfileID for the request.
@@ -202,34 +283,16 @@ func (dispatcher *Dispatcher) ResolveProfile(
 	ctx context.Context,
 	provider ProviderKey,
 ) (ProfileID, error) {
-	if dispatcher == nil {
-		return "", ErrProviderLoaderMissing
-	}
-
-	parsedProvider, err := ParseProviderKey(provider.String())
+	profiles, err := dispatcher.ResolveProfiles(ctx, provider)
 	if err != nil {
 		return "", err
 	}
 
-	port, hasPort := IngressPortFromContext(ctx)
-	if !hasPort {
-		return DefaultProfile, nil
+	if override, ok := ProfileOverrideFromContext(ctx); ok {
+		return override, nil
 	}
 
-	bindings, isCustom := dispatcher.portLogins[port]
-	if !isCustom {
-		return DefaultProfile, nil
-	}
-
-	profile, exposed := bindings[parsedProvider]
-	if !exposed {
-		return "", &ProviderNotExposedError{
-			Port:     port,
-			Provider: parsedProvider,
-		}
-	}
-
-	return profile, nil
+	return profiles[0], nil
 }
 
 // ProviderAuth returns a port-scoped credential handle for one registered
