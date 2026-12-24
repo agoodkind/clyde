@@ -41,7 +41,7 @@ type CooldownTracker struct {
 
 // NewCooldownTracker constructs a thread-safe in-memory cooldown tracker.
 //
-// When now is nil, NewCooldownTracker uses time.Now.
+// When now is nil, NewCooldownTracker uses [time.Now].
 //
 // Results:
 //   - tracker: initialized CooldownTracker ready for concurrent calls.
@@ -65,7 +65,7 @@ func NewCooldownTracker(now func() time.Time) *CooldownTracker {
 // requests for the same model skip the exhausted profile until its reset time.
 //
 // Effect:
-//   - stores ("antigravity", "turnsandcolds", "gemini-2.5-pro") -> 2026-12-24T05:05:15Z.
+//   - records ("antigravity", "turnsandcolds", "gemini-2.5-pro") until reset.
 func (tracker *CooldownTracker) RecordQuotaCooldown(
 	provider ProviderKey,
 	profile ProfileID,
@@ -151,7 +151,7 @@ func (tracker *CooldownTracker) IsCooledDown(
 // taking primary priority immediately.
 //
 // Effect:
-//   - deletes ("antigravity", "turnsandcolds") and ("antigravity", "turnsandcolds", "gemini-2.5-pro").
+//   - removes active cooldowns for ("antigravity", "turnsandcolds").
 func (tracker *CooldownTracker) Clear(
 	provider ProviderKey,
 	profile ProfileID,

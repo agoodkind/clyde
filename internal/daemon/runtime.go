@@ -936,6 +936,7 @@ func newAuthDispatcherWithStateDir(
 	dispatcher, err := authprofile.NewDispatcher(authprofile.DispatcherOptions{
 		Loaders:    loaders,
 		PortLogins: portLogins,
+		Now:        nil,
 	})
 	if err != nil {
 		log.Warn(
