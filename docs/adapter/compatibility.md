@@ -90,22 +90,22 @@ covers the header, object, and stream surfaces end to end.
 
 ## Per-provider field dispositions
 
-Each backend reads its own column of the field catalog. Codex and Anthropic
-drop or override different fields, and the Claude backend shares the Anthropic
-column. The passthrough backend forwards every field unchanged and warns for
-nothing.
+Each backend reads its own column of the field catalog. Codex, Anthropic, and
+Antigravity drop or override different fields, and the Claude backend shares the
+Anthropic column. The passthrough backend forwards every field unchanged and
+warns for nothing.
 
-| Request field | Codex | Anthropic |
-| --- | --- | --- |
-| `max_output_tokens` | omit and warn | carry through |
-| `temperature` | omit and warn | carry through |
-| `top_p` | omit and warn | carry through |
-| `stop` | omit and warn | carry through |
-| `store` | override to false and warn | omit and warn |
-| `include` | carry through | omit and warn |
-| `service_tier` | carry through | omit and warn |
-| `truncation` | omit and warn | omit and warn |
-| `prompt_cache_retention` | omit and warn | omit and warn |
+| Request field | Codex | Anthropic | Antigravity |
+| --- | --- | --- | --- |
+| `max_output_tokens` | omit and warn | carry through | carry through |
+| `temperature` | omit and warn | carry through | carry through |
+| `top_p` | omit and warn | carry through | carry through |
+| `stop` | omit and warn | carry through | carry through |
+| `store` | override to false and warn | omit and warn | omit and warn |
+| `include` | carry through | omit and warn | omit and warn |
+| `service_tier` | carry through | omit and warn | omit and warn |
+| `truncation` | omit and warn | omit and warn | omit and warn |
+| `prompt_cache_retention` | omit and warn | omit and warn | omit and warn |
 
 The Anthropic backend carries `temperature`, `top_p`, and `stop` through by
 translating them into the Messages request, clamping `temperature` to

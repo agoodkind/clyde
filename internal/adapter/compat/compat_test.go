@@ -259,6 +259,93 @@ func TestComputeWarningsStoreOmittedForAnthropic(t *testing.T) {
 	}
 }
 
+func TestComputeWarningsAntigravityOmittedFieldsAndTools(t *testing.T) {
+	t.Parallel()
+	body := []byte(
+		`{"model":"gemini-fixture","temperature":1.5,"top_p":0.9,"max_output_tokens":128,"stop":["END"],"service_tier":"flex","include":["reasoning.encrypted_content"],"store":true}`,
+	)
+	set := ComputeWarnings(
+		body,
+		adaptermodel.BackendAntigravity,
+		EndpointResponses,
+		[]string{"web_search"},
+	)
+	got := warningParams(set.Slice())
+	want := []string{"service_tier", "include", "store", "tools"}
+	if strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Fatalf("antigravity params = %v, want %v", got, want)
+	}
+
+	for _, warning := range set.Slice()[:3] {
+		if !strings.Contains(warning.Message, "antigravity") {
+			t.Fatalf("warning message = %q, want antigravity backend", warning.Message)
+		}
+	}
+
+	if set.Slice()[3].Code != "tool_unsupported" {
+		t.Fatalf("tool warning = %+v, want tool_unsupported", set.Slice()[3])
+	}
+}
+
+func TestChatAndResponsesRejectionForAntigravity(t *testing.T) {
+	t.Parallel()
+	highTemp := 1.5
+	presence := func(param string) int {
+		if param == "temperature" {
+			return int(presencePresent)
+		}
+
+		return int(presenceAbsent)
+	}
+
+	if rejection, rejected := ChatRejection(
+		presence,
+		ChatRequestValues{Temperature: &highTemp},
+		adaptermodel.BackendAntigravity,
+	); rejected {
+		t.Fatalf("Antigravity Chat rejected temperature=1.5: %+v", rejection)
+	}
+
+	if rejection, rejected := ResponsesRejection(
+		presence,
+		ResponsesRequestValues{Temperature: &highTemp},
+		adaptermodel.BackendAntigravity,
+		nil,
+	); rejected {
+		t.Fatalf("Antigravity Responses rejected temperature=1.5: %+v", rejection)
+	}
+
+	storeTrue := true
+	storePresence := func(param string) int {
+		if param == "store" {
+			return int(presencePresent)
+		}
+
+		return int(presenceAbsent)
+	}
+
+	chatRejection, rejected := ChatRejection(
+		storePresence,
+		ChatRequestValues{Store: &storeTrue},
+		adaptermodel.BackendAntigravity,
+	)
+	if !rejected || chatRejection.Param != "store" ||
+		!strings.Contains(chatRejection.Message, "antigravity") {
+		t.Fatalf("Antigravity Chat store rejection = %v %+v", rejected, chatRejection)
+	}
+
+	respRejection, rejected := ResponsesRejection(
+		storePresence,
+		ResponsesRequestValues{Store: &storeTrue},
+		adaptermodel.BackendAntigravity,
+		nil,
+	)
+	if !rejected || respRejection.Param != "store" ||
+		!strings.Contains(respRejection.Message, "antigravity") {
+		t.Fatalf("Antigravity Responses store rejection = %v %+v", rejected, respRejection)
+	}
+}
+
 func TestComputeWarningsNullTreatedAsAbsent(t *testing.T) {
 	t.Parallel()
 	body := []byte(`{"model":"gpt","temperature":null}`)

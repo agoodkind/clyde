@@ -7,12 +7,14 @@ import (
 	"net/http"
 	"strings"
 
+	"goodkind.io/clyde/internal/adapter/ingresscontract"
 	"goodkind.io/clyde/internal/adapter/openai"
 	"goodkind.io/clyde/internal/adapter/provider"
 	"goodkind.io/clyde/internal/adapter/render"
 	"goodkind.io/clyde/internal/adapter/replay"
 	"goodkind.io/clyde/internal/adapter/resolver"
 	"goodkind.io/clyde/internal/clydeingress"
+	"goodkind.io/gklog/correlation"
 )
 
 const anonymousResponsesPrefix = "responses:anonymous:"
@@ -82,6 +84,60 @@ func responsesConversation(r *http.Request, req *resolver.ResolvedRequest) strin
 	}
 
 	return ""
+}
+
+func (s *Server) applyResponsesCursorIdentity(
+	ctx context.Context,
+	request *http.Request,
+	corr correlation.Context,
+	req ChatRequest,
+	resolved *resolver.ResolvedRequest,
+) (context.Context, *http.Request, correlation.Context) {
+	headerIngress := s.ingress.TranslateHeaders(request.Header)
+	if headerIngress.ConversationID != "" && clydeingress.ChatKey(corr) == "" {
+		corr = clydeingress.WithChatIdentity(
+			corr,
+			headerIngress.ConversationID,
+			"native",
+			headerIngress.ConversationID,
+			"",
+		)
+	}
+
+	corr = corr.WithIdentityAttributes(s.ingress.CorrelationAttrs(headerIngress)...)
+	bodyIngress := s.ingress.Translate(ingresscontract.ChatRequestPrimitive{Body: req})
+	corr = corr.WithIdentityAttributes(s.ingress.CorrelationAttrs(bodyIngress)...)
+
+	identity := s.ingress.ResolveIdentity(
+		corr,
+		bodyIngress,
+		ingresscontract.ChatRequestPrimitive{Body: req},
+	)
+	corr = clydeingress.WithChatKey(corr, identity.ChatKey)
+	if identity.ChatKeySource != "" || identity.ChatRootKey != "" || identity.ChatBranchKey != "" {
+		corr = clydeingress.WithChatIdentity(
+			corr,
+			clydeingress.ChatKey(corr),
+			identity.ChatKeySource,
+			identity.ChatRootKey,
+			identity.ChatBranchKey,
+		)
+	}
+
+	if headerIngress.ConversationID != "" {
+		resolved.Cursor.ConversationID = headerIngress.ConversationID
+	} else if resolved.Cursor.ConversationID == "" {
+		resolved.Cursor.ConversationID = clydeingress.ChatKey(corr)
+	}
+
+	if resolved.Cursor.RequestID == "" && headerIngress.RequestID != "" {
+		resolved.Cursor.RequestID = headerIngress.RequestID
+	}
+
+	resolved.Correlation = corr
+	ctx = correlation.WithContext(ctx, corr)
+
+	return ctx, request.WithContext(ctx), corr
 }
 
 type responsesCallGroup struct {

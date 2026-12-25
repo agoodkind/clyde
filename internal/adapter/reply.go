@@ -98,6 +98,18 @@ type pendingReply struct {
 
 type pendingReplyKey struct{}
 
+type skipReplyReplayKey struct{}
+
+func withoutReplyReplay(ctx context.Context) context.Context {
+	return context.WithValue(ctx, skipReplyReplayKey{}, true)
+}
+
+func replyReplaySkipped(ctx context.Context) bool {
+	skipped, _ := ctx.Value(skipReplyReplayKey{}).(bool)
+
+	return skipped
+}
+
 func currentReply(ctx context.Context) *pendingReply {
 	reply, _ := ctx.Value(pendingReplyKey{}).(*pendingReply)
 
@@ -110,7 +122,8 @@ func (s *Server) prepareGenericAntigravityReplay(
 	ctx context.Context,
 	req *ChatRequest,
 ) context.Context {
-	if currentReply(ctx) != nil || !listenerFollowsDocumentedContract(ctx) {
+	if replyReplaySkipped(ctx) || currentReply(ctx) != nil ||
+		!listenerFollowsDocumentedContract(ctx) {
 		return ctx
 	}
 
@@ -205,7 +218,8 @@ func (s *Server) prepareReplyReplay(
 	ingressCtx ingresscontract.IngressContext,
 	req *ChatRequest,
 ) (context.Context, error) {
-	if ingressLabelFromContext(ctx) != string(ingresscontract.IngressFamilyCursor) {
+	if replyReplaySkipped(ctx) ||
+		ingressLabelFromContext(ctx) != string(ingresscontract.IngressFamilyCursor) {
 		return ctx, nil
 	}
 

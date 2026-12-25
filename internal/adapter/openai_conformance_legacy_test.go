@@ -13,9 +13,34 @@ func TestOpenAIConformanceLegacyCompletions(t *testing.T) {
 	upstream := newConformanceUpstream(conformanceUsageWithReasoning)
 	listeners := startConformanceServer(t, upstream)
 
+	for _, listener := range []struct {
+		name    string
+		baseURL string
+		cursor  bool
+	}{
+		{name: "openai", baseURL: listeners.openAI, cursor: false},
+		{name: "cursor", baseURL: listeners.cursor, cursor: true},
+	} {
+		t.Run(
+			listener.name,
+			func(t *testing.T) {
+				checkLegacyCompletionsConformance(t, listener.baseURL, listener.cursor, upstream)
+			},
+		)
+	}
+}
+
+func checkLegacyCompletionsConformance(
+	t *testing.T,
+	baseURL string,
+	cursor bool,
+	upstream *conformanceUpstream,
+) {
+	t.Helper()
+
 	completion := postConformance(
 		t,
-		listeners.openAI+"/v1/completions",
+		baseURL+"/v1/completions",
 		`{"model":"gpt-future","prompt":"say ok"}`,
 	)
 	if completion.status != http.StatusOK {
@@ -48,7 +73,7 @@ func TestOpenAIConformanceLegacyCompletions(t *testing.T) {
 
 	stream := postConformance(
 		t,
-		listeners.openAI+"/v1/completions",
+		baseURL+"/v1/completions",
 		`{"model":"gpt-future","prompt":["say ok"],"stream":true,"stream_options":{"include_usage":true}}`,
 	)
 	if stream.status != http.StatusOK {
@@ -67,14 +92,15 @@ func TestOpenAIConformanceLegacyCompletions(t *testing.T) {
 
 		usage := requireMember(t, object, "usage")
 		if index < len(chunks)-1 {
-			if string(usage) != "null" {
-				t.Fatalf("chunk %d usage = %s, want null", index, usage)
-			}
-
 			var parsed adapteropenai.CompletionResponse
 			if err := json.Unmarshal([]byte(chunk), &parsed); err != nil ||
 				len(parsed.Choices) != 1 {
 				t.Fatalf("chunk %d = %s, want one choice", index, chunk)
+			}
+
+			finishChunk := parsed.Choices[0].FinishReason != nil
+			if (!cursor || !finishChunk) && string(usage) != "null" {
+				t.Fatalf("chunk %d usage = %s, want null", index, usage)
 			}
 
 			text += parsed.Choices[0].Text
@@ -90,15 +116,28 @@ func TestOpenAIConformanceLegacyCompletions(t *testing.T) {
 		t.Fatalf("streamed text = %q, want ok", text)
 	}
 
-	for _, rejected := range []struct {
+	rejectedCases := []struct {
 		body  string
 		param string
 	}{
 		{body: `{"model":"gpt-future","prompt":[1,2,3]}`, param: "prompt"},
 		{body: `{"model":"gpt-future","prompt":"x","suffix":"tail"}`, param: "suffix"},
-		{body: `{"model":"gpt-future","prompt":"x","max_tokens":5}`, param: "max_tokens"},
-	} {
-		response := postConformance(t, listeners.openAI+"/v1/completions", rejected.body)
+	}
+	if !cursor {
+		rejectedCases = append(
+			rejectedCases,
+			struct {
+				body  string
+				param string
+			}{
+				body:  `{"model":"gpt-future","prompt":"x","max_tokens":5}`,
+				param: "max_tokens",
+			},
+		)
+	}
+
+	for _, rejected := range rejectedCases {
+		response := postConformance(t, baseURL+"/v1/completions", rejected.body)
 		rejection := decodeErrorEnvelope(t, response.body)
 		if response.status != http.StatusBadRequest || rejection.Param != rejected.param {
 			t.Fatalf(

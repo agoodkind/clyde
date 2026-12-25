@@ -11,7 +11,7 @@ func (s *Server) streamReasoningRenderMode(
 	ctx context.Context,
 	modelOverride config.SyntheticThinkingStyle,
 ) adapterrender.ReasoningRenderMode {
-	if ingressLabelFromContext(ctx) != "cursor" {
+	if replyReplaySkipped(ctx) || ingressLabelFromContext(ctx) != "cursor" {
 		return adapterrender.ReasoningRenderModeReasoningContentOnly
 	}
 

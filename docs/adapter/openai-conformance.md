@@ -106,24 +106,24 @@ Fields rejected with HTTP 400 across all translated providers:
 - Built-in or custom tools in Responses that the target provider cannot run
 - On Legacy Completions (`/v1/completions`): token-array prompts, multiple prompts, `suffix`, `echo: true`, `logprobs`, `best_of` above 1, and `n` above 1
 
-Request fields that Codex and Anthropic handle differently (OpenAI-compatible passthrough forwards every field unchanged):
+Request fields that Codex, Anthropic, and Antigravity handle differently (OpenAI-compatible passthrough forwards every field unchanged):
 
-| Field | Codex | Anthropic |
-| --- | --- | --- |
-| `n` above 1 | Rejected | Rejected |
-| `temperature` | Rejected unless 1 | Forwarded up to 1 |
-| `top_p` | Rejected unless 1 | Forwarded |
-| `max_tokens` / `max_completion_tokens` / `max_output_tokens` | Rejected | Forwarded |
-| `stop` | Rejected | Forwarded |
-| `presence_penalty` / `frequency_penalty` | Rejected unless 0 | Rejected unless 0 |
-| `logit_bias` / `seed` / `audio` | Rejected | Rejected |
-| `logprobs: true` / `top_logprobs` above 0 | Rejected | Rejected |
-| `modalities` other than `["text"]` | Rejected | Rejected |
-| `store: true` | Rejected | Rejected |
-| `service_tier` | Forwarded | Rejected unless `auto` or `default` |
-| `tool_choice` | Rejected unless `auto` | Forwarded |
-| `function_call` | Rejected unless `auto` | Rejected unless `auto` |
-| `response_format` | Maps JSON formats to `text.format` | Forwarded |
+| Field | Codex | Anthropic | Antigravity |
+| --- | --- | --- | --- |
+| `n` above 1 | Rejected | Rejected | Rejected |
+| `temperature` | Rejected unless 1 | Forwarded up to 1 | Forwarded |
+| `top_p` | Rejected unless 1 | Forwarded | Forwarded |
+| `max_tokens` / `max_completion_tokens` / `max_output_tokens` | Rejected | Forwarded | Forwarded |
+| `stop` | Rejected | Forwarded | Forwarded |
+| `presence_penalty` / `frequency_penalty` | Rejected unless 0 | Rejected unless 0 | Rejected unless 0 |
+| `logit_bias` / `seed` / `audio` | Rejected | Rejected | Rejected |
+| `logprobs: true` / `top_logprobs` above 0 | Rejected | Rejected | Rejected |
+| `modalities` other than `["text"]` | Rejected | Rejected | Rejected |
+| `store: true` | Rejected | Rejected | Rejected |
+| `service_tier` | Forwarded | Rejected unless `auto` or `default` | Rejected unless `auto` or `default` |
+| `tool_choice` | Rejected unless `auto` | Forwarded | Forwarded |
+| `function_call` | Rejected unless `auto` | Rejected unless `auto` | Rejected unless `auto` |
+| `response_format` | Maps JSON formats to `text.format` | Forwarded | Forwarded |
 
 ## Listener differences
 

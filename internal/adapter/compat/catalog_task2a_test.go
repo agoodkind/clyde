@@ -58,7 +58,9 @@ func TestResponsesCatalogHasEveryOfficialFieldAndExtensionInOrder(t *testing.T) 
 	for _, entry := range responsesCatalog {
 		if entry.codex < dispositionTranslate || entry.codex > dispositionPartial ||
 			entry.anthropic < dispositionTranslate ||
-			entry.anthropic > dispositionPartial {
+			entry.anthropic > dispositionPartial ||
+			entry.antigravity < dispositionTranslate ||
+			entry.antigravity > dispositionPartial {
 			t.Fatalf("catalog entry %q has incomplete dispositions: %+v", entry.param, entry)
 		}
 	}
@@ -70,13 +72,14 @@ func TestResponsesCatalogRejectsUnavailableOpenAIReferences(t *testing.T) {
 
 		for _, entry := range responsesCatalog {
 			if entry.param == param && entry.codex == dispositionReject &&
-				entry.anthropic == dispositionReject {
+				entry.anthropic == dispositionReject &&
+				entry.antigravity == dispositionReject {
 				found = true
 			}
 		}
 
 		if !found {
-			t.Fatalf("%s was not rejected for both providers", param)
+			t.Fatalf("%s was not rejected for all providers", param)
 		}
 	}
 }

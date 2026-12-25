@@ -370,3 +370,217 @@ func TestAntigravityRateLimitForwardsRetryAfterOnOpenAIListener(t *testing.T) {
 		)
 	}
 }
+
+func TestAntigravityCursorChatRestoresScopedToolSignature(t *testing.T) {
+	const signature = "cursor-fixture-thought-signature"
+	requests := make(chan string, 3)
+	srv := newAntigravityRoutingServer(
+		t,
+		http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			body, err := io.ReadAll(r.Body)
+			if err != nil {
+				t.Errorf("read upstream request: %v", err)
+			}
+
+			requests <- string(body)
+			_, _ = io.WriteString(
+				w,
+				"data: "+
+					`{"response":{"candidates":[{"content":{"parts":[{"functionCall":{"id":"fixture-call","name":"lookup","args":{"key":1}},"thoughtSignature":"`+
+					signature+`"}]},"finishReason":"STOP"}]}}`+"\n\n",
+			)
+		}),
+	)
+
+	post := func(body []byte) ChatResponse {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", bytes.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("x-cursor-conversation-id", "cursor-conv-1")
+		req = req.WithContext(context.WithValue(req.Context(), ingressLabelKey{}, "cursor"))
+		rec := httptest.NewRecorder()
+		srv.mux.ServeHTTP(rec, req)
+
+		var completion ChatResponse
+		if err := json.Unmarshal(rec.Body.Bytes(), &completion); err != nil ||
+			rec.Code != http.StatusOK || len(completion.Choices) != 1 {
+			t.Fatalf("status = %d, body = %s, decode error = %v", rec.Code, rec.Body.String(), err)
+		}
+
+		return completion
+	}
+
+	first := post(
+		[]byte(`{"model":"gemini-fixture","messages":[{"role":"user","content":"hello"}]}`),
+	)
+	firstWire := <-requests
+	echo := first.Choices[0].Message
+	if len(echo.ToolCalls) != 1 || !strings.Contains(string(echo.Content), "clyde-replay") {
+		t.Fatalf("reply is missing the tool call or replay reference: %+v", echo)
+	}
+
+	var request ChatRequest
+	request.Model = "gemini-fixture"
+	request.Messages = []ChatMessage{
+		{Role: "user", Content: json.RawMessage(`"hello"`)},
+		echo,
+		{Role: "tool", ToolCallID: "fixture-call", Content: json.RawMessage(`"tool result"`)},
+	}
+	body, err := json.Marshal(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	post(body)
+	secondWire := <-requests
+	if !strings.Contains(secondWire, `"thoughtSignature":"`+signature+`"`) ||
+		strings.Contains(secondWire, "clyde-replay") {
+		t.Fatalf(
+			"upstream did not receive the stored signature without the replay marker: %s",
+			secondWire,
+		)
+	}
+
+	var firstSession, secondSession struct {
+		Request struct {
+			SessionID string `json:"sessionId"`
+		} `json:"request"`
+	}
+	if err := json.Unmarshal([]byte(firstWire), &firstSession); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := json.Unmarshal([]byte(secondWire), &secondSession); err != nil {
+		t.Fatal(err)
+	}
+
+	if firstSession.Request.SessionID != "cursor-conv-1" ||
+		secondSession.Request.SessionID != firstSession.Request.SessionID {
+		t.Fatalf(
+			"session IDs = %q and %q, want cursor-conv-1",
+			firstSession.Request.SessionID,
+			secondSession.Request.SessionID,
+		)
+	}
+}
+
+func TestAntigravityCursorResponsesPreservesConversationIdentity(t *testing.T) {
+	requests := make(chan string, 4)
+	srv := newAntigravityRoutingServer(
+		t,
+		http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			body, err := io.ReadAll(r.Body)
+			if err != nil {
+				t.Errorf("read upstream request: %v", err)
+			}
+
+			requests <- string(body)
+			_, _ = io.WriteString(
+				w,
+				"data: "+
+					`{"response":{"candidates":[{"content":{"role":"model","parts":[{"text":"ok"}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":10,"candidatesTokenCount":2,"totalTokenCount":12}}}`+"\n\n",
+			)
+		}),
+	)
+
+	send := func(headerConvID string, body string) string {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		if headerConvID != "" {
+			req.Header.Set("x-cursor-conversation-id", headerConvID)
+		}
+
+		req = req.WithContext(context.WithValue(req.Context(), ingressLabelKey{}, "cursor"))
+		rec := httptest.NewRecorder()
+		srv.mux.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("status = %d, body = %s", rec.Code, rec.Body.String())
+		}
+
+		var wire struct {
+			Request struct {
+				SessionID string `json:"sessionId"`
+			} `json:"request"`
+		}
+		if err := json.Unmarshal([]byte(<-requests), &wire); err != nil {
+			t.Fatal(err)
+		}
+
+		return wire.Request.SessionID
+	}
+
+	turn1Header := send(
+		"cursor-resp-conv-1",
+		`{"model":"gemini-fixture","input":[{"role":"user","content":"turn one"}]}`,
+	)
+	turn2Header := send(
+		"cursor-resp-conv-1",
+		`{"model":"gemini-fixture","input":[{"role":"user","content":"turn one"},{"role":"assistant","content":"ok"},{"role":"user","content":"turn two"}]}`,
+	)
+	if turn1Header != "cursor-resp-conv-1" || turn2Header != "cursor-resp-conv-1" {
+		t.Fatalf(
+			"header session IDs = %q and %q, want cursor-resp-conv-1",
+			turn1Header,
+			turn2Header,
+		)
+	}
+
+	turn1Prefix := send(
+		"",
+		`{"model":"gemini-fixture","input":[{"role":"user","content":"prefix turn one"}]}`,
+	)
+	turn2Prefix := send(
+		"",
+		`{"model":"gemini-fixture","input":[{"role":"user","content":"prefix turn one"},{"role":"assistant","content":"ok"},{"role":"user","content":"prefix turn two"}]}`,
+	)
+	if turn1Prefix == "" || turn1Prefix != turn2Prefix ||
+		strings.HasPrefix(turn1Prefix, "responses:anonymous:") {
+		t.Fatalf(
+			"prefix session IDs = %q and %q, want one stable derived ID",
+			turn1Prefix,
+			turn2Prefix,
+		)
+	}
+}
+
+func TestAntigravityCompatRejectionAndWarningsByListener(t *testing.T) {
+	srv := newAntigravityRoutingServer(
+		t,
+		http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = io.WriteString(
+				w,
+				"data: "+
+					`{"response":{"candidates":[{"content":{"role":"model","parts":[{"text":"ok"}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":10,"candidatesTokenCount":2,"totalTokenCount":12}}}`+"\n\n",
+			)
+		}),
+	)
+
+	const body = `{"model":"gemini-fixture","input":"hello","store":true,"tools":[{"type":"web_search"}]}`
+
+	openAIStatus, openAIErr := serveOpenAIJSON(t, srv, "/v1/responses", "openai", body)
+	if openAIStatus != http.StatusBadRequest || openAIErr.Error.Param != "tools" {
+		t.Fatalf("OpenAI status = %d, error = %+v, want 400 tools", openAIStatus, openAIErr.Error)
+	}
+
+	cursorReq := httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(body))
+	cursorReq.Header.Set("Content-Type", "application/json")
+	cursorReq = cursorReq.WithContext(
+		context.WithValue(cursorReq.Context(), ingressLabelKey{}, "cursor"),
+	)
+	cursorRec := httptest.NewRecorder()
+	srv.mux.ServeHTTP(cursorRec, cursorReq)
+	if cursorRec.Code != http.StatusOK {
+		t.Fatalf("Cursor status = %d, body = %s", cursorRec.Code, cursorRec.Body.String())
+	}
+
+	warnings := strings.Join(cursorRec.Header().Values("X-Clyde-Warning"), "\n")
+	if !strings.Contains(warnings, `"param":"store"`) ||
+		!strings.Contains(warnings, "antigravity") ||
+		!strings.Contains(warnings, `"code":"tool_unsupported"`) {
+		t.Fatalf(
+			"Cursor warnings = %q, want store antigravity warning and tool_unsupported",
+			warnings,
+		)
+	}
+}

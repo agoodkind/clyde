@@ -501,3 +501,111 @@ func TestSDKRequestBodyLimit(t *testing.T) {
 		}
 	}
 }
+
+func antigravityConformanceSSEBody() string {
+	return "data: " +
+		`{"response":{"candidates":[{"content":{"role":"model","parts":[{"text":"thinking","thought":true}]}}]}}` + "\n\n" +
+		"data: " +
+		`{"response":{"candidates":[{"content":{"role":"model","parts":[{"text":"ok"}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":11,"candidatesTokenCount":6,"thoughtsTokenCount":7,"cachedContentTokenCount":3,"totalTokenCount":24}}}` + "\n\n"
+}
+
+func TestOpenAIGoSDKConformanceAntigravityProvider(t *testing.T) {
+	srv := newAntigravityRoutingServer(
+		t,
+		http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {
+			writer.Header().Set("Content-Type", "text/event-stream")
+			_, _ = writer.Write([]byte(antigravityConformanceSSEBody()))
+		}),
+	)
+
+	for _, listener := range []string{"openai", "cursor"} {
+		checkAntigravitySDK(t, newConformanceSDKClient(srv, listener), listener == "cursor")
+	}
+}
+
+func checkAntigravitySDK(t *testing.T, client openai.Client, cursor bool) {
+	t.Helper()
+	ctx := context.Background()
+
+	chatParams := openai.ChatCompletionNewParams{
+		Model:       "gemini-fixture",
+		Messages:    []openai.ChatCompletionMessageParamUnion{openai.UserMessage("hi")},
+		Temperature: openai.Float(1.5),
+	}
+	chat, err := client.Chat.Completions.New(ctx, chatParams)
+	if err != nil {
+		t.Fatalf("antigravity chat (cursor=%v): %v", cursor, err)
+	}
+
+	requireSDKShape(t, "antigravity chat.completion", *chat)
+	if chat.Usage.CompletionTokensDetails.ReasoningTokens != 7 ||
+		chat.Usage.PromptTokensDetails.CachedTokens != 3 {
+		t.Errorf(
+			"antigravity chat usage (cursor=%v) = %s, want reasoning 7 and cached 3",
+			cursor,
+			chat.Usage.RawJSON(),
+		)
+	}
+
+	chatParams.StreamOptions = openai.ChatCompletionStreamOptionsParam{
+		IncludeUsage: openai.Bool(true),
+	}
+	chatStream := client.Chat.Completions.NewStreaming(ctx, chatParams)
+	defer func() { _ = chatStream.Close() }()
+
+	for chatStream.Next() {
+		requireSDKShape(t, "antigravity chat.completion.chunk", chatStream.Current())
+	}
+
+	if err := chatStream.Err(); err != nil {
+		t.Fatalf("antigravity chat stream (cursor=%v): %v", cursor, err)
+	}
+
+	if !cursor {
+		rejectedParams := openai.ChatCompletionNewParams{
+			Model:    "gemini-fixture",
+			Messages: []openai.ChatCompletionMessageParamUnion{openai.UserMessage("hi")},
+			Store:    openai.Bool(true),
+		}
+		_, err = client.Chat.Completions.New(ctx, rejectedParams)
+		requireSDKError(
+			t,
+			"antigravity chat unsupported store",
+			err,
+			http.StatusBadRequest,
+			"store",
+		)
+	}
+
+	responseParams := responses.ResponseNewParams{
+		Model:       "gemini-fixture",
+		Input:       responses.ResponseNewParamsInputUnion{OfString: openai.String("hi")},
+		Temperature: openai.Float(1.5),
+	}
+	response, err := client.Responses.New(ctx, responseParams)
+	if err != nil {
+		t.Fatalf("antigravity responses (cursor=%v): %v", cursor, err)
+	}
+
+	requireSDKShape(t, "antigravity response", *response)
+	if response.Usage.OutputTokensDetails.ReasoningTokens != 7 ||
+		response.Usage.InputTokensDetails.CachedTokens != 3 {
+		t.Errorf(
+			"antigravity response usage (cursor=%v) = %s, want reasoning 7 and cached 3",
+			cursor,
+			response.Usage.RawJSON(),
+		)
+	}
+
+	responseStream := client.Responses.NewStreaming(ctx, responseParams)
+	defer func() { _ = responseStream.Close() }()
+
+	for responseStream.Next() {
+		event := responseStream.Current()
+		requireSDKShape(t, "antigravity response stream "+event.Type, event)
+	}
+
+	if err := responseStream.Err(); err != nil {
+		t.Fatalf("antigravity responses stream (cursor=%v): %v", cursor, err)
+	}
+}

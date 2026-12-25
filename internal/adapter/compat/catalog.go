@@ -22,6 +22,7 @@ type providerColumn int
 const (
 	columnCodex providerColumn = iota
 	columnAnthropic
+	columnAntigravity
 )
 
 // warning code and disposition label values carried on CompatibilityWarning.
@@ -50,18 +51,24 @@ func toolUnsupportedWarning(toolType string) CompatibilityWarning {
 
 // catalogEntry is one field's per-provider disposition.
 type catalogEntry struct {
-	param     string
-	codex     disposition
-	anthropic disposition
+	param       string
+	codex       disposition
+	anthropic   disposition
+	antigravity disposition
 }
 
 // dispositionFor returns the entry's disposition for the given column.
 func (e catalogEntry) dispositionFor(column providerColumn) disposition {
-	if column == columnCodex {
+	switch column {
+	case columnCodex:
 		return e.codex
+	case columnAntigravity:
+		return e.antigravity
+	case columnAnthropic:
+		return e.anthropic
+	default:
+		return e.anthropic
 	}
-
-	return e.anthropic
 }
 
 // responsesCatalog lists the Responses request fields whose disposition
@@ -69,53 +76,230 @@ func (e catalogEntry) dispositionFor(column providerColumn) disposition {
 // is not stable, so this fixed order is the canonical warning order. Fields
 // that Translate for both providers never warn and are omitted here.
 var responsesCatalog = []catalogEntry{
-	{param: "previous_response_id", codex: dispositionReject, anthropic: dispositionReject},
-	{param: "model", codex: dispositionTranslate, anthropic: dispositionTranslate},
-	{param: "background", codex: dispositionOmitWarn, anthropic: dispositionOmitWarn},
-	{param: "max_tool_calls", codex: dispositionOmitWarn, anthropic: dispositionOmitWarn},
-	{param: "text", codex: dispositionPartial, anthropic: dispositionOmitWarn},
-	{param: "tools", codex: dispositionPartial, anthropic: dispositionPartial},
-	{param: "tool_choice", codex: dispositionPartial, anthropic: dispositionPartial},
-	{param: "prompt", codex: dispositionReject, anthropic: dispositionReject},
-	{param: "prompt_cache_options", codex: dispositionOmitWarn, anthropic: dispositionOmitWarn},
-	{param: "top_logprobs", codex: dispositionOmitWarn, anthropic: dispositionOmitWarn},
-	{param: "metadata", codex: dispositionPartial, anthropic: dispositionOmitWarn},
-	{param: "temperature", codex: dispositionOmitWarn, anthropic: dispositionTranslate},
-	{param: "top_p", codex: dispositionOmitWarn, anthropic: dispositionTranslate},
-	{param: "user", codex: dispositionOmitWarn, anthropic: dispositionOmitWarn},
-	{param: "safety_identifier", codex: dispositionOmitWarn, anthropic: dispositionOmitWarn},
-	{param: "prompt_cache_key", codex: dispositionOverrideWarn, anthropic: dispositionOmitWarn},
-	{param: "service_tier", codex: dispositionTranslate, anthropic: dispositionOmitWarn},
-	{param: "prompt_cache_retention", codex: dispositionOmitWarn, anthropic: dispositionOmitWarn},
-	{param: "truncation", codex: dispositionOmitWarn, anthropic: dispositionOmitWarn},
-	{param: "reasoning", codex: dispositionTranslate, anthropic: dispositionPartial},
-	{param: "input", codex: dispositionTranslate, anthropic: dispositionPartial},
-	{param: "include", codex: dispositionPartial, anthropic: dispositionOmitWarn},
-	{param: "parallel_tool_calls", codex: dispositionTranslate, anthropic: dispositionOmitWarn},
-	{param: "store", codex: dispositionOverrideWarn, anthropic: dispositionOmitWarn},
-	{param: "instructions", codex: dispositionTranslate, anthropic: dispositionTranslate},
-	{param: "moderation", codex: dispositionOmitWarn, anthropic: dispositionOmitWarn},
-	{param: "stream", codex: dispositionTranslate, anthropic: dispositionTranslate},
-	{param: "stream_options", codex: dispositionOmitWarn, anthropic: dispositionOmitWarn},
-	{param: "conversation", codex: dispositionReject, anthropic: dispositionReject},
-	{param: "context_management", codex: dispositionOmitWarn, anthropic: dispositionOmitWarn},
-	{param: "max_output_tokens", codex: dispositionOmitWarn, anthropic: dispositionTranslate},
-	{param: "max_tokens", codex: dispositionOmitWarn, anthropic: dispositionTranslate},
-	{param: "max_completion_tokens", codex: dispositionOmitWarn, anthropic: dispositionTranslate},
-	{param: "n", codex: dispositionPartial, anthropic: dispositionPartial},
-	{param: "stop", codex: dispositionOmitWarn, anthropic: dispositionTranslate},
+	{
+		param:       "previous_response_id",
+		codex:       dispositionReject,
+		anthropic:   dispositionReject,
+		antigravity: dispositionReject,
+	},
+	{
+		param:       "model",
+		codex:       dispositionTranslate,
+		anthropic:   dispositionTranslate,
+		antigravity: dispositionTranslate,
+	},
+	{
+		param:       "background",
+		codex:       dispositionOmitWarn,
+		anthropic:   dispositionOmitWarn,
+		antigravity: dispositionOmitWarn,
+	},
+	{
+		param:       "max_tool_calls",
+		codex:       dispositionOmitWarn,
+		anthropic:   dispositionOmitWarn,
+		antigravity: dispositionOmitWarn,
+	},
+	{
+		param:       "text",
+		codex:       dispositionPartial,
+		anthropic:   dispositionOmitWarn,
+		antigravity: dispositionOmitWarn,
+	},
+	{
+		param:       "tools",
+		codex:       dispositionPartial,
+		anthropic:   dispositionPartial,
+		antigravity: dispositionPartial,
+	},
+	{
+		param:       "tool_choice",
+		codex:       dispositionPartial,
+		anthropic:   dispositionPartial,
+		antigravity: dispositionPartial,
+	},
+	{
+		param:       "prompt",
+		codex:       dispositionReject,
+		anthropic:   dispositionReject,
+		antigravity: dispositionReject,
+	},
+	{
+		param:       "prompt_cache_options",
+		codex:       dispositionOmitWarn,
+		anthropic:   dispositionOmitWarn,
+		antigravity: dispositionOmitWarn,
+	},
+	{
+		param:       "top_logprobs",
+		codex:       dispositionOmitWarn,
+		anthropic:   dispositionOmitWarn,
+		antigravity: dispositionOmitWarn,
+	},
+	{
+		param:       "metadata",
+		codex:       dispositionPartial,
+		anthropic:   dispositionOmitWarn,
+		antigravity: dispositionOmitWarn,
+	},
+	{
+		param:       "temperature",
+		codex:       dispositionOmitWarn,
+		anthropic:   dispositionTranslate,
+		antigravity: dispositionTranslate,
+	},
+	{
+		param:       "top_p",
+		codex:       dispositionOmitWarn,
+		anthropic:   dispositionTranslate,
+		antigravity: dispositionTranslate,
+	},
+	{
+		param:       "user",
+		codex:       dispositionOmitWarn,
+		anthropic:   dispositionOmitWarn,
+		antigravity: dispositionOmitWarn,
+	},
+	{
+		param:       "safety_identifier",
+		codex:       dispositionOmitWarn,
+		anthropic:   dispositionOmitWarn,
+		antigravity: dispositionOmitWarn,
+	},
+	{
+		param:       "prompt_cache_key",
+		codex:       dispositionOverrideWarn,
+		anthropic:   dispositionOmitWarn,
+		antigravity: dispositionOmitWarn,
+	},
+	{
+		param:       "service_tier",
+		codex:       dispositionTranslate,
+		anthropic:   dispositionOmitWarn,
+		antigravity: dispositionOmitWarn,
+	},
+	{
+		param:       "prompt_cache_retention",
+		codex:       dispositionOmitWarn,
+		anthropic:   dispositionOmitWarn,
+		antigravity: dispositionOmitWarn,
+	},
+	{
+		param:       "truncation",
+		codex:       dispositionOmitWarn,
+		anthropic:   dispositionOmitWarn,
+		antigravity: dispositionOmitWarn,
+	},
+	{
+		param:       "reasoning",
+		codex:       dispositionTranslate,
+		anthropic:   dispositionPartial,
+		antigravity: dispositionPartial,
+	},
+	{
+		param:       "input",
+		codex:       dispositionTranslate,
+		anthropic:   dispositionPartial,
+		antigravity: dispositionPartial,
+	},
+	{
+		param:       "include",
+		codex:       dispositionPartial,
+		anthropic:   dispositionOmitWarn,
+		antigravity: dispositionOmitWarn,
+	},
+	{
+		param:       "parallel_tool_calls",
+		codex:       dispositionTranslate,
+		anthropic:   dispositionOmitWarn,
+		antigravity: dispositionOmitWarn,
+	},
+	{
+		param:       "store",
+		codex:       dispositionOverrideWarn,
+		anthropic:   dispositionOmitWarn,
+		antigravity: dispositionOmitWarn,
+	},
+	{
+		param:       "instructions",
+		codex:       dispositionTranslate,
+		anthropic:   dispositionTranslate,
+		antigravity: dispositionTranslate,
+	},
+	{
+		param:       "moderation",
+		codex:       dispositionOmitWarn,
+		anthropic:   dispositionOmitWarn,
+		antigravity: dispositionOmitWarn,
+	},
+	{
+		param:       "stream",
+		codex:       dispositionTranslate,
+		anthropic:   dispositionTranslate,
+		antigravity: dispositionTranslate,
+	},
+	{
+		param:       "stream_options",
+		codex:       dispositionOmitWarn,
+		anthropic:   dispositionOmitWarn,
+		antigravity: dispositionOmitWarn,
+	},
+	{
+		param:       "conversation",
+		codex:       dispositionReject,
+		anthropic:   dispositionReject,
+		antigravity: dispositionReject,
+	},
+	{
+		param:       "context_management",
+		codex:       dispositionOmitWarn,
+		anthropic:   dispositionOmitWarn,
+		antigravity: dispositionOmitWarn,
+	},
+	{
+		param:       "max_output_tokens",
+		codex:       dispositionOmitWarn,
+		anthropic:   dispositionTranslate,
+		antigravity: dispositionTranslate,
+	},
+	{
+		param:       "max_tokens",
+		codex:       dispositionOmitWarn,
+		anthropic:   dispositionTranslate,
+		antigravity: dispositionTranslate,
+	},
+	{
+		param:       "max_completion_tokens",
+		codex:       dispositionOmitWarn,
+		anthropic:   dispositionTranslate,
+		antigravity: dispositionTranslate,
+	},
+	{
+		param:       "n",
+		codex:       dispositionPartial,
+		anthropic:   dispositionPartial,
+		antigravity: dispositionPartial,
+	},
+	{
+		param:       "stop",
+		codex:       dispositionOmitWarn,
+		anthropic:   dispositionTranslate,
+		antigravity: dispositionTranslate,
+	},
 }
 
 // providerColumnFor maps a resolved backend to its catalog column. Codex
-// reads the Codex column; Anthropic and Claude read the Anthropic column.
-// Only Codex, Anthropic, and Claude have warning columns.
+// reads the Codex column; Anthropic and Claude read the Anthropic column;
+// Antigravity reads the Antigravity column. Passthrough has no warning column.
 func providerColumnFor(provider adaptermodel.BackendID) (providerColumn, bool) {
 	switch provider {
 	case adaptermodel.BackendCodex:
 		return columnCodex, true
 	case adaptermodel.BackendAnthropic, adaptermodel.BackendClaude:
 		return columnAnthropic, true
-	case adaptermodel.BackendPassthroughOverride, adaptermodel.BackendAntigravity:
+	case adaptermodel.BackendAntigravity:
+		return columnAntigravity, true
+	case adaptermodel.BackendPassthroughOverride:
 		return columnCodex, false
 	default:
 		return columnCodex, false
@@ -124,11 +308,16 @@ func providerColumnFor(provider adaptermodel.BackendID) (providerColumn, bool) {
 
 // backendLabel is the sanitized provider name used in warning messages.
 func backendLabel(column providerColumn) string {
-	if column == columnCodex {
+	switch column {
+	case columnCodex:
 		return "codex"
+	case columnAntigravity:
+		return "antigravity"
+	case columnAnthropic:
+		return "anthropic"
+	default:
+		return "anthropic"
 	}
-
-	return "anthropic"
 }
 
 // warningFor builds the warning for a warnable catalog entry under the
