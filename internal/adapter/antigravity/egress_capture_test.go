@@ -226,3 +226,96 @@ func assertCodeAssistCapture(
 		t.Fatal("capture did not redact the Authorization header and response body echo")
 	}
 }
+
+func TestGenerationCapturePreservesGzipHeaderAndDecodedBody(t *testing.T) {
+	const token = "fixture-bearer-value"
+
+	server := httptest.NewTLSServer(
+		http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+			if request.Header.Get("Content-Encoding") != "gzip" {
+				t.Errorf("Content-Encoding = %q, want gzip", request.Header.Get("Content-Encoding"))
+			}
+
+			writer.Header().Set("Content-Type", "text/event-stream")
+			writer.WriteHeader(http.StatusOK)
+			_, _ = io.WriteString(writer, "data: {\"text\":\"ok\"}\n\n")
+		}),
+	)
+	defer server.Close()
+
+	store, err := capture.Open(t.Context(), capture.Config{Dir: t.TempDir()}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := store.StartWriter(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Cleanup(func() { _ = store.Close(t.Context(), "test cleanup") })
+
+	client, err := antigravity.NewClient(antigravity.ClientOptions{
+		BaseURL:    server.URL,
+		HTTPClient: server.Client(),
+		Capture:    store,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	headers := antigravity.CodeAssistHeaders("antigravity/cli/1.6.4")
+	headers.Set("Content-Encoding", "gzip")
+
+	response, err := client.Stream(
+		t.Context(),
+		token,
+		antigravity.CodeAssistEnvelope{Model: "gemini-4-neon-medium"},
+		headers,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	_, _ = io.ReadAll(response.Body)
+	if err := response.Body.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	segmentPath := store.CurrentSegmentPath()
+	if err := store.Close(t.Context(), "test"); err != nil {
+		t.Fatal(err)
+	}
+
+	db, err := sql.Open("sqlite3", "file:"+segmentPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+
+	query, err := os.ReadFile("testdata/request_capture.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var reqHeaders, reqBody string
+	err = db.QueryRowContext(
+		t.Context(),
+		string(query),
+		"/v1internal:streamGenerateContent",
+		"adapter.antigravity.egress",
+	).Scan(
+		&reqHeaders,
+		&reqBody,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if !strings.Contains(reqHeaders, `"Content-Encoding":["gzip"]`) {
+		t.Fatalf("req_headers = %s, want Content-Encoding gzip", reqHeaders)
+	}
+
+	if !strings.Contains(reqBody, `"model":"gemini-4-neon-medium"`) {
+		t.Fatalf("req_body = %s, want decoded JSON body", reqBody)
+	}
+}

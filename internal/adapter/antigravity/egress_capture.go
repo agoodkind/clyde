@@ -56,7 +56,14 @@ func captureCodeAssist(
 	)
 	bodyValues, bodyValuesComplete := capture.SensitiveHTTPBodyValuesWithStatus(requestBody)
 	requestValues = append(requestValues, bodyValues...)
-	requestHeaders, cleanRequestBody := capture.RedactHTTP(request.Header, requestBody)
+	captureHeaders := request.Header.Clone()
+	contentEncoding := strings.TrimSpace(captureHeaders.Get(outboundContentEncoding))
+	captureHeaders.Del(outboundContentEncoding)
+	requestHeaders, cleanRequestBody := capture.RedactHTTP(captureHeaders, requestBody)
+	if contentEncoding != "" {
+		requestHeaders.Set(outboundContentEncoding, contentEncoding)
+	}
+
 	sink := capture.NewCappedBuffer(captureResponseBodyCap)
 	response.Body = &capturedResponseBody{
 		Reader: io.TeeReader(response.Body, sink),
