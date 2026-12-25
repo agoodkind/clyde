@@ -60,7 +60,10 @@ func NewCodeAssistEnvelope(
 	}, nil
 }
 
-const labelBoolFalse = "false"
+const (
+	labelBoolFalse = "false"
+	labelBoolTrue  = "true"
+)
 
 func normalizeLabels(metadata EnvelopeMetadata) *CodeAssistLabels {
 	if metadata.Labels == nil {
@@ -85,7 +88,7 @@ func normalizeLabels(metadata EnvelopeMetadata) *CodeAssistLabels {
 	}
 
 	if out.LastStepIndex == "" {
-		out.LastStepIndex = strconv.Itoa(metadata.Step)
+		out.LastStepIndex = strconv.Itoa(max(metadata.Step-1, 0))
 	}
 
 	if out.RequestID == "" {

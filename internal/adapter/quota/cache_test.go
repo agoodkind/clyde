@@ -66,3 +66,58 @@ func TestQuotaReuseAndExpiry(t *testing.T) {
 		},
 	)
 }
+
+func TestReadWithTTLRefreshesWhenActiveTTLIsShorterThanIdleEntry(t *testing.T) {
+	var cache quota.Cache
+	var reads atomic.Int32
+	now := time.Unix(1_000, 0)
+	reset := now.Add(5 * time.Hour)
+	load := func() (quota.UsageSnapshot, error) {
+		reads.Add(1)
+
+		return quota.UsageSnapshot{
+			Windows: []quota.UsageWindow{
+				{Duration: quota.FiveHours, UsedPercent: 10, ResetsAt: &reset},
+			},
+		}, nil
+	}
+
+	if _, err := cache.ReadWithTTL(
+		t.Context(),
+		"acct",
+		func() time.Time { return now },
+		20*time.Minute,
+		load,
+	); err != nil {
+		t.Fatal(err)
+	}
+
+	now = now.Add(5 * time.Minute)
+	if _, err := cache.ReadWithTTL(
+		t.Context(),
+		"acct",
+		func() time.Time { return now },
+		20*time.Minute,
+		load,
+	); err != nil {
+		t.Fatal(err)
+	}
+
+	if reads.Load() != 1 {
+		t.Fatalf("idle read refreshed early: %d reads, want 1", reads.Load())
+	}
+
+	if _, err := cache.ReadWithTTL(
+		t.Context(),
+		"acct",
+		func() time.Time { return now },
+		2*time.Minute,
+		load,
+	); err != nil {
+		t.Fatal(err)
+	}
+
+	if reads.Load() != 2 {
+		t.Fatalf("active read did not refresh stale idle entry: %d reads, want 2", reads.Load())
+	}
+}
