@@ -12,10 +12,11 @@ import (
 type errorReason string
 
 const (
-	reasonRateLimit  errorReason = "RATE_LIMIT_EXCEEDED"
-	reasonQuota      errorReason = "QUOTA_EXHAUSTED"
-	reasonCapacity   errorReason = "MODEL_CAPACITY_EXHAUSTED"
-	reasonValidation errorReason = "VALIDATION_REQUIRED"
+	reasonRateLimit    errorReason = "RATE_LIMIT_EXCEEDED"
+	reasonQuota        errorReason = "QUOTA_EXHAUSTED"
+	reasonCapacity     errorReason = "MODEL_CAPACITY_EXHAUSTED"
+	reasonValidation   errorReason = "VALIDATION_REQUIRED"
+	reasonTOSViolation errorReason = "TOS_VIOLATION"
 
 	errorInfoType    = "type.googleapis.com/google.rpc.ErrorInfo"
 	retryInfoType    = "type.googleapis.com/google.rpc.RetryInfo"
@@ -29,6 +30,7 @@ type classifiedDetails struct {
 	retryDelay time.Duration
 	retryable  bool
 	terminal   bool
+	suspended  bool
 }
 
 func classifyDetails(details []errorDetail) classifiedDetails {
@@ -83,11 +85,26 @@ func (result *classifiedDetails) applyErrorInfo(detail errorDetail) {
 	case reasonValidation:
 		result.reason = detail.Reason
 		result.link = validationLink(metadata.ValidationLink)
+	case reasonTOSViolation:
+		result.reason = detail.Reason
+		result.terminal = true
+		result.suspended = true
 	default:
 		if result.reason == "" {
 			result.reason = detail.Reason
 		}
 	}
+}
+
+func isAccountSuspendedMessage(status int, message string) bool {
+	if status != http.StatusForbidden {
+		return false
+	}
+
+	lower := strings.ToLower(message)
+
+	return strings.Contains(lower, "violation of terms of service") ||
+		strings.Contains(lower, "service has been disabled in this account")
 }
 
 func (metadata errorMetadata) quotaResetUnix() *int64 {

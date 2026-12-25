@@ -17,6 +17,8 @@ import (
 
 const (
 	fetchUserInfoPath    = "/v1internal:fetchUserInfo"
+	fetchConfigPath      = "/v1alpha:fetchConfig"
+	defaultAICodeBaseURL = "https://aicode.googleapis.com"
 	userInfoCacheTTL     = time.Hour
 	userInfoRetryBackoff = 5 * time.Minute
 )
@@ -92,6 +94,70 @@ func (p *Provider) ensureUserInfo(
 	}
 
 	p.userInfo.recordSuccess(fingerprint, now)
+}
+
+func (p *Provider) ensureAICodeConfig(
+	ctx context.Context,
+	identity WireIdentity,
+	token string,
+	fingerprint string,
+) {
+	if !identity.HasRequestLabels || p.aicodeBaseURL == "" || token == "" || fingerprint == "" {
+		return
+	}
+
+	now := p.now()
+	if !p.aicodeConfig.needsFetch(fingerprint, now) {
+		return
+	}
+
+	headers, err := p.outboundHeaders(ctx, "")
+	if err != nil {
+		p.aicodeConfig.recordFailure(fingerprint, now)
+		slog.DebugContext(ctx, "adapter.antigravity.aicode_config_headers_failed", "err", err)
+
+		return
+	}
+
+	request, err := http.NewRequestWithContext(
+		ctx,
+		http.MethodGet,
+		p.aicodeBaseURL+fetchConfigPath,
+		nil,
+	)
+	if err != nil {
+		p.aicodeConfig.recordFailure(fingerprint, now)
+		slog.DebugContext(ctx, "adapter.antigravity.aicode_config_request_failed", "err", err)
+
+		return
+	}
+
+	applyOutboundHeaders(request.Header, headers, token)
+	request.Header.Del(headerContentType)
+
+	response, err := p.client.httpClient.Do(request)
+	if err != nil {
+		p.aicodeConfig.recordFailure(fingerprint, now)
+		slog.DebugContext(ctx, "adapter.antigravity.aicode_config_failed", "err", err)
+
+		return
+	}
+	defer response.Body.Close()
+	_, _ = io.Copy(io.Discard, io.LimitReader(response.Body, maxUpstreamErrorBytes))
+
+	if response.StatusCode < http.StatusOK || response.StatusCode >= http.StatusMultipleChoices {
+		p.aicodeConfig.recordFailure(fingerprint, now)
+		slog.DebugContext(
+			ctx,
+			"adapter.antigravity.aicode_config_rejected",
+			"status",
+			response.StatusCode,
+		)
+
+		return
+	}
+
+	p.aicodeConfig.recordSuccess(fingerprint, now)
 }
 
 func (p *Provider) projectRequest(

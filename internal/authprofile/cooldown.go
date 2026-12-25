@@ -14,6 +14,9 @@ const (
 	CooldownReasonQuota CooldownReason = "quota"
 	// CooldownReasonAuth records a per-profile auth or refresh cooldown.
 	CooldownReasonAuth CooldownReason = "auth"
+	// CooldownReasonSuspended records a permanent in-memory quarantine for a
+	// disabled or suspended account.
+	CooldownReasonSuspended CooldownReason = "suspended"
 )
 
 type quotaCooldownKey struct {
@@ -33,10 +36,11 @@ type authCooldownKey struct {
 // Quota cooldowns are scoped by (provider, profile, model). Auth cooldowns are
 // scoped by (provider, profile) across all models.
 type CooldownTracker struct {
-	mu    sync.Mutex
-	now   func() time.Time
-	quota map[quotaCooldownKey]time.Time
-	auth  map[authCooldownKey]time.Time
+	mu        sync.Mutex
+	now       func() time.Time
+	quota     map[quotaCooldownKey]time.Time
+	auth      map[authCooldownKey]time.Time
+	suspended map[authCooldownKey]string
 }
 
 // NewCooldownTracker constructs a thread-safe in-memory cooldown tracker.
@@ -51,10 +55,11 @@ func NewCooldownTracker(now func() time.Time) *CooldownTracker {
 	}
 
 	return &CooldownTracker{
-		mu:    sync.Mutex{},
-		now:   now,
-		quota: make(map[quotaCooldownKey]time.Time),
-		auth:  make(map[authCooldownKey]time.Time),
+		mu:        sync.Mutex{},
+		now:       now,
+		quota:     make(map[quotaCooldownKey]time.Time),
+		auth:      make(map[authCooldownKey]time.Time),
+		suspended: make(map[authCooldownKey]string),
 	}
 }
 
@@ -135,6 +140,60 @@ func (tracker *CooldownTracker) RecordAuthCooldown(
 	}
 }
 
+// RecordSuspended quarantines (provider, profile) across all models until
+// daemon reload or an explicit Clear call.
+//
+// Callers invoke RecordSuspended after an upstream Terms of Service or account
+// suspension rejection so later requests do not keep contacting upstream with
+// the disabled account.
+//
+// Effect:
+//   - quarantines ("antigravity", "default") until reload or Clear.
+func (tracker *CooldownTracker) RecordSuspended(
+	provider ProviderKey,
+	profile ProfileID,
+	reason string,
+) {
+	if tracker == nil {
+		return
+	}
+
+	key := authCooldownKey{
+		provider: provider,
+		profile:  profile,
+	}
+
+	tracker.mu.Lock()
+	defer tracker.mu.Unlock()
+
+	if tracker.suspended == nil {
+		tracker.suspended = make(map[authCooldownKey]string)
+	}
+
+	tracker.suspended[key] = strings.TrimSpace(reason)
+}
+
+// IsSuspended reports whether (provider, profile) is quarantined as suspended.
+//
+// Results:
+//   - reason: recorded suspension message when quarantined.
+//   - suspended: true when the profile is quarantined.
+func (tracker *CooldownTracker) IsSuspended(
+	provider ProviderKey,
+	profile ProfileID,
+) (string, bool) {
+	if tracker == nil {
+		return "", false
+	}
+
+	tracker.mu.Lock()
+	defer tracker.mu.Unlock()
+
+	reason, ok := tracker.suspended[authCooldownKey{provider: provider, profile: profile}]
+
+	return reason, ok
+}
+
 // IsCooledDown reports whether (provider, profile, model) has an active auth
 // or quota cooldown.
 //
@@ -180,6 +239,7 @@ func (tracker *CooldownTracker) Clear(
 	defer tracker.mu.Unlock()
 
 	delete(tracker.auth, authCooldownKey{provider: provider, profile: profile})
+	delete(tracker.suspended, authCooldownKey{provider: provider, profile: profile})
 	delete(
 		tracker.quota,
 		quotaCooldownKey{
@@ -225,7 +285,11 @@ func (tracker *CooldownTracker) SelectCandidates(
 	var earliestUntil time.Time
 
 	for idx, profile := range profiles {
-		until, _, cooled := tracker.cooldownLocked(provider, profile, model, now)
+		until, reason, cooled := tracker.cooldownLocked(provider, profile, model, now)
+		if reason == CooldownReasonSuspended {
+			continue
+		}
+
 		if !cooled {
 			available = append(available, profile)
 
@@ -242,6 +306,10 @@ func (tracker *CooldownTracker) SelectCandidates(
 		return available
 	}
 
+	if earliestIdx < 0 {
+		return nil
+	}
+
 	return []ProfileID{profiles[earliestIdx]}
 }
 
@@ -252,6 +320,10 @@ func (tracker *CooldownTracker) cooldownLocked(
 	now time.Time,
 ) (time.Time, CooldownReason, bool) {
 	aKey := authCooldownKey{provider: provider, profile: profile}
+	if _, ok := tracker.suspended[aKey]; ok {
+		return time.Time{}, CooldownReasonSuspended, true
+	}
+
 	if authUntil, ok := tracker.auth[aKey]; ok {
 		if authUntil.After(now) {
 			return authUntil, CooldownReasonAuth, true

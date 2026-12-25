@@ -511,3 +511,77 @@ func TestExecuteWithProfileFailoverDoesNotCooldownOnCanceledContext(t *testing.T
 		t.Fatal("canceled request must not cool down primary profile")
 	}
 }
+
+type suspendedTestError struct {
+	msg string
+}
+
+func (e suspendedTestError) Error() string          { return e.msg }
+func (e suspendedTestError) AccountSuspended() bool { return true }
+
+func TestFailoverQuarantinesSuspendedProfileAndFailsFastLocally(t *testing.T) {
+	t.Parallel()
+
+	dispatcher, err := authprofile.NewDispatcher(authprofile.DispatcherOptions{
+		PortLogins: map[int]map[authprofile.ProviderKey][]authprofile.ProfileID{
+			failoverPoolPort: {
+				"antigravity": {"default"},
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewDispatcher: %v", err)
+	}
+
+	srv := &Server{
+		deps: Deps{AuthDispatcher: dispatcher},
+		log:  slog.New(slog.NewTextHandler(io.Discard, nil)),
+	}
+
+	ctx := authprofile.WithIngressPort(t.Context(), failoverPoolPort)
+	var calls int
+
+	_, firstErr := srv.executeWithProfileFailover(
+		ctx,
+		adapterresolver.ProviderAntigravity,
+		"gemini-4-neon-high",
+		"req-tos-1",
+		newProviderCollectorWriter(),
+		nil,
+		func(context.Context) (adapterprovider.Result, error) {
+			calls++
+
+			return adapterprovider.Result{}, suspendedTestError{
+				msg: "antigravity HTTP 403: violation of Terms of Service",
+			}
+		},
+	)
+	if firstErr == nil || calls != 1 {
+		t.Fatalf("first call = (%v, calls=%d), want suspended error with 1 call", firstErr, calls)
+	}
+
+	_, secondErr := srv.executeWithProfileFailover(
+		ctx,
+		adapterresolver.ProviderAntigravity,
+		"gemini-4-neon-high",
+		"req-tos-2",
+		newProviderCollectorWriter(),
+		nil,
+		func(context.Context) (adapterprovider.Result, error) {
+			calls++
+
+			return adapterprovider.Result{}, nil
+		},
+	)
+	if secondErr == nil || calls != 1 {
+		t.Fatalf(
+			"second call = (%v, calls=%d), want local quarantine error with 1 upstream call",
+			secondErr,
+			calls,
+		)
+	}
+
+	if !strings.Contains(secondErr.Error(), "Terms of Service") {
+		t.Fatalf("second error = %q, want preserved suspension message", secondErr.Error())
+	}
+}

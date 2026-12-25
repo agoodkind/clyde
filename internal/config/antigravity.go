@@ -38,6 +38,11 @@ type AdapterAntigravity struct {
 	// ToolNameMap maps caller tool names to outbound Antigravity tool names.
 	// Matched names swap on outbound requests and swap back on streamed tool calls.
 	ToolNameMap map[string]string `json:"toolNameMap,omitempty" toml:"tool_name_map,omitempty"`
+	// SystemPromptPrefix prepends an Antigravity identity block and wraps
+	// caller instructions inside <user_rules> when non-empty.
+	SystemPromptPrefix string `json:"systemPromptPrefix,omitempty" toml:"system_prompt_prefix,omitempty"`
+	// AICodeBaseURL overrides the aicode.googleapis.com origin for fetchConfig.
+	AICodeBaseURL string `json:"aicodeBaseUrl,omitempty" toml:"aicode_base_url,omitempty"`
 }
 
 // ResolveOAuthClient reads the configured Google OAuth client values.

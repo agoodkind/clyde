@@ -23,6 +23,16 @@ type UpstreamError struct {
 	Retryable  bool
 	RetryAfter time.Duration
 	Quota      *errcontract.QuotaExhaustion
+	Suspended  bool
+}
+
+// AccountSuspended reports whether Code Assist rejected the account as
+// disabled or suspended for a Terms of Service violation.
+//
+// Results:
+//   - suspended: true when the account must be quarantined from retries.
+func (upstream *UpstreamError) AccountSuspended() bool {
+	return upstream != nil && upstream.Suspended
 }
 
 // Error returns the upstream HTTP status and sanitized error message.
@@ -102,16 +112,19 @@ func ParseUpstreamError(status int, body []byte) *UpstreamError {
 	}
 
 	class := classifySemanticError(status, code, message, details)
+	suspended := details.suspended || isAccountSuspendedMessage(status, message)
 
 	return &UpstreamError{
 		Status:  status,
 		Code:    code,
 		Message: message,
 		Class:   class,
-		Retryable: !details.terminal && (class == errcontract.UpstreamClassServerError ||
-			(class == errcontract.UpstreamClassRateLimit && details.retryable)),
+		Retryable: !details.terminal && !suspended &&
+			(class == errcontract.UpstreamClassServerError ||
+				(class == errcontract.UpstreamClassRateLimit && details.retryable)),
 		RetryAfter: details.retryDelay,
 		Quota:      details.quota,
+		Suspended:  suspended,
 	}
 }
 
