@@ -76,6 +76,13 @@ type UpstreamErrorDecoder interface {
 	DecodeUpstreamError(body []byte) UpstreamDetails
 }
 
+// AccountSuspension reports an upstream error indicating that the account
+// itself is disabled or suspended (such as a Terms of Service violation)
+// and must be quarantined instead of retried on later requests.
+type AccountSuspension interface {
+	AccountSuspended() bool
+}
+
 const (
 	// ClientContractCompatibility selects the error shape that the family
 	// mapper and renderer produce by default.

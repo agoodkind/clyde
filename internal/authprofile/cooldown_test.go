@@ -70,3 +70,31 @@ func TestCooldownTrackerAllCooledDownPicksEarliestExpiryAndTiesByOrder(t *testin
 		t.Fatalf("SelectCandidates(after clear) = %v, want [first]", gotAfterClear)
 	}
 }
+
+func TestCooldownTrackerNeverSelectsSuspendedProfile(t *testing.T) {
+	t.Parallel()
+
+	now := time.Date(2026, 12, 23, 21, 0, 0, 0, time.UTC)
+	tracker := authprofile.NewCooldownTracker(func() time.Time { return now })
+
+	profiles := []authprofile.ProfileID{"turnsandcolds", "default"}
+	tracker.RecordQuotaCooldown(
+		"antigravity",
+		"turnsandcolds",
+		"gemini-4-neon-high",
+		now.Add(5*time.Hour),
+	)
+	tracker.RecordSuspended("antigravity", "default", "TOS_VIOLATION")
+
+	got := tracker.SelectCandidates("antigravity", profiles, "gemini-4-neon-high")
+	if !slices.Equal(got, []authprofile.ProfileID{"turnsandcolds"}) {
+		t.Fatalf("SelectCandidates = %v, want [turnsandcolds]", got)
+	}
+
+	tracker.RecordSuspended("antigravity", "turnsandcolds", "TOS_VIOLATION")
+
+	gotAllSuspended := tracker.SelectCandidates("antigravity", profiles, "gemini-4-neon-high")
+	if len(gotAllSuspended) != 0 {
+		t.Fatalf("SelectCandidates(all suspended) = %v, want nil", gotAllSuspended)
+	}
+}

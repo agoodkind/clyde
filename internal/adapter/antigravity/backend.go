@@ -54,20 +54,23 @@ var defaultStreamRetryPolicy = retry.Policy{
 
 // Provider executes Gemini requests and translates the upstream response.
 type Provider struct {
-	auth              provider.AuthLookup
-	client            *Client
-	projects          *ProjectManager
-	versions          *VersionResolver
-	configuredVersion string
-	captureStore      *capture.Store
-	wireBaseline      *WireBaselineLoader
-	now               func() time.Time
-	includeThoughts   bool
-	usage             quota.Cache
-	modelEnums        modelEnumCache
-	userInfo          userInfoCache
-	toolNameMap       map[string]string
-	lastGenerationAt  atomic.Int64
+	auth               provider.AuthLookup
+	client             *Client
+	projects           *ProjectManager
+	versions           *VersionResolver
+	configuredVersion  string
+	captureStore       *capture.Store
+	wireBaseline       *WireBaselineLoader
+	now                func() time.Time
+	includeThoughts    bool
+	usage              quota.Cache
+	modelEnums         modelEnumCache
+	userInfo           userInfoCache
+	aicodeConfig       userInfoCache
+	aicodeBaseURL      string
+	systemPromptPrefix string
+	toolNameMap        map[string]string
+	lastGenerationAt   atomic.Int64
 }
 
 var _ provider.Provider = (*Provider)(nil)
@@ -133,6 +136,11 @@ func NewProvider(deps provider.Deps, options ...ProviderOption) (*Provider, erro
 		CacheTTL:          0,
 	})
 
+	aicodeBaseURL := strings.TrimRight(strings.TrimSpace(settings.AICodeBaseURL), "/")
+	if aicodeBaseURL == "" && strings.TrimSpace(settings.BaseURL) == "" {
+		aicodeBaseURL = defaultAICodeBaseURL
+	}
+
 	instance := &Provider{
 		auth:              deps.Auth,
 		client:            client,
@@ -155,8 +163,15 @@ func NewProvider(deps provider.Deps, options ...ProviderOption) (*Provider, erro
 			fetched: nil,
 			failed:  nil,
 		},
-		toolNameMap:      normalizeToolNameMap(settings.ToolNameMap),
-		lastGenerationAt: atomic.Int64{},
+		aicodeConfig: userInfoCache{
+			mu:      sync.Mutex{},
+			fetched: nil,
+			failed:  nil,
+		},
+		aicodeBaseURL:      aicodeBaseURL,
+		systemPromptPrefix: strings.TrimSpace(settings.SystemPromptPrefix),
+		toolNameMap:        normalizeToolNameMap(settings.ToolNameMap),
+		lastGenerationAt:   atomic.Int64{},
 	}
 	instance.projects = NewProjectManager(ProjectManagerOptions{
 		HTTPClient: client.httpClient,
@@ -214,6 +229,7 @@ func (p *Provider) Execute(
 
 	toolMapper := buildToolNameMapper(p.toolNameMap, body)
 	toolMapper.applyToRequest(&body)
+	applySystemPromptPrefix(&body, p.systemPromptPrefix)
 	p.lastGenerationAt.Store(p.now().UnixNano())
 
 	token, fingerprint, err := p.authorization(ctx)
@@ -258,6 +274,7 @@ func (p *Provider) Execute(
 	}
 
 	p.ensureUserInfo(ctx, identity, token, fingerprint)
+	p.ensureAICodeConfig(ctx, identity, token, fingerprint)
 	modelEnum := p.resolveModelEnum(ctx, identity, request.Model, token, fingerprint)
 
 	envelope, err := NewCodeAssistEnvelope(

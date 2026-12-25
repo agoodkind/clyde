@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"goodkind.io/clyde/internal/adapter/errcontract"
 	adapterprovider "goodkind.io/clyde/internal/adapter/provider"
 	adapterresolver "goodkind.io/clyde/internal/adapter/resolver"
 	"goodkind.io/clyde/internal/authprofile"
@@ -39,6 +40,17 @@ func resetWriterForRetry(writer adapterprovider.EventWriter) {
 	}
 }
 
+type profileFailoverContext struct {
+	cooldowns    *authprofile.CooldownTracker
+	providerKey  authprofile.ProviderKey
+	candidates   []authprofile.ProfileID
+	profileCount int
+	model        string
+	requestID    string
+	writer       adapterprovider.EventWriter
+	classify     func(error) *adapterError
+}
+
 func (s *Server) executeWithProfileFailover(
 	ctx context.Context,
 	provider adapterresolver.ProviderID,
@@ -56,12 +68,33 @@ func (s *Server) executeWithProfileFailover(
 	providerKey := authprofile.ProviderKey(provider.String())
 
 	profiles, resolveErr := dispatcher.ResolveProfiles(ctx, providerKey)
-	if resolveErr != nil || len(profiles) <= 1 {
+	if resolveErr != nil || len(profiles) == 0 {
 		return attempt(ctx)
 	}
 
 	cooldowns := dispatcher.Cooldowns()
 	candidates := cooldowns.SelectCandidates(providerKey, profiles, model)
+	if len(candidates) == 0 {
+		return adapterprovider.Result{}, s.allProfilesSuspendedError(
+			ctx,
+			cooldowns,
+			providerKey,
+			profiles[0],
+			model,
+			requestID,
+		)
+	}
+
+	failoverCtx := profileFailoverContext{
+		cooldowns:    cooldowns,
+		providerKey:  providerKey,
+		candidates:   candidates,
+		profileCount: len(profiles),
+		model:        model,
+		requestID:    requestID,
+		writer:       writer,
+		classify:     classify,
+	}
 
 	var lastResult adapterprovider.Result
 	var lastErr error
@@ -72,8 +105,13 @@ func (s *Server) executeWithProfileFailover(
 		}
 
 		hasFallback := idx < len(candidates)-1
-		attemptCtx := authprofile.WithProfileOverride(ctx, providerKey, profile)
-		attemptCtx = authprofile.WithHasFallbackProfile(attemptCtx, hasFallback)
+		attemptCtx := prepareProfileAttemptCtx(
+			ctx,
+			providerKey,
+			profile,
+			len(profiles),
+			hasFallback,
+		)
 
 		result, err := attempt(attemptCtx)
 		if err == nil {
@@ -85,54 +123,202 @@ func (s *Server) executeWithProfileFailover(
 		lastResult = result
 		lastErr = err
 
-		if writerCommitted(writer) || isContextCancellationError(ctx, err) {
+		if !s.shouldContinueFailover(ctx, failoverCtx, idx, profile, err) {
 			return lastResult, lastErr
 		}
-
-		reason, until, status, eligible := classifyFailoverError(err, classify, cooldowns.Now())
-		if !eligible {
-			return lastResult, lastErr
-		}
-
-		recordProfileCooldown(cooldowns, providerKey, profile, model, reason, until)
-
-		if hasFallback {
-			s.logProfileFailover(
-				ctx,
-				requestID,
-				providerKey,
-				profile,
-				candidates[idx+1],
-				model,
-				reason,
-				status,
-				until,
-			)
-
-			continue
-		}
-
-		s.log.WarnContext(
-			ctx,
-			"adapter.authprofile.pool_exhausted",
-			"concern",
-			"adapter.providers",
-			"component",
-			"adapter",
-			"subcomponent",
-			"profile_failover",
-			"request_id",
-			requestID,
-			"provider",
-			providerKey.String(),
-			"model",
-			model,
-			"tried_count",
-			len(candidates),
-		)
 	}
 
 	return lastResult, lastErr
+}
+
+func (s *Server) shouldContinueFailover(
+	ctx context.Context,
+	failover profileFailoverContext,
+	idx int,
+	profile authprofile.ProfileID,
+	err error,
+) bool {
+	if writerCommitted(failover.writer) || isContextCancellationError(ctx, err) {
+		return false
+	}
+
+	hasFallback := idx < len(failover.candidates)-1
+
+	if isAccountSuspendedError(err) {
+		s.recordSuspendedProfile(
+			ctx,
+			failover.cooldowns,
+			failover.providerKey,
+			profile,
+			failover.model,
+			failover.requestID,
+			err,
+		)
+
+		return hasFallback
+	}
+
+	if failover.profileCount <= 1 {
+		return false
+	}
+
+	reason, until, status, eligible := classifyFailoverError(
+		err,
+		failover.classify,
+		failover.cooldowns.Now(),
+	)
+	if !eligible {
+		return false
+	}
+
+	recordProfileCooldown(
+		failover.cooldowns,
+		failover.providerKey,
+		profile,
+		failover.model,
+		reason,
+		until,
+	)
+
+	if hasFallback {
+		s.logProfileFailover(
+			ctx,
+			failover.requestID,
+			failover.providerKey,
+			profile,
+			failover.candidates[idx+1],
+			failover.model,
+			reason,
+			status,
+			until,
+		)
+
+		return true
+	}
+
+	s.logPoolExhausted(
+		ctx,
+		failover.requestID,
+		failover.providerKey,
+		failover.model,
+		len(failover.candidates),
+	)
+
+	return false
+}
+
+func prepareProfileAttemptCtx(
+	ctx context.Context,
+	providerKey authprofile.ProviderKey,
+	profile authprofile.ProfileID,
+	profileCount int,
+	hasFallback bool,
+) context.Context {
+	if profileCount <= 1 {
+		return ctx
+	}
+
+	attemptCtx := authprofile.WithProfileOverride(ctx, providerKey, profile)
+
+	return authprofile.WithHasFallbackProfile(attemptCtx, hasFallback)
+}
+
+func (s *Server) allProfilesSuspendedError(
+	ctx context.Context,
+	cooldowns *authprofile.CooldownTracker,
+	providerKey authprofile.ProviderKey,
+	profile authprofile.ProfileID,
+	model string,
+	requestID string,
+) *adapterError {
+	reason, _ := cooldowns.IsSuspended(providerKey, profile)
+	if reason == "" {
+		reason = "account is suspended and quarantined from upstream requests"
+	}
+
+	s.log.WarnContext(
+		ctx,
+		"adapter.authprofile.all_profiles_suspended",
+		"concern",
+		"adapter.providers",
+		"component",
+		"adapter",
+		"subcomponent",
+		"profile_failover",
+		"request_id",
+		requestID,
+		"provider",
+		providerKey.String(),
+		"model",
+		model,
+	)
+
+	return newAdapterError(adapterErrorUpstreamAuthFailed, reason)
+}
+
+func (s *Server) recordSuspendedProfile(
+	ctx context.Context,
+	cooldowns *authprofile.CooldownTracker,
+	providerKey authprofile.ProviderKey,
+	profile authprofile.ProfileID,
+	model string,
+	requestID string,
+	err error,
+) {
+	cooldowns.RecordSuspended(providerKey, profile, err.Error())
+	s.log.WarnContext(
+		ctx,
+		"adapter.authprofile.suspended",
+		"concern",
+		"adapter.providers",
+		"component",
+		"adapter",
+		"subcomponent",
+		"profile_failover",
+		"request_id",
+		requestID,
+		"provider",
+		providerKey.String(),
+		"profile",
+		profile.String(),
+		"model",
+		model,
+		"err",
+		err.Error(),
+	)
+}
+
+func (s *Server) logPoolExhausted(
+	ctx context.Context,
+	requestID string,
+	providerKey authprofile.ProviderKey,
+	model string,
+	triedCount int,
+) {
+	s.log.WarnContext(
+		ctx,
+		"adapter.authprofile.pool_exhausted",
+		"concern",
+		"adapter.providers",
+		"component",
+		"adapter",
+		"subcomponent",
+		"profile_failover",
+		"request_id",
+		requestID,
+		"provider",
+		providerKey.String(),
+		"model",
+		model,
+		"tried_count",
+		triedCount,
+	)
+}
+
+func isAccountSuspendedError(err error) bool {
+	var suspension errcontract.AccountSuspension
+
+	return errors.As(err, &suspension) && suspension.AccountSuspended()
 }
 
 func isContextCancellationError(ctx context.Context, err error) bool {

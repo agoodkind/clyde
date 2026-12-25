@@ -208,3 +208,26 @@ func TestParseUpstreamErrorWithHeaders(t *testing.T) {
 		},
 	)
 }
+
+func TestParseUpstreamErrorClassifiesTOSViolationAsSuspended(t *testing.T) {
+	tosBody := []byte(
+		`{"error":{"code":403,"message":"This service has been disabled in this account for violation of Terms of Service.","status":"PERMISSION_DENIED","details":[{"@type":"type.googleapis.com/google.rpc.ErrorInfo","reason":"TOS_VIOLATION"}]}}`,
+	)
+
+	got := antigravity.ParseUpstreamError(http.StatusForbidden, tosBody)
+	if !got.Suspended || !got.AccountSuspended() {
+		t.Fatalf("TOS_VIOLATION Suspended = %v, want true", got.Suspended)
+	}
+
+	if got.Retryable {
+		t.Fatal("TOS_VIOLATION must not be retryable")
+	}
+
+	plain403 := antigravity.ParseUpstreamError(
+		http.StatusForbidden,
+		[]byte(`{"error":{"code":403,"message":"permission denied","status":"PERMISSION_DENIED"}}`),
+	)
+	if plain403.Suspended || plain403.AccountSuspended() {
+		t.Fatal("plain 403 must not be classified as suspended")
+	}
+}
