@@ -541,7 +541,7 @@ func requestFeaturesFromRawRequest(req rawRequest) (RequestFeatures, bool) {
 }
 
 func emptyRequestFeatures() RequestFeatures {
-	return RequestFeatures{ModelID: ""}
+	return RequestFeatures{ModelID: "", ModelEnum: "", TrajectorySource: ""}
 }
 
 func requestFeaturesUsable(features RequestFeatures) bool {
@@ -567,7 +567,15 @@ func requestBodyIsCaptureSummary(raw json.RawMessage) bool {
 }
 
 func requestFeaturesLess(left RequestFeatures, right RequestFeatures) bool {
-	return left.ModelID < right.ModelID
+	if left.ModelID != right.ModelID {
+		return left.ModelID < right.ModelID
+	}
+
+	if left.ModelEnum != right.ModelEnum {
+		return left.ModelEnum < right.ModelEnum
+	}
+
+	return left.TrajectorySource < right.TrajectorySource
 }
 
 // stringFromRaw decodes a JSON-encoded string. Returns "" when the
@@ -866,7 +874,90 @@ func absorbSummaryModeKeys(
 		acc.kindCounts[FieldKindUnknown] += weight
 	}
 
+	if subKeysRaw, hasSubKeys := fields["sub_keys"]; hasSubKeys {
+		var subKeys map[string][]string
+		if err := json.Unmarshal(subKeysRaw, &subKeys); err == nil {
+			absorbSummarySubKeys(subKeys, dst, weight)
+		}
+	}
+
 	return true
+}
+
+func absorbSummarySubKeys(
+	subKeys map[string][]string,
+	dst map[string]*fieldAcc,
+	weight int,
+) {
+	paths := make([]string, 0, len(subKeys))
+	for path := range subKeys {
+		paths = append(paths, path)
+	}
+
+	sort.Strings(paths)
+
+	for _, path := range paths {
+		segments := strings.Split(path, ".")
+		parent := resolveSummaryFieldPath(dst, segments, weight)
+		if parent == nil {
+			continue
+		}
+
+		parent.kindCounts[FieldKindObject] += weight
+		delete(parent.kindCounts, FieldKindUnknown)
+
+		for _, childName := range subKeys[path] {
+			if childName == "" {
+				continue
+			}
+
+			child, ok := parent.subAcc[childName]
+			if !ok {
+				child = newFieldAcc()
+				parent.subAcc[childName] = child
+			}
+
+			child.count += weight
+			child.kindCounts[FieldKindUnknown] += weight
+		}
+	}
+}
+
+func resolveSummaryFieldPath(
+	dst map[string]*fieldAcc,
+	segments []string,
+	weight int,
+) *fieldAcc {
+	if len(segments) == 0 || segments[0] == "" {
+		return nil
+	}
+
+	current, ok := dst[segments[0]]
+	if !ok {
+		current = newFieldAcc()
+		current.count += weight
+		dst[segments[0]] = current
+	}
+
+	for _, segment := range segments[1:] {
+		if segment == "" {
+			return nil
+		}
+
+		current.kindCounts[FieldKindObject] += weight
+		delete(current.kindCounts, FieldKindUnknown)
+
+		next, exists := current.subAcc[segment]
+		if !exists {
+			next = newFieldAcc()
+			next.count += weight
+			current.subAcc[segment] = next
+		}
+
+		current = next
+	}
+
+	return current
 }
 
 // walkBodyTopLevel iterates the top-level fields of a captured

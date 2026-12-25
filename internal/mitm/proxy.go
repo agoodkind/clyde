@@ -587,16 +587,17 @@ func emptyCaptureBodyIndex() captureBodyIndex {
 }
 
 type captureBodySummary struct {
-	Mode     string   `json:"mode,omitempty"`
-	BodyType string   `json:"body_type,omitempty"`
-	Bytes    int      `json:"bytes,omitempty"`
-	SHA256   string   `json:"sha256,omitempty"`
-	Keys     []string `json:"keys,omitempty"`
-	Messages int      `json:"messages,omitempty"`
-	Input    int      `json:"input,omitempty"`
-	Tools    int      `json:"tools,omitempty"`
-	Model    string   `json:"model,omitempty"`
-	ArrayLen int      `json:"array_len,omitempty"`
+	Mode     string              `json:"mode,omitempty"`
+	BodyType string              `json:"body_type,omitempty"`
+	Bytes    int                 `json:"bytes,omitempty"`
+	SHA256   string              `json:"sha256,omitempty"`
+	Keys     []string            `json:"keys,omitempty"`
+	SubKeys  map[string][]string `json:"sub_keys,omitempty"`
+	Messages int                 `json:"messages,omitempty"`
+	Input    int                 `json:"input,omitempty"`
+	Tools    int                 `json:"tools,omitempty"`
+	Model    string              `json:"model,omitempty"`
+	ArrayLen int                 `json:"array_len,omitempty"`
 }
 
 func newCaptureBodyIndexFromSummary(summary captureBodySummary) captureBodyIndex {
@@ -675,6 +676,44 @@ func bodyKeysForCapture(body []byte) []string {
 	return keys
 }
 
+func nestedBodyKeysForCapture(fields map[string]json.RawMessage) map[string][]string {
+	requestRaw, ok := fields["request"]
+	if !ok {
+		return nil
+	}
+
+	var requestFields map[string]json.RawMessage
+	if err := json.Unmarshal(bytes.TrimSpace(requestRaw), &requestFields); err != nil ||
+		len(requestFields) == 0 {
+		return nil
+	}
+
+	subKeys := map[string][]string{
+		"request": sortedRawFieldKeys(requestFields),
+	}
+
+	if labelsRaw, hasLabels := requestFields["labels"]; hasLabels {
+		var labelFields map[string]json.RawMessage
+		if err := json.Unmarshal(bytes.TrimSpace(labelsRaw), &labelFields); err == nil &&
+			len(labelFields) > 0 {
+			subKeys["request.labels"] = sortedRawFieldKeys(labelFields)
+		}
+	}
+
+	return subKeys
+}
+
+func sortedRawFieldKeys(fields map[string]json.RawMessage) []string {
+	keys := make([]string, 0, len(fields))
+	for key := range fields {
+		keys = append(keys, key)
+	}
+
+	slices.Sort(keys)
+
+	return keys
+}
+
 func summarizeBody(body []byte) captureBodySummary {
 	summary := captureBodySummary{
 		Mode:     "filtered_inline",
@@ -682,6 +721,7 @@ func summarizeBody(body []byte) captureBodySummary {
 		Bytes:    len(body),
 		SHA256:   sha256Hex(body),
 		Keys:     nil,
+		SubKeys:  nil,
 		Messages: 0,
 		Input:    0,
 		Tools:    0,
@@ -724,6 +764,7 @@ func summarizeJSON(body []byte, summary captureBodySummary) captureBodySummary {
 	}
 
 	summary.Keys = bodyKeysForCapture(body)
+	summary.SubKeys = nestedBodyKeysForCapture(fields)
 	summary.Messages = rawFieldArrayLen(fields, "messages")
 	summary.Input = rawFieldArrayLen(fields, "input")
 	summary.Tools = rawFieldArrayLen(fields, "tools")

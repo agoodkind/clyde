@@ -3,6 +3,7 @@ package mitm
 import (
 	"context"
 	"log/slog"
+	"maps"
 	"strings"
 	"sync"
 	"time"
@@ -40,11 +41,12 @@ func queueBaselineRefresh(
 	}
 
 	dcfg := cfg.Drift
-	if !dcfg.Enabled || len(dcfg.Upstreams) == 0 || store == nil {
+	upstreams := effectiveDriftUpstreams(cfg)
+	if !dcfg.Enabled || len(upstreams) == 0 || store == nil {
 		return
 	}
 
-	for upstream, entry := range dcfg.Upstreams {
+	for upstream, entry := range upstreams {
 		if !upstreamMatchesProvider(upstream, provider) {
 			continue
 		}
@@ -129,4 +131,32 @@ func upstreamMatchesProvider(upstream string, provider string) bool {
 	}
 
 	return strings.EqualFold(want, strings.TrimSpace(provider))
+}
+
+// effectiveDriftUpstreams returns the configured drift upstreams augmented with
+// the default Antigravity CLI filter when Antigravity MITM capture is enabled
+// and no explicit antigravity drift upstream was configured.
+func effectiveDriftUpstreams(cfg config.MITMConfig) map[string]config.MITMDriftUpstreamCfg {
+	out := make(map[string]config.MITMDriftUpstreamCfg, len(cfg.Drift.Upstreams)+1)
+	maps.Copy(out, cfg.Drift.Upstreams)
+
+	if _, configured := out[string(driftUpstreamAntigravity)]; !configured &&
+		len(cfg.Providers) > 0 &&
+		cfg.EnabledFor(string(driftProviderAntigravity)) {
+		out[string(driftUpstreamAntigravity)] = config.MITMDriftUpstreamCfg{
+			IncludeUA: []string{"antigravity/cli/"},
+			ExcludeUA: nil,
+			RequireBodyKeys: []string{
+				"model",
+				"project",
+				"request",
+				"requestId",
+				"requestType",
+				"userAgent",
+			},
+			ForbidBodyKeys: nil,
+		}
+	}
+
+	return out
 }
