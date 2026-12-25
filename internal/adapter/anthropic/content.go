@@ -53,7 +53,7 @@ const (
 // result reaches the caller as a neutral image part rather than as base64 text.
 func NormalizeContent(raw json.RawMessage) ([]content.Part, content.Kind) {
 	trimmed := strings.TrimSpace(string(raw))
-	if trimmed == "" || trimmed == "null" {
+	if trimmed == "" || trimmed == jsonNullLiteral {
 		return nil, content.KindEmpty
 	}
 

@@ -17,7 +17,7 @@ const (
 // MarshalResponsesTextForChatFormat converts a Chat Completions response format into
 // the equivalent Responses text control.
 func MarshalResponsesTextForChatFormat(raw json.RawMessage) (json.RawMessage, error) {
-	if len(raw) == 0 || string(raw) == "null" {
+	if len(raw) == 0 || string(raw) == string(responsesPresenceTokenNull) {
 		return nil, nil
 	}
 

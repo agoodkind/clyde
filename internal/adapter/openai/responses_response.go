@@ -146,7 +146,7 @@ func NewResponsesEcho(rr ResponsesRequest) ResponsesEcho {
 
 func echoRawOr(raw json.RawMessage, fallback json.RawMessage) json.RawMessage {
 	trimmed := strings.TrimSpace(string(raw))
-	if trimmed == "" || trimmed == "null" {
+	if trimmed == "" || trimmed == string(responsesPresenceTokenNull) {
 		return fallback
 	}
 
@@ -633,7 +633,7 @@ func (p ResponsesContentPart) MarshalJSON() ([]byte, error) {
 		return marshalResponsesContentPartWire(
 			p.Type,
 			responsesOutputTextPartWire{
-				Type:        "output_text",
+				Type:        string(responsesInputPartOutputText),
 				Text:        p.Text,
 				Annotations: annotations,
 			},
@@ -868,7 +868,7 @@ func buildResponsesOutput(params ResponsesResponseParams) []ResponsesOutputItem 
 			content = append(
 				content,
 				ResponsesContentPart{
-					Type:        "output_text",
+					Type:        string(responsesContentPartOutputText),
 					Text:        params.Text,
 					Refusal:     "",
 					Annotations: []ResponsesAnnotation{},

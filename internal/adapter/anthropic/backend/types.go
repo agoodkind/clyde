@@ -39,7 +39,7 @@ type TextBlock struct {
 }
 
 func (TextBlock) isAnthContentBlock() {}
-func (TextBlock) blockType() string   { return "text" }
+func (TextBlock) blockType() string   { return string(openAIContentPartTypeText) }
 
 // ImageBlock is an Anthropic "image" content block.
 type ImageBlock struct {
@@ -63,6 +63,7 @@ func (ToolUseBlock) blockType() string   { return "tool_use" }
 type ToolResultBlock struct {
 	ToolUseID     string
 	ResultContent string
+	ResultBlocks  []AnthContentBlock
 }
 
 func (ToolResultBlock) isAnthContentBlock() {}
@@ -136,7 +137,11 @@ func (r rawContentBlock) typed() (AnthContentBlock, bool) {
 	case blockTypeToolUse:
 		return ToolUseBlock{ID: r.ID, Name: r.Name, Input: r.Input}, true
 	case blockTypeToolResult:
-		return ToolResultBlock{ToolUseID: r.ToolUseID, ResultContent: r.ResultContent}, true
+		return ToolResultBlock{
+			ToolUseID:     r.ToolUseID,
+			ResultContent: r.ResultContent,
+			ResultBlocks:  nil,
+		}, true
 	case blockTypeThinking:
 		return ThinkingBlock{Thinking: r.Thinking, Signature: r.Signature}, true
 	case blockTypeRedactedThinking:

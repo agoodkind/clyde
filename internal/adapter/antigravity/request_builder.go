@@ -3,6 +3,7 @@ package antigravity
 import (
 	"bytes"
 	"encoding/json"
+	"log/slog"
 	"strings"
 
 	"goodkind.io/clyde/internal/adapter/openai"
@@ -73,9 +74,10 @@ func BuildGenerateContent(
 	}
 
 	calls := make(map[string]string)
+	visionDisabled := request.VisionCapability != nil && !*request.VisionCapability
 
 	for _, message := range request.OpenAI.Messages {
-		item, err := mapMessage(message, calls)
+		item, err := mapMessage(message, calls, visionDisabled)
 		if err != nil {
 			return GenerateContentRequest{}, err
 		}
@@ -131,21 +133,14 @@ func BuildGenerateContent(
 	return result, nil
 }
 
-func mapMessage(message openai.ChatMessage, calls map[string]string) (content, error) {
+func mapMessage(
+	message openai.ChatMessage,
+	calls map[string]string,
+	visionDisabled bool,
+) (content, error) {
 	role := messageRole(message.Role)
 	if role == roleTool {
-		name, ok := calls[message.ToolCallID]
-		if !ok {
-			return content{}, invalid("tool response does not match a previous tool call")
-		}
-
-		output := functionOutput{Output: openai.FlattenContent(message.Content)}
-		response := functionResponse{Name: name, ID: message.ToolCallID, Response: output}
-
-		var item part
-		item.FunctionResponse = &response
-
-		return content{Role: roleUser, Parts: []part{item}}, nil
+		return mapToolMessage(message, calls, visionDisabled)
 	}
 
 	result := content{Role: role, Parts: nil}
@@ -217,6 +212,106 @@ func mapMessage(message openai.ChatMessage, calls map[string]string) (content, e
 	}
 
 	return result, nil
+}
+
+func mapToolMessage(
+	message openai.ChatMessage,
+	calls map[string]string,
+	visionDisabled bool,
+) (content, error) {
+	name, ok := calls[message.ToolCallID]
+	if !ok {
+		return content{}, invalid("tool response does not match a previous tool call")
+	}
+
+	parts, kind := openai.NormalizeContent(message.Content)
+	if kind != openai.ContentKindParts {
+		output := functionOutput{Output: openai.FlattenContent(message.Content)}
+		response := functionResponse{Name: name, ID: message.ToolCallID, Response: output}
+
+		return content{
+			Role:  roleUser,
+			Parts: []part{functionResponsePart(&response)},
+		}, nil
+	}
+
+	var textBuilder strings.Builder
+	var imageParts []part
+
+	for _, item := range parts {
+		switch contentPartType(item.Type) {
+		case contentPartText:
+			textBuilder.WriteString(item.Text)
+		case contentPartImageURL:
+			if visionDisabled || item.ImageURL == nil {
+				slog.Warn(
+					"adapter.antigravity.tool_image_fallback",
+					"concern",
+					"adapter.providers.antigravity",
+					"reason",
+					"vision_disabled",
+					"tool_name",
+					name,
+				)
+				textBuilder.WriteString("[image]")
+
+				continue
+			}
+
+			image, err := imageData(item.ImageURL.URL)
+			if err != nil {
+				slog.Warn(
+					"adapter.antigravity.tool_image_fallback",
+					"concern",
+					"adapter.providers.antigravity",
+					"reason",
+					"invalid_image_url",
+					"tool_name",
+					name,
+					"err",
+					err,
+				)
+				textBuilder.WriteString("[image]")
+
+				continue
+			}
+
+			imageParts = append(imageParts, inlineDataPart(image))
+		default:
+			textBuilder.WriteString("[" + item.Type + "]")
+		}
+	}
+
+	response := functionResponse{
+		Name:     name,
+		ID:       message.ToolCallID,
+		Response: functionOutput{Output: textBuilder.String()},
+	}
+	outParts := make([]part, 0, 1+len(imageParts))
+	outParts = append(outParts, functionResponsePart(&response))
+	outParts = append(outParts, imageParts...)
+
+	return content{Role: roleUser, Parts: outParts}, nil
+}
+
+func functionResponsePart(response *functionResponse) part {
+	return part{
+		Text:             nil,
+		InlineData:       nil,
+		FunctionCall:     nil,
+		FunctionResponse: response,
+		ThoughtSignature: "",
+	}
+}
+
+func inlineDataPart(image *inlineData) part {
+	return part{
+		Text:             nil,
+		InlineData:       image,
+		FunctionCall:     nil,
+		FunctionResponse: nil,
+		ThoughtSignature: "",
+	}
 }
 
 // ensureFunctionCallSignatures populates Google's documented validator-bypass

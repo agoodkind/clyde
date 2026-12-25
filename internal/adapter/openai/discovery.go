@@ -55,42 +55,42 @@ func HeaderNames(h map[string][]string) []string {
 // new field is added to ChatRequest. A drift check would be nice but the
 // list is short enough to maintain by hand for now.
 var knownChatRequestKeys = map[string]bool{
-	"model":                  true,
-	"messages":               true,
-	"input":                  true,
-	"stream":                 true,
-	"stream_options":         true,
-	"reasoning_effort":       true,
-	"reasoning":              true,
-	"tools":                  true,
-	"tool_choice":            true,
-	"functions":              true,
-	"function_call":          true,
-	"n":                      true,
-	"user":                   true,
-	"temperature":            true,
-	"top_p":                  true,
-	"max_tokens":             true,
-	"max_completion_tokens":  true,
-	"max_output_tokens":      true,
-	"presence_penalty":       true,
-	"frequency_penalty":      true,
-	"logit_bias":             true,
-	"logprobs":               true,
-	"top_logprobs":           true,
-	"stop":                   true,
-	"seed":                   true,
-	"response_format":        true,
-	"audio":                  true,
-	"modalities":             true,
-	"parallel_tool_calls":    true,
-	"store":                  true,
-	"metadata":               true,
-	"include":                true,
-	"service_tier":           true,
-	"text":                   true,
-	"truncation":             true,
-	"prompt_cache_retention": true,
+	"model":                        true,
+	"messages":                     true,
+	"input":                        true,
+	"stream":                       true,
+	"stream_options":               true,
+	"reasoning_effort":             true,
+	"reasoning":                    true,
+	"tools":                        true,
+	"tool_choice":                  true,
+	"functions":                    true,
+	"function_call":                true,
+	"n":                            true,
+	"user":                         true,
+	"temperature":                  true,
+	"top_p":                        true,
+	"max_tokens":                   true,
+	"max_completion_tokens":        true,
+	"max_output_tokens":            true,
+	"presence_penalty":             true,
+	"frequency_penalty":            true,
+	"logit_bias":                   true,
+	"logprobs":                     true,
+	"top_logprobs":                 true,
+	"stop":                         true,
+	"seed":                         true,
+	"response_format":              true,
+	"audio":                        true,
+	"modalities":                   true,
+	"parallel_tool_calls":          true,
+	"store":                        true,
+	"metadata":                     true,
+	"include":                      true,
+	"service_tier":                 true,
+	string(responsesInputPartText): true,
+	"truncation":                   true,
+	"prompt_cache_retention":       true,
 }
 
 // DiscoverRequest reads the raw chat completions body and produces a
@@ -133,7 +133,8 @@ func DiscoverRequest(body []byte) RequestDiscovery {
 		}
 	}
 
-	if raw, ok := top["metadata"]; ok && len(raw) > 0 && string(raw) != "null" {
+	if raw, ok := top["metadata"]; ok && len(raw) > 0 &&
+		string(raw) != string(responsesPresenceTokenNull) {
 		var asObject map[string]json.RawMessage
 		if err := json.Unmarshal(raw, &asObject); err == nil {
 			disc.MetadataIsObject = true

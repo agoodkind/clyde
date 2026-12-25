@@ -85,7 +85,11 @@ func TestApplyCacheBreakpointsLeavesPriorToolResultsPlainByDefault(t *testing.T)
 		{
 			Role: "user",
 			Content: []anthropic.ContentBlock{
-				{Type: "tool_result", ToolUseID: "toolu_1", Content: "result 1"},
+				{
+					Type:      "tool_result",
+					ToolUseID: "toolu_1",
+					Content:   anthropic.ToolResultContent{Text: "result 1"},
+				},
 				{Type: "text", Text: "follow-up"},
 			},
 		},
@@ -116,7 +120,11 @@ func TestApplyCacheBreakpointsCanEnableCacheReferenceOnPriorToolResults(t *testi
 		{
 			Role: "user",
 			Content: []anthropic.ContentBlock{
-				{Type: "tool_result", ToolUseID: "toolu_1", Content: "result 1"},
+				{
+					Type:      "tool_result",
+					ToolUseID: "toolu_1",
+					Content:   anthropic.ToolResultContent{Text: "result 1"},
+				},
 				{Type: "text", Text: "follow-up"},
 			},
 		},
@@ -141,7 +149,11 @@ func TestApplyCacheBreakpointsSkipsNewestToolResultWhenCacheReferenceEnabled(t *
 		{
 			Role: "user",
 			Content: []anthropic.ContentBlock{
-				{Type: "tool_result", ToolUseID: "toolu_latest", Content: "latest result"},
+				{
+					Type:      "tool_result",
+					ToolUseID: "toolu_latest",
+					Content:   anthropic.ToolResultContent{Text: "latest result"},
+				},
 				{Type: "text", Text: "follow-up"},
 			},
 		},

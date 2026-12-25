@@ -99,7 +99,7 @@ func responseItemsText(items []responseMessageItem) string {
 		}
 
 		for _, content := range item.Content {
-			if content.Type != "output_text" || content.Text == "" {
+			if content.Type != string(responsesInputPartOutputText) || content.Text == "" {
 				continue
 			}
 
@@ -159,7 +159,12 @@ func AppendTextItem(body []byte, text string) ([]byte, error) {
 		Status: ResponsesOutputItemStatusCompleted,
 		Role:   assistantRole,
 		Content: []ResponsesContentPart{
-			{Type: "output_text", Text: text, Refusal: "", Annotations: nil},
+			{
+				Type:        string(responsesContentPartOutputText),
+				Text:        text,
+				Refusal:     "",
+				Annotations: nil,
+			},
 		},
 		Summary:         nil,
 		CallID:          "",
@@ -211,7 +216,12 @@ func writeResponseFeedbackEvents(
 	emptyItem := item
 	emptyItem.Status = ResponsesOutputItemStatusInProgress
 	emptyItem.Content = []ResponsesContentPart{}
-	emptyPart := ResponsesContentPart{Type: "output_text", Text: "", Refusal: "", Annotations: nil}
+	emptyPart := ResponsesContentPart{
+		Type:        string(responsesContentPartOutputText),
+		Text:        "",
+		Refusal:     "",
+		Annotations: nil,
+	}
 	completePart := item.Content[0]
 	events := []ResponsesStreamEvent{
 		ResponsesOutputItemEvent{

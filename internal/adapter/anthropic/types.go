@@ -1,8 +1,10 @@
 package anthropic
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -123,6 +125,75 @@ type SystemBlock struct {
 	CacheControl *CacheControl `json:"cache_control,omitempty"`
 }
 
+const jsonNullLiteral = "null"
+
+var errUnexpectedToolResultContent = errors.New("unexpected tool_result content JSON token")
+
+// ToolResultContent stores the content of an Anthropic tool_result block.
+// Text-only results marshal as a JSON string; multimodal results marshal as
+// a JSON array of typed text and image blocks.
+type ToolResultContent struct {
+	Text   string
+	Blocks []ContentBlock
+}
+
+// IsZero reports whether the tool result carries neither text nor blocks.
+func (c ToolResultContent) IsZero() bool {
+	return c.Text == "" && len(c.Blocks) == 0
+}
+
+// MarshalJSON encodes multimodal blocks as an array and text as a string.
+func (c ToolResultContent) MarshalJSON() ([]byte, error) {
+	if len(c.Blocks) > 0 {
+		encoded, err := json.Marshal(c.Blocks)
+		if err != nil {
+			return nil, fmt.Errorf("marshal anthropic tool_result blocks: %w", err)
+		}
+
+		return encoded, nil
+	}
+
+	encoded, err := json.Marshal(c.Text)
+	if err != nil {
+		return nil, fmt.Errorf("marshal anthropic tool_result text: %w", err)
+	}
+
+	return encoded, nil
+}
+
+// UnmarshalJSON decodes either a JSON string or an array of content blocks.
+func (c *ToolResultContent) UnmarshalJSON(data []byte) error {
+	trimmed := bytes.TrimSpace(data)
+	if len(trimmed) == 0 || string(trimmed) == jsonNullLiteral {
+		*c = ToolResultContent{Text: "", Blocks: nil}
+
+		return nil
+	}
+
+	switch trimmed[0] {
+	case '"':
+		var text string
+		if err := json.Unmarshal(trimmed, &text); err != nil {
+			return fmt.Errorf("unmarshal anthropic tool_result text: %w", err)
+		}
+
+		*c = ToolResultContent{Text: text, Blocks: nil}
+
+		return nil
+	case '[':
+		var blocks []ContentBlock
+		if err := json.Unmarshal(trimmed, &blocks); err != nil {
+			return fmt.Errorf("unmarshal anthropic tool_result blocks: %w", err)
+		}
+
+		*c = ToolResultContent{Text: "", Blocks: blocks}
+
+		return nil
+	default:
+		return errUnexpectedToolResultContent
+	}
+}
+
 // ContentBlock is one element in a message content array or a streamed
 // content block start payload subset we reuse for decoding.
 //
@@ -137,19 +208,19 @@ type SystemBlock struct {
 // `"type":"redacted_thinking"` so Anthropic's history validation
 // passes.
 type ContentBlock struct {
-	Type           string          `json:"type"`
-	Text           string          `json:"text,omitempty"`
-	ID             string          `json:"id,omitempty"`
-	Name           string          `json:"name,omitempty"`
-	Input          json.RawMessage `json:"input,omitempty"`
-	ToolUseID      string          `json:"tool_use_id,omitempty"`
-	Content        string          `json:"content,omitempty"`
-	CacheReference string          `json:"cache_reference,omitempty"`
-	Source         *ImageSource    `json:"source,omitempty"`
-	CacheControl   *CacheControl   `json:"cache_control,omitempty"`
-	Thinking       string          `json:"thinking,omitempty"`
-	Signature      string          `json:"signature,omitempty"`
-	Data           string          `json:"data,omitempty"`
+	Type           string            `json:"type"`
+	Text           string            `json:"text,omitempty"`
+	ID             string            `json:"id,omitempty"`
+	Name           string            `json:"name,omitempty"`
+	Input          json.RawMessage   `json:"input,omitempty"`
+	ToolUseID      string            `json:"tool_use_id,omitempty"`
+	Content        ToolResultContent `json:"content,omitzero"`
+	CacheReference string            `json:"cache_reference,omitempty"`
+	Source         *ImageSource      `json:"source,omitempty"`
+	CacheControl   *CacheControl     `json:"cache_control,omitempty"`
+	Thinking       string            `json:"thinking,omitempty"`
+	Signature      string            `json:"signature,omitempty"`
+	Data           string            `json:"data,omitempty"`
 }
 
 // ImageSource describes image bytes or a URL for image content blocks.
@@ -609,7 +680,7 @@ type CountTokensResponse struct {
 
 func decodeContentBlocks(raw json.RawMessage) ([]ContentBlock, error) {
 	trimmed := strings.TrimSpace(string(raw))
-	if trimmed == "" || trimmed == "null" {
+	if trimmed == "" || trimmed == jsonNullLiteral {
 		return nil, nil
 	}
 
@@ -635,7 +706,7 @@ func decodeContentBlocks(raw json.RawMessage) ([]ContentBlock, error) {
 				Name:           "",
 				Input:          nil,
 				ToolUseID:      "",
-				Content:        "",
+				Content:        ToolResultContent{Text: "", Blocks: nil},
 				CacheReference: "",
 				Source:         nil,
 				CacheControl:   nil,

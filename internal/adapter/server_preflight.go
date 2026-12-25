@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"strings"
 
 	adapterresolver "goodkind.io/clyde/internal/adapter/resolver"
 	"goodkind.io/clyde/internal/slogger"
@@ -18,10 +19,11 @@ type logprobsPolicy string
 const (
 	logprobsPolicyReject logprobsPolicy = "reject"
 	logprobsPolicyDrop   logprobsPolicy = "drop"
+	jsonNullLiteral                     = "null"
 )
 
 func toolChoiceRequestsTools(raw json.RawMessage) bool {
-	if len(raw) == 0 || string(raw) == "null" {
+	if len(raw) == 0 || string(raw) == jsonNullLiteral {
 		return false
 	}
 
@@ -116,6 +118,11 @@ func (s *Server) validateAudio(ctx context.Context, req *ChatRequest, reqID stri
 
 func requestHasImageContent(req *ChatRequest) bool {
 	for _, msg := range req.Messages {
+		role := strings.ToLower(strings.TrimSpace(msg.Role))
+		if role == "tool" || role == "function" {
+			continue
+		}
+
 		parts, _ := NormalizeContent(msg.Content)
 		for _, p := range parts {
 			if p.Type == "image_url" {

@@ -174,7 +174,7 @@ func ingressContextForRequest(req ChatRequest) ingresscontract.IngressContext {
 }
 
 func metadataString(raw json.RawMessage, keys ...string) string {
-	if len(raw) == 0 || string(raw) == "null" {
+	if len(raw) == 0 || string(raw) == jsonNullLiteral {
 		return ""
 	}
 
