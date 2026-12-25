@@ -50,7 +50,7 @@ func (s *Server) codexEgressContext(
 		s.egressRegistry,
 		egressSessionKindWebsocket,
 		EgressMeta{
-			Provider:          "codex",
+			Provider:          adapterresolver.ProviderCodex.String(),
 			UpstreamURL:       wsURL,
 			UpstreamRequestID: "",
 			AttemptNo:         0,
@@ -66,7 +66,7 @@ func (s *Server) codexEgressContext(
 			s.egressRegistry,
 			egressSessionKindAttempt,
 			EgressMeta{
-				Provider:          "codex",
+				Provider:          adapterresolver.ProviderCodex.String(),
 				UpstreamURL:       wsURL,
 				UpstreamRequestID: "",
 				AttemptNo:         attemptNo,
@@ -92,7 +92,7 @@ func (s *Server) codexRawResponsesEgressContext(
 		s.egressRegistry,
 		egressSessionKindHTTP,
 		EgressMeta{
-			Provider:          "codex",
+			Provider:          adapterresolver.ProviderCodex.String(),
 			UpstreamURL:       upstreamURL,
 			UpstreamRequestID: "",
 			AttemptNo:         0,
@@ -105,7 +105,7 @@ func (s *Server) codexRawResponsesEgressContext(
 			s.egressRegistry,
 			egressSessionKindAttempt,
 			EgressMeta{
-				Provider:          "codex",
+				Provider:          adapterresolver.ProviderCodex.String(),
 				UpstreamURL:       upstreamURL,
 				UpstreamRequestID: "",
 				AttemptNo:         attemptNumber,
@@ -141,7 +141,7 @@ func codexCompletedAttrs(
 		slog.Int("derived_cache_creation_tokens", result.DerivedCacheCreationTokens),
 		slog.Int64("duration_ms", durationMs),
 		slog.Bool("stream", stream),
-		slog.String("backend", "codex"),
+		slog.String("backend", adapterresolver.ProviderCodex.String()),
 		slog.String("provider_path", "provider"),
 		slog.String("finish_reason", finishReason),
 		slog.Bool("reasoning_signaled", result.ReasoningSignaled),
@@ -205,7 +205,7 @@ func (s *Server) dispatchCodexProviderStream(
 		w,
 		reqID,
 		alias,
-		"codex",
+		adapterresolver.ProviderCodex.String(),
 		adapterrender.EventRendererOptions{
 			ReasoningRenderMode: s.streamReasoningRenderMode(
 				ctx,
@@ -262,7 +262,7 @@ func (s *Server) dispatchCodexProviderStream(
 			slog.LevelWarn,
 			"adapter.chat.stream_finalize_error",
 			slog.String("concern", "adapter.chat.render"),
-			slog.String("backend", "codex"),
+			slog.String("backend", adapterresolver.ProviderCodex.String()),
 			slog.String("request_id", reqID),
 			slog.String("alias", alias),
 			slog.Any("err", err),
@@ -307,7 +307,7 @@ func (s *Server) handleCodexProviderStreamError(
 				slog.LevelWarn,
 				"adapter.chat.stream_error_write_failed",
 				slog.String("concern", "adapter.chat.render"),
-				slog.String("backend", "codex"),
+				slog.String("backend", adapterresolver.ProviderCodex.String()),
 				slog.String("request_id", reqID),
 				slog.Any("err", err),
 			)
@@ -377,7 +377,7 @@ func (s *Server) dispatchCodexProviderCollect(
 	if currentReply(ctx) != nil {
 		if err := s.saveCollectedReply(
 			ctx,
-			"codex",
+			adapterresolver.ProviderCodex.String(),
 			&merged,
 			collector.events,
 			notices,
@@ -572,20 +572,29 @@ func (s *Server) logCodexProviderTerminalFailure(
 
 func codexProviderAdapterError(err error) *adapterError {
 	if policyRejection, ok := errors.AsType[*adaptercodex.PolicyRejectionError](err); ok {
-		aerr := adapterErrInvalidRequest(policyRejection.Error(), err)
-		aerr.Code = "upstream_policy_rejected"
-		aerr.Provider = adapterresolver.ProviderCodex.String()
+		aerr := mapUpstreamForFamily(
+			adapterRouteOpenAI,
+			adapterresolver.ProviderCodex.String(),
+			0,
+			upstreamClassPolicyRejected,
+			"",
+			policyRejection.Error(),
+		)
+		aerr.Cause = err
 
 		return aerr
 	}
 
 	var contextErr *adaptercodex.ContextWindowError
 	if errors.As(err, &contextErr) {
-		aerr := newAdapterError(
-			adapterErrorContextLengthExceeded,
-			"This model's maximum context length was exceeded. Please reduce the length of the messages.",
+		aerr := mapUpstreamForFamily(
+			adapterRouteOpenAI,
+			adapterresolver.ProviderCodex.String(),
+			0,
+			upstreamClassContextLengthExceeded,
+			"",
+			contextErr.Message,
 		)
-		aerr.Provider = "codex"
 		aerr.Cause = err
 
 		return aerr
@@ -593,8 +602,14 @@ func codexProviderAdapterError(err error) *adapterError {
 
 	var unsupportedModelErr *adaptercodex.UnsupportedModelError
 	if errors.As(err, &unsupportedModelErr) {
-		aerr := newAdapterError(adapterErrorModelNotSupported, unsupportedModelErr.Error())
-		aerr.Provider = "codex"
+		aerr := mapUpstreamForFamily(
+			adapterRouteOpenAI,
+			adapterresolver.ProviderCodex.String(),
+			0,
+			upstreamClassModelNotSupported,
+			"",
+			unsupportedModelErr.Error(),
+		)
 		aerr.Cause = err
 
 		return aerr
@@ -612,13 +627,13 @@ func codexProviderAdapterError(err error) *adapterError {
 	}
 
 	codeClass := codexClassifyError(message)
-	if upstreamStatus >= http.StatusBadRequest && codeClass != upstreamClassSchemaViolation {
+	if upstreamStatus >= http.StatusBadRequest && codeClass == upstreamClassServerError {
 		codeClass = anthropicCodeClassForStatus(upstreamStatus)
 	}
 
 	aerr := mapUpstreamForFamily(
 		adapterRouteOpenAI,
-		"codex",
+		adapterresolver.ProviderCodex.String(),
 		upstreamStatus,
 		codeClass,
 		"",
@@ -639,6 +654,14 @@ func codexProviderAdapterError(err error) *adapterError {
 // these explicitly so the chat transcript shows
 // upstream_malformed_request instead of the generic upstream_failed.
 func codexClassifyError(message string) upstreamCodeClass {
+	if adaptercodex.IsContextWindowMessage(message) {
+		return upstreamClassContextLengthExceeded
+	}
+
+	if adaptercodex.IsUnsupportedModelMessage(message) {
+		return upstreamClassModelNotSupported
+	}
+
 	lowered := strings.ToLower(message)
 	if strings.Contains(lowered, "missing_required_parameter") ||
 		strings.Contains(lowered, "[objectparam]") ||

@@ -7,7 +7,6 @@ import (
 	"errors"
 	"io"
 	"log/slog"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -34,13 +33,7 @@ func newAntigravityFailoverServer(
 ) (*Server, *authprofile.Dispatcher) {
 	t.Helper()
 
-	wire := httptest.NewServer(upstream)
-	t.Cleanup(wire.Close)
-
-	_, port, err := net.SplitHostPort(strings.TrimPrefix(wire.URL, "http://"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	wire := newLoopbackHTTPServer(t, upstream)
 
 	dispatcher, err := authprofile.NewDispatcher(authprofile.DispatcherOptions{
 		Loaders: map[authprofile.ProviderKey]authprofile.ProfileLoader{
@@ -64,7 +57,7 @@ func newAntigravityFailoverServer(
 	cfg := baseConfig()
 	cfg.Antigravity = config.AdapterAntigravity{
 		Enabled:       true,
-		BaseURL:       "http://" + net.JoinHostPort("localhost", port),
+		BaseURL:       wire.URL,
 		ClientVersion: "1.2.3",
 		ClientID:      "fixture-client",
 		ClientSecret:  "fixture-secret",

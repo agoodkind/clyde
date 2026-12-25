@@ -69,7 +69,7 @@ func TestParseUpstreamError(t *testing.T) {
 			body: `{"error":{"details":[` +
 				`{"@type":"type.googleapis.com/google.rpc.ErrorInfo","reason":"QUOTA_EXHAUSTED"},` +
 				`{"@type":"type.googleapis.com/google.rpc.RetryInfo","retryDelay":"2s"}]}}`,
-			class: errcontract.UpstreamClassRateLimit,
+			class: errcontract.UpstreamClassQuotaExhausted,
 			code:  "QUOTA_EXHAUSTED",
 			delay: 2 * time.Second,
 		},

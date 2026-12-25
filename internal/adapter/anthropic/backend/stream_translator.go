@@ -246,7 +246,7 @@ func (t *StreamTranslator) handleContentBlockStart(
 
 	switch b := block.(type) {
 	case TextBlock:
-		t.currentBlockType = "text"
+		t.currentBlockType = string(openAIContentPartTypeText)
 		return nil, false, "", nil, nil
 	case ToolUseBlock:
 		return t.openToolUseBlock(ev.Index, b), false, "", nil, nil
@@ -537,7 +537,7 @@ func reasoningSignaledEvent(reasoningKind string) Event {
 func reasoningTextDeltaEvent(text string) Event {
 	return adapterrender.ReasoningDelta{
 		Text:          text,
-		ReasoningKind: "text",
+		ReasoningKind: string(openAIContentPartTypeText),
 		SummaryIndex:  nil,
 		Signature:     "",
 		RedactedData:  "",
@@ -551,7 +551,7 @@ func reasoningTextDeltaEvent(text string) Event {
 func reasoningSignatureDeltaEvent(signature string) Event {
 	return adapterrender.ReasoningDelta{
 		Text:          "",
-		ReasoningKind: "text",
+		ReasoningKind: string(openAIContentPartTypeText),
 		SummaryIndex:  nil,
 		Signature:     signature,
 		RedactedData:  "",

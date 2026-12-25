@@ -235,7 +235,7 @@ func upstreamUnavailableForProvider(
 		provider = "anthropic"
 	case adapterresolver.ProviderCodex:
 		message = "codex backend is not enabled in [adapter.codex]"
-		provider = "codex"
+		provider = adapterresolver.ProviderCodex.String()
 	case adapterresolver.ProviderAntigravity:
 		message = "antigravity backend is not enabled in [adapter.antigravity]"
 	case BackendClaude, BackendPassthroughOverride:

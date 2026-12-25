@@ -356,7 +356,12 @@ func (p *responsesStreamWriter) fail(err error) error {
 		message = "adapter internal error"
 	}
 
-	resp.Error = &adapteropenai.ResponsesError{Code: aerr.Code, Message: message}
+	code := aerr.Code
+	if p.requireUsageDetails && aerr.Class == adapterErrorUpstreamQuotaExhausted {
+		code = "insufficient_quota"
+	}
+
+	resp.Error = &adapteropenai.ResponsesError{Code: code, Message: message}
 
 	return p.emitEnvelope(adapteropenai.ResponsesEventFailed, resp)
 }

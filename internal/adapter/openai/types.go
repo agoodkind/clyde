@@ -1,8 +1,10 @@
 package openai
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"strings"
 
 	adaptercontent "goodkind.io/clyde/internal/adapter/content"
@@ -318,6 +320,38 @@ type ImageURLPart struct {
 	Detail string `json:"detail,omitempty"`
 }
 
+// UnmarshalJSON accepts either a Chat Completions object (`{"url":...}`) or
+// a Responses API bare string (`"data:image/png;base64,..."`).
+func (part *ImageURLPart) UnmarshalJSON(data []byte) error {
+	trimmed := bytes.TrimSpace(data)
+	if len(trimmed) == 0 || string(trimmed) == string(responsesPresenceTokenNull) {
+		*part = ImageURLPart{URL: "", Detail: ""}
+
+		return nil
+	}
+
+	if trimmed[0] == '"' {
+		var rawURL string
+		if err := json.Unmarshal(trimmed, &rawURL); err != nil {
+			return fmt.Errorf("decode image_url string: %w", err)
+		}
+
+		*part = ImageURLPart{URL: rawURL, Detail: ""}
+
+		return nil
+	}
+
+	type wire ImageURLPart
+	var decoded wire
+	if err := json.Unmarshal(trimmed, &decoded); err != nil {
+		return fmt.Errorf("decode image_url object: %w", err)
+	}
+
+	*part = ImageURLPart(decoded)
+
+	return nil
+}
+
 // AudioInputRef is part of Clyde's typed adapter surface.
 type AudioInputRef struct {
 	Data   string `json:"data"`
@@ -553,32 +587,71 @@ func FlattenContent(raw json.RawMessage) string {
 
 // NormalizeContent is part of Clyde's typed adapter surface.
 func NormalizeContent(raw json.RawMessage) ([]ContentPart, ContentKind) {
-	if len(raw) == 0 || string(raw) == "null" {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || string(trimmed) == string(responsesPresenceTokenNull) {
 		return nil, ContentKindEmpty
 	}
 
-	var s string
-	if err := json.Unmarshal(raw, &s); err == nil {
-		return []ContentPart{textContentPart(s)}, ContentKindString
-	}
+	switch trimmed[0] {
+	case '"':
+		var s string
+		if err := json.Unmarshal(trimmed, &s); err == nil {
+			return []ContentPart{textContentPart(s)}, ContentKindString
+		}
+	case '[':
+		var parts []ContentPart
+		if err := json.Unmarshal(trimmed, &parts); err == nil {
+			canonicalizeContentParts(parts)
 
-	var parts []ContentPart
-	if err := json.Unmarshal(raw, &parts); err == nil {
-		for i := range parts {
-			if parts[i].Type == "" {
-				parts[i].Type = "text"
-			}
+			return parts, ContentKindParts
 		}
 
-		return parts, ContentKindParts
+		slog.Warn(
+			"adapter.openai.content_parts_decode_failed",
+			"concern",
+			"adapter.chat.dispatch",
+			"bytes",
+			len(trimmed),
+		)
+
+		return nil, ContentKindEmpty
+	case '{':
+		var part ContentPart
+		if err := json.Unmarshal(trimmed, &part); err == nil {
+			parts := []ContentPart{part}
+			canonicalizeContentParts(parts)
+
+			return parts, ContentKindParts
+		}
+
+		slog.Warn(
+			"adapter.openai.content_object_decode_failed",
+			"concern",
+			"adapter.chat.dispatch",
+			"bytes",
+			len(trimmed),
+		)
+
+		return nil, ContentKindEmpty
 	}
 
-	return []ContentPart{textContentPart(string(raw))}, ContentKindString
+	return nil, ContentKindEmpty
+}
+
+func canonicalizeContentParts(parts []ContentPart) {
+	for i := range parts {
+		switch responsesInputPartType(parts[i].Type) {
+		case "", responsesInputPartText, responsesInputPartInputText, responsesInputPartOutputText:
+			parts[i].Type = string(openAIChatContentPartText)
+		case responsesInputPartInputImage, responsesInputPartImageURL:
+			parts[i].Type = string(openAIChatContentPartImageURL)
+		}
+	}
 }
 
 func textContentPart(text string) ContentPart {
 	return ContentPart{
-		Type:      "text",
+		Type:      string(responsesInputPartText),
 		Text:      text,
 		Thinking:  "",
 		Signature: "",

@@ -40,6 +40,8 @@ const (
 	adapterErrorUpstreamUnavailable     adapterErrorClass = "upstream_unavailable"
 	adapterErrorUpstreamFailed          adapterErrorClass = "upstream_failed"
 	adapterErrorUpstreamRateLimited     adapterErrorClass = "upstream_rate_limited"
+	adapterErrorUpstreamQuotaExhausted  adapterErrorClass = "upstream_quota_exhausted"
+	adapterErrorUpstreamPolicyRejected  adapterErrorClass = "upstream_policy_rejected"
 	adapterErrorUpstreamSchemaViolation adapterErrorClass = "upstream_schema_violation"
 	adapterErrorUpstreamNetworkError    adapterErrorClass = "upstream_network_error"
 	adapterErrorBaselineMissing         adapterErrorClass = "baseline_missing"
@@ -245,7 +247,17 @@ var adapterErrorDefaultsByClass = map[adapterErrorClass]adapterErrorDefaults{
 	},
 	adapterErrorUpstreamRateLimited: {
 		HTTPStatus: http.StatusBadRequest,
-		Code:       "upstream_rate_limited",
+		Code:       string(adapterErrorUpstreamRateLimited),
+		Param:      "",
+	},
+	adapterErrorUpstreamQuotaExhausted: {
+		HTTPStatus: http.StatusBadRequest,
+		Code:       string(adapterErrorUpstreamRateLimited),
+		Param:      "",
+	},
+	adapterErrorUpstreamPolicyRejected: {
+		HTTPStatus: http.StatusBadRequest,
+		Code:       "upstream_policy_rejected",
 		Param:      "",
 	},
 	adapterErrorUpstreamSchemaViolation: {
@@ -346,6 +358,7 @@ func applyContractShape(
 	if contract == errcontract.ClientContractCursor {
 		aerr.HTTPStatus = http.StatusBadRequest
 		if aerr.UpstreamStatus >= http.StatusBadRequest &&
+			!preservesCursorSemanticCode(aerr.Class) &&
 			!strings.HasPrefix(aerr.Code, "upstream_") {
 			aerr.Code = "upstream_" + aerr.Code
 		}
@@ -354,6 +367,10 @@ func applyContractShape(
 	}
 
 	return applyFamilyShape(family, aerr)
+}
+
+func preservesCursorSemanticCode(class adapterErrorClass) bool {
+	return class == adapterErrorContextLengthExceeded || class == adapterErrorModelNotSupported
 }
 
 func adapterRouteFamilyForPath(path string) adapterRouteFamily {
@@ -541,8 +558,12 @@ func adapterErrorInfoForRequest(
 	info.Diagnostics = errorDiagnosticsForRequest(aerr, corr)
 	if r != nil {
 		info.Diagnostics.Listener = ingressLabelFromContext(r.Context())
-		if r.URL != nil && r.URL.Path == "/v1/responses" && aerr != nil && aerr.Original != nil {
-			info.Quota = aerr.Original.Quota
+		if r.URL != nil && r.URL.Path == "/v1/responses" && aerr != nil {
+			if aerr.Original != nil && aerr.Original.Quota != nil {
+				info.Quota = aerr.Original.Quota
+			} else if aerr.Class == adapterErrorUpstreamQuotaExhausted {
+				info.Quota = &errcontract.QuotaExhaustion{ResetsAt: nil}
+			}
 		}
 	}
 

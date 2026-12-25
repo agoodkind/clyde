@@ -811,29 +811,7 @@ func anthropicProviderAdapterError(err error) *adapterError {
 		// the failure as upstream_failed. When ErrorType is empty
 		// the call failed at the HTTP layer and Status carries the
 		// signal.
-		codeClass := upstreamClassUnknown
-		switch {
-		case upstreamErr.ErrorType == anthropic.ErrorKindRateLimit:
-			codeClass = upstreamClassRateLimit
-		case upstreamErr.ErrorType == anthropic.ErrorKindOverloaded:
-			codeClass = upstreamClassServerError
-		case upstreamErr.ErrorType == anthropic.ErrorKindAuth:
-			codeClass = upstreamClassAuth
-		case upstreamErr.ErrorType == anthropic.ErrorKindInvalidRequest:
-			codeClass = upstreamClassInvalidRequest
-		case upstreamErr.ErrorType == anthropic.ErrorKindAPI:
-			codeClass = upstreamClassServerError
-		case upstreamErr.Status == http.StatusTooManyRequests:
-			codeClass = upstreamClassRateLimit
-		case upstreamErr.Status == http.StatusUnauthorized || upstreamErr.Status == http.StatusForbidden:
-			codeClass = upstreamClassAuth
-		case upstreamErr.Class() == anthropic.ResponseClassRetryableError:
-			codeClass = upstreamClassServerError
-		case upstreamErr.Status >= 500:
-			codeClass = upstreamClassServerError
-		case upstreamErr.Status >= 400:
-			codeClass = upstreamClassInvalidRequest
-		}
+		codeClass := upstreamErr.SemanticClass()
 
 		if upstreamErr.ErrorType == anthropic.ErrorKindOverloaded ||
 			upstreamErr.Status == anthropicOverloadedStatus {

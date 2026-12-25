@@ -233,6 +233,7 @@ func classifyFailoverError(
 
 func isQuotaFailoverError(mapped *adapterError) bool {
 	if mapped.Class == adapterErrorUpstreamRateLimited ||
+		mapped.Class == adapterErrorUpstreamQuotaExhausted ||
 		mapped.HTTPStatus == http.StatusTooManyRequests ||
 		mapped.UpstreamStatus == http.StatusTooManyRequests {
 		return true

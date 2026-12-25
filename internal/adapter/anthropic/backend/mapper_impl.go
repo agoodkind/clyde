@@ -94,11 +94,28 @@ func TranslateRequest(
 	maxTokens int,
 	inboundThinkingStrategy adapterrender.MaterializationStrategy,
 ) (AnthRequest, error) {
+	return TranslateRequestWithVision(req, systemPrefix, maxTokens, inboundThinkingStrategy, false)
+}
+
+// TranslateRequestWithVision maps an OpenAI-shaped chat request to Anthropic
+// /v1/messages fields while respecting whether the target model disables vision
+// for tool-result image fallback.
+func TranslateRequestWithVision(
+	req OpenAIRequest,
+	systemPrefix string,
+	maxTokens int,
+	inboundThinkingStrategy adapterrender.MaterializationStrategy,
+	visionDisabled bool,
+) (AnthRequest, error) {
 	if inboundThinkingStrategy == "" {
 		inboundThinkingStrategy = adapterrender.MaterializeNativeThinkingBlock
 	}
 
-	systemPieces, out, err := translateMessages(req.Messages, inboundThinkingStrategy)
+	systemPieces, out, err := translateMessages(
+		req.Messages,
+		inboundThinkingStrategy,
+		visionDisabled,
+	)
 	if err != nil {
 		return AnthRequest{}, err
 	}
@@ -137,12 +154,18 @@ func TranslateRequest(
 func translateMessages(
 	messages []OpenAIMessage,
 	inboundThinkingStrategy adapterrender.MaterializationStrategy,
+	visionDisabled bool,
 ) ([]string, []AnthMessage, error) {
 	var systemPieces []string
 	var out []AnthMessage
 
 	for msgIdx, msg := range messages {
-		piece, anthMsg, err := translateMessage(msgIdx, msg, inboundThinkingStrategy)
+		piece, anthMsg, err := translateMessage(
+			msgIdx,
+			msg,
+			inboundThinkingStrategy,
+			visionDisabled,
+		)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -166,6 +189,7 @@ func translateMessage(
 	msgIdx int,
 	msg OpenAIMessage,
 	inboundThinkingStrategy adapterrender.MaterializationStrategy,
+	visionDisabled bool,
 ) (string, *AnthMessage, error) {
 	switch openAIChatRole(msg.Role) {
 	case openAIChatRoleSystem, openAIChatRoleDeveloper:
@@ -176,7 +200,7 @@ func translateMessage(
 
 		return t, nil, nil
 	case openAIChatRoleUser:
-		blocks, err := openAIMessageToUserBlocks(msgIdx, msg)
+		blocks, err := openAIMessageToUserBlocks(msgIdx, msg, visionDisabled)
 		if err != nil {
 			return "", nil, err
 		}
@@ -198,15 +222,10 @@ func translateMessage(
 
 		return "", &AnthMessage{Role: "assistant", Content: blocks}, nil
 	case openAIChatRoleTool, openAIChatRoleFunction:
-		result := flattenContent(msg.Content)
-		if result == "" {
-			result = " "
-		}
-
 		return "", &AnthMessage{
 			Role: "user",
 			Content: []AnthContentBlock{
-				ToolResultBlock{ToolUseID: msg.ToolCallID, ResultContent: result},
+				buildToolResultBlock(msg.ToolCallID, msg.Content, visionDisabled),
 			},
 		}, nil
 	default:
@@ -377,7 +396,11 @@ func assistantHasToolUse(msg AnthMessage) bool {
 	return false
 }
 
-func openAIMessageToUserBlocks(msgIdx int, msg OpenAIMessage) ([]AnthContentBlock, error) {
+func openAIMessageToUserBlocks(
+	msgIdx int,
+	msg OpenAIMessage,
+	visionDisabled bool,
+) ([]AnthContentBlock, error) {
 	log := anthropicBackendLog.Logger()
 	parts, _ := normalizeContent(msg.Content)
 	var blocks []AnthContentBlock
@@ -436,12 +459,7 @@ func openAIMessageToUserBlocks(msgIdx int, msg OpenAIMessage) ([]AnthContentBloc
 
 			blocks = append(blocks, TextBlock{Text: p.Refusal})
 		case openAIContentPartTypeToolResult:
-			result := flattenToolResultContent(p.Content)
-			if result == "" {
-				result = " "
-			}
-
-			blocks = append(blocks, ToolResultBlock{ToolUseID: p.ToolUseID, ResultContent: result})
+			blocks = append(blocks, buildToolResultBlock(p.ToolUseID, p.Content, visionDisabled))
 		case openAIContentPartTypeToolUse, openAIContentPartTypeThinking:
 			// These part kinds only appear on assistant messages; the
 			// user-block translator falls through to the unknown-type
@@ -468,37 +486,150 @@ func openAIMessageToUserBlocks(msgIdx int, msg OpenAIMessage) ([]AnthContentBloc
 	return blocks, nil
 }
 
-// flattenToolResultContent normalizes a tool_result content payload to a
-// single string. Cursor sends either a raw string or an array of OpenAI
-// content parts (text-only); both shapes survive the trip.
-func flattenToolResultContent(raw json.RawMessage) string {
-	if len(raw) == 0 {
-		return ""
-	}
-
-	var s string
-	if err := json.Unmarshal(raw, &s); err == nil {
-		return s
-	}
-
-	var parts []OpenAIContentPart
-	if err := json.Unmarshal(raw, &parts); err == nil {
-		var b strings.Builder
-
-		for _, p := range parts {
-			if p.Type == "text" && p.Text != "" {
-				if b.Len() > 0 {
-					b.WriteByte('\n')
-				}
-
-				b.WriteString(p.Text)
-			}
+func buildToolResultBlock(
+	toolUseID string,
+	raw json.RawMessage,
+	visionDisabled bool,
+) ToolResultBlock {
+	parts, kind := normalizeContent(raw)
+	if kind != adapteropenai.ContentKindParts {
+		result := flattenContent(raw)
+		if result == "" {
+			result = " "
 		}
 
-		return b.String()
+		return ToolResultBlock{ToolUseID: toolUseID, ResultContent: result, ResultBlocks: nil}
 	}
 
-	return string(raw)
+	blocks := make([]AnthContentBlock, 0, len(parts))
+	hasImage := false
+
+	for partIdx, p := range parts {
+		mapped, isImage := mapToolResultPart(toolUseID, partIdx, p, visionDisabled)
+		if len(mapped) == 0 {
+			continue
+		}
+
+		if isImage {
+			hasImage = true
+		}
+
+		blocks = append(blocks, mapped...)
+	}
+
+	if !hasImage {
+		return ToolResultBlock{
+			ToolUseID:     toolUseID,
+			ResultContent: joinTextBlocks(blocks),
+			ResultBlocks:  nil,
+		}
+	}
+
+	return ToolResultBlock{ToolUseID: toolUseID, ResultContent: "", ResultBlocks: blocks}
+}
+
+func mapToolResultPart(
+	toolUseID string,
+	partIdx int,
+	p OpenAIContentPart,
+	visionDisabled bool,
+) ([]AnthContentBlock, bool) {
+	switch openAIContentPartType(p.Type) {
+	case openAIContentPartTypeText:
+		if p.Text == "" {
+			return nil, false
+		}
+
+		return []AnthContentBlock{TextBlock{Text: p.Text}}, false
+	case openAIContentPartTypeImageURL:
+		return mapToolResultImagePart(toolUseID, partIdx, p, visionDisabled)
+	case openAIContentPartTypeInputAudio:
+		return []AnthContentBlock{TextBlock{Text: "[audio]"}}, false
+	case openAIContentPartTypeRefusal:
+		if p.Refusal == "" {
+			return nil, false
+		}
+
+		return []AnthContentBlock{TextBlock{Text: "[refusal: " + p.Refusal + "]"}}, false
+	case openAIContentPartTypeToolResult,
+		openAIContentPartTypeToolUse,
+		openAIContentPartTypeThinking:
+		return []AnthContentBlock{TextBlock{Text: "[" + p.Type + "]"}}, false
+	default:
+		return []AnthContentBlock{TextBlock{Text: "[" + p.Type + "]"}}, false
+	}
+}
+
+func mapToolResultImagePart(
+	toolUseID string,
+	partIdx int,
+	p OpenAIContentPart,
+	visionDisabled bool,
+) ([]AnthContentBlock, bool) {
+	log := anthropicBackendLog.Logger()
+	if visionDisabled || p.ImageURL == nil {
+		log.Warn(
+			"adapter.anthropic.tool_image_fallback",
+			"concern",
+			"adapter.providers.anthropic.request",
+			"subcomponent",
+			"anthropic_mapper",
+			"tool_use_id",
+			toolUseID,
+			"part_idx",
+			partIdx,
+			"reason",
+			"vision_disabled",
+		)
+
+		return []AnthContentBlock{TextBlock{Text: "[image]"}}, false
+	}
+
+	src, err := imageURLToSource(p.ImageURL.URL)
+	if err != nil {
+		log.Warn(
+			"adapter.anthropic.tool_image_fallback",
+			"concern",
+			"adapter.providers.anthropic.request",
+			"subcomponent",
+			"anthropic_mapper",
+			"tool_use_id",
+			toolUseID,
+			"part_idx",
+			partIdx,
+			"reason",
+			"invalid_image_url",
+			"err",
+			err.Error(),
+		)
+
+		return []AnthContentBlock{TextBlock{Text: "[image]"}}, false
+	}
+
+	return []AnthContentBlock{ImageBlock{Source: src}}, true
+}
+
+func joinTextBlocks(blocks []AnthContentBlock) string {
+	var joined strings.Builder
+
+	for _, block := range blocks {
+		textBlock, ok := block.(TextBlock)
+		if !ok || textBlock.Text == "" {
+			continue
+		}
+
+		if joined.Len() > 0 {
+			joined.WriteByte('\n')
+		}
+
+		joined.WriteString(textBlock.Text)
+	}
+
+	if joined.Len() == 0 {
+		return " "
+	}
+
+	return joined.String()
 }
 
 // countToolBlocks tallies tool_use and tool_result blocks across the

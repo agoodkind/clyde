@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"goodkind.io/clyde/internal/adapter/anthropic"
 	adapteropenai "goodkind.io/clyde/internal/adapter/openai"
 	adapterrender "goodkind.io/clyde/internal/adapter/render"
 )
@@ -430,6 +431,64 @@ func TestTranslateRequestToolRoleMessage(t *testing.T) {
 	b := mustToolResultBlock(t, out.Messages[0].Content, 0)
 	if b.ToolUseID != "toolu_1" || b.ResultContent != "result" {
 		t.Fatalf("unexpected block: %+v", b)
+	}
+}
+
+func TestTranslateRequestToolResultImagesAndFallback(t *testing.T) {
+	t.Parallel()
+
+	const pngDataURI = "data:image/png;base64,AQ=="
+
+	build := func(t *testing.T, content string, visionDisabled bool) anthropic.ToolResultContent {
+		t.Helper()
+		req := adapteropenai.ChatRequest{
+			Model: "claude-opus-5-5",
+			Messages: []adapteropenai.ChatMessage{
+				{Role: "tool", ToolCallID: "toolu_img", Content: json.RawMessage(content)},
+			},
+		}
+		tr, err := TranslateRequestWithVision(req, "", 64, "", visionDisabled)
+		if err != nil {
+			t.Fatalf("TranslateRequestWithVision: %v", err)
+		}
+
+		apiReq, _ := ToAPIRequest(tr, "claude-opus-5-5", false)
+		wire, err := json.Marshal(apiReq)
+		if err != nil {
+			t.Fatalf("marshal: %v", err)
+		}
+
+		var decoded anthropic.Request
+		if err := json.Unmarshal(wire, &decoded); err != nil {
+			t.Fatalf("unmarshal: %v", err)
+		}
+
+		return decoded.Messages[0].Content[0].Content
+	}
+
+	multimodal := build(
+		t,
+		`[{"type":"text","text":"Captured"},{"type":"image_url","image_url":{"url":"`+pngDataURI+`"}}]`,
+		false,
+	)
+	if len(multimodal.Blocks) != 2 || multimodal.Blocks[0].Text != "Captured" ||
+		multimodal.Blocks[1].Type != "image" || multimodal.Blocks[1].Source == nil ||
+		multimodal.Blocks[1].Source.Data != "AQ==" {
+		t.Fatalf("multimodal tool_result = %+v", multimodal)
+	}
+
+	textOnly := build(t, `[{"type":"input_text","text":"3 tests passed"}]`, false)
+	if len(textOnly.Blocks) != 0 || textOnly.Text != "3 tests passed" {
+		t.Fatalf("text-only tool_result = %+v, want plain string", textOnly)
+	}
+
+	fallback := build(
+		t,
+		`[{"type":"text","text":"Captured"},{"type":"image_url","image_url":{"url":"`+pngDataURI+`"}}]`,
+		true,
+	)
+	if len(fallback.Blocks) != 0 || fallback.Text != "Captured\n[image]" {
+		t.Fatalf("vision-disabled tool_result = %+v, want [image] string", fallback)
 	}
 }
 

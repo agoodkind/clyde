@@ -99,7 +99,7 @@ func SummarizeChatBody(raw []byte) (BodySummary, error) {
 // SummarizeChatRequest is part of Clyde's typed adapter surface.
 func SummarizeChatRequest(req ChatRequest) BodySummary {
 	toolChoice := req.ToolChoice
-	if string(toolChoice) == "null" {
+	if string(toolChoice) == string(responsesPresenceTokenNull) {
 		toolChoice = nil
 	}
 

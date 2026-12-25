@@ -216,7 +216,7 @@ func splitTools(
 	var droppedTypes []string
 
 	trimmed := strings.TrimSpace(string(raw))
-	if trimmed == "" || trimmed == "null" {
+	if trimmed == "" || trimmed == string(responsesPresenceTokenNull) {
 		return nil, nil
 	}
 
@@ -621,7 +621,7 @@ func summarizeToolSearchOutput(rawTools json.RawMessage) json.RawMessage {
 }
 
 // ToolMessage maps a tool call or result to Chat Completions.
-func (item ResponsesInputMessage) ToolMessage() (ChatMessage, bool) {
+func (item ResponsesInputMessage) ToolMessage() (ChatMessage, bool, error) {
 	var message ChatMessage
 
 	switch item.Type {
@@ -639,9 +639,14 @@ func (item ResponsesInputMessage) ToolMessage() (ChatMessage, bool) {
 			},
 		}
 	case "function_call_output":
+		content, err := NormalizeResponsesContent(item.Output)
+		if err != nil {
+			return message, true, err
+		}
+
 		message.Role = toolRole
 		message.ToolCallID = item.CallID
-		message.Content = item.Output
+		message.Content = content
 	case ResponsesInputTypeCustomToolCall:
 		message.Role = assistantRole
 		message.ToolCalls = []ToolCall{
@@ -656,9 +661,14 @@ func (item ResponsesInputMessage) ToolMessage() (ChatMessage, bool) {
 			},
 		}
 	case ResponsesInputTypeCustomToolCallOutput:
+		content, err := NormalizeResponsesContent(item.Output)
+		if err != nil {
+			return message, true, err
+		}
+
 		message.Role = toolRole
 		message.ToolCallID = item.CallID
-		message.Content = item.Output
+		message.Content = content
 	case ResponsesInputTypeToolSearchCall:
 		message.Role = assistantRole
 		message.ToolCalls = []ToolCall{
@@ -677,10 +687,10 @@ func (item ResponsesInputMessage) ToolMessage() (ChatMessage, bool) {
 		message.ToolCallID = item.CallID
 		message.Content = summarizeToolSearchOutput(item.Tools)
 	default:
-		return message, false
+		return message, false, nil
 	}
 
-	return message, true
+	return message, true, nil
 }
 
 // ReasoningMessage maps a Responses `reasoning` input item to an assistant

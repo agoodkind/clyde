@@ -118,6 +118,22 @@ const UpstreamClassAuth UpstreamCodeClass = "auth"
 // other than auth and rate-limit (HTTP 4xx not 401/403/429).
 const UpstreamClassInvalidRequest UpstreamCodeClass = "invalid_request"
 
+// UpstreamClassContextLengthExceeded is the class of upstream rejections
+// caused by prompts that exceed the model's context window or token limit.
+const UpstreamClassContextLengthExceeded UpstreamCodeClass = "context_length_exceeded"
+
+// UpstreamClassQuotaExhausted is the class of upstream rejections caused by
+// an exhausted account or plan quota allowance.
+const UpstreamClassQuotaExhausted UpstreamCodeClass = "quota_exhausted"
+
+// UpstreamClassModelNotSupported is the class of upstream rejections caused
+// by a model the authenticated account or backend cannot serve.
+const UpstreamClassModelNotSupported UpstreamCodeClass = "model_not_supported"
+
+// UpstreamClassPolicyRejected is the class of upstream rejections caused by
+// safety or usage policy enforcement on the prompt.
+const UpstreamClassPolicyRejected UpstreamCodeClass = "policy_rejected"
+
 // UpstreamClassSchemaViolation is the class of upstream client
 // errors caused by malformed request bodies the adapter produced
 // (e.g. missing_required_parameter on Reasoning items).

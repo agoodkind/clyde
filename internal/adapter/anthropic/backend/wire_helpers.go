@@ -109,13 +109,13 @@ func anthContentBlockToWire(b AnthContentBlock) *anthropic.ContentBlock {
 
 func textBlockToWire(v TextBlock) *anthropic.ContentBlock {
 	return &anthropic.ContentBlock{
-		Type:           "text",
+		Type:           string(openAIContentPartTypeText),
 		Text:           v.Text,
 		ID:             "",
 		Name:           "",
 		Input:          nil,
 		ToolUseID:      "",
-		Content:        "",
+		Content:        anthropic.ToolResultContent{Text: "", Blocks: nil},
 		CacheReference: "",
 		Source:         nil,
 		CacheControl:   nil,
@@ -143,7 +143,7 @@ func imageBlockToWire(v ImageBlock) *anthropic.ContentBlock {
 		Name:           "",
 		Input:          nil,
 		ToolUseID:      "",
-		Content:        "",
+		Content:        anthropic.ToolResultContent{Text: "", Blocks: nil},
 		CacheReference: "",
 		Source:         src,
 		CacheControl:   nil,
@@ -161,7 +161,7 @@ func toolUseBlockToWire(v ToolUseBlock) *anthropic.ContentBlock {
 		Name:           v.Name,
 		Input:          v.Input,
 		ToolUseID:      "",
-		Content:        "",
+		Content:        anthropic.ToolResultContent{Text: "", Blocks: nil},
 		CacheReference: "",
 		Source:         nil,
 		CacheControl:   nil,
@@ -172,6 +172,21 @@ func toolUseBlockToWire(v ToolUseBlock) *anthropic.ContentBlock {
 }
 
 func toolResultBlockToWire(v ToolResultBlock) *anthropic.ContentBlock {
+	var content anthropic.ToolResultContent
+	if len(v.ResultBlocks) > 0 {
+		wireBlocks := make([]anthropic.ContentBlock, 0, len(v.ResultBlocks))
+		for _, child := range v.ResultBlocks {
+			wire := anthContentBlockToWire(child)
+			if wire != nil {
+				wireBlocks = append(wireBlocks, *wire)
+			}
+		}
+
+		content = anthropic.ToolResultContent{Text: "", Blocks: wireBlocks}
+	} else {
+		content = anthropic.ToolResultContent{Text: v.ResultContent, Blocks: nil}
+	}
+
 	return &anthropic.ContentBlock{
 		Type:           "tool_result",
 		Text:           "",
@@ -179,7 +194,7 @@ func toolResultBlockToWire(v ToolResultBlock) *anthropic.ContentBlock {
 		Name:           "",
 		Input:          nil,
 		ToolUseID:      v.ToolUseID,
-		Content:        v.ResultContent,
+		Content:        content,
 		CacheReference: "",
 		Source:         nil,
 		CacheControl:   nil,
@@ -217,7 +232,7 @@ func thinkingBlockToWire(v ThinkingBlock) *anthropic.ContentBlock {
 		Name:           "",
 		Input:          nil,
 		ToolUseID:      "",
-		Content:        "",
+		Content:        anthropic.ToolResultContent{Text: "", Blocks: nil},
 		CacheReference: "",
 		Source:         nil,
 		CacheControl:   nil,
@@ -235,7 +250,7 @@ func redactedThinkingBlockToWire(v RedactedThinkingBlock) *anthropic.ContentBloc
 		Name:           "",
 		Input:          nil,
 		ToolUseID:      "",
-		Content:        "",
+		Content:        anthropic.ToolResultContent{Text: "", Blocks: nil},
 		CacheReference: "",
 		Source:         nil,
 		CacheControl:   nil,
@@ -266,7 +281,7 @@ func BuildSystemBlocks(
 		out = append(
 			out,
 			anthropic.SystemBlock{
-				Type:         "text",
+				Type:         string(openAIContentPartTypeText),
 				Text:         billing,
 				CacheControl: nil,
 			},
@@ -277,7 +292,7 @@ func BuildSystemBlocks(
 		out = append(
 			out,
 			anthropic.SystemBlock{
-				Type:         "text",
+				Type:         string(openAIContentPartTypeText),
 				Text:         prefix,
 				CacheControl: prefixMarker,
 			},
@@ -288,7 +303,7 @@ func BuildSystemBlocks(
 		out = append(
 			out,
 			anthropic.SystemBlock{
-				Type:         "text",
+				Type:         string(openAIContentPartTypeText),
 				Text:         callerSystem,
 				CacheControl: cacheMarker,
 			},

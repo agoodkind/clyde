@@ -71,7 +71,15 @@ func BuildRequest(
 		strategy = adapterrender.MaterializeNativeThinkingBlock
 	}
 
-	tr, err := TranslateRequest(req, cfg.SystemPromptPrefix, maxTok, strategy)
+	visionDisabled := resolved != nil && resolved.VisionCapability != nil &&
+		!*resolved.VisionCapability
+	tr, err := TranslateRequestWithVision(
+		req,
+		cfg.SystemPromptPrefix,
+		maxTok,
+		strategy,
+		visionDisabled,
+	)
 	if err != nil {
 		return anthropic.Request{}, err
 	}
@@ -118,27 +126,7 @@ func BuildRequest(
 
 	strippedModel := StripContextSuffix(resolved.Model)
 	out, cacheStats := ToAPIRequest(tr, strippedModel, cfg.ToolResultCacheReferenceEnabled)
-	if cacheStats.ToolResultCandidates > 0 && cfg.Logger != nil {
-		level := slog.LevelInfo
-		if cfg.ToolResultCacheReferenceEnabled {
-			level = slog.LevelWarn
-		}
-
-		cfg.Logger.LogAttrs(
-			ctx,
-			level,
-			"adapter.cache_breakpoints.tool_result_cache_reference",
-			slog.String("concern", "adapter.chat.render"),
-			slog.String("component", "adapter"),
-			slog.String("subcomponent", "oauth"),
-			slog.String("request_id", reqID),
-			slog.String("alias", requestAlias(resolved)),
-			slog.String("model", strippedModel),
-			slog.Bool("enabled", cfg.ToolResultCacheReferenceEnabled),
-			slog.Int("tool_result_candidates", cacheStats.ToolResultCandidates),
-			slog.Int("tool_result_applied", cacheStats.ToolResultApplied),
-		)
-	}
+	logToolResultCacheReference(ctx, cfg, resolved, reqID, strippedModel, cacheStats)
 
 	out.SystemBlocks = sysBlocks
 
@@ -174,6 +162,39 @@ func BuildRequest(
 	}
 
 	return out, nil
+}
+
+func logToolResultCacheReference(
+	ctx context.Context,
+	cfg BuildRequestConfig,
+	resolved *adapterresolver.ResolvedRequest,
+	reqID string,
+	strippedModel string,
+	cacheStats CacheBreakpointStats,
+) {
+	if cacheStats.ToolResultCandidates <= 0 || cfg.Logger == nil {
+		return
+	}
+
+	level := slog.LevelInfo
+	if cfg.ToolResultCacheReferenceEnabled {
+		level = slog.LevelWarn
+	}
+
+	cfg.Logger.LogAttrs(
+		ctx,
+		level,
+		"adapter.cache_breakpoints.tool_result_cache_reference",
+		slog.String("concern", "adapter.chat.render"),
+		slog.String("component", "adapter"),
+		slog.String("subcomponent", "oauth"),
+		slog.String("request_id", reqID),
+		slog.String("alias", requestAlias(resolved)),
+		slog.String("model", strippedModel),
+		slog.Bool("enabled", cfg.ToolResultCacheReferenceEnabled),
+		slog.Int("tool_result_candidates", cacheStats.ToolResultCandidates),
+		slog.Int("tool_result_applied", cacheStats.ToolResultApplied),
+	)
 }
 
 // anthropicTemperatureMax is the upper bound Anthropic accepts for the

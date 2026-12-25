@@ -218,3 +218,106 @@ func TestNewCodeAssistEnvelopeRejectsEmptyModel(t *testing.T) {
 		}
 	}
 }
+
+func TestBuildGenerateContentToolResultImageFallback(t *testing.T) {
+	const pngDataURI = "data:image/png;base64,AQ=="
+	visionTrue := true
+	visionFalse := false
+
+	type wireRequest struct {
+		Contents []struct {
+			Parts []struct {
+				FunctionResponse *struct {
+					Response struct {
+						Output string `json:"output"`
+					} `json:"response"`
+				} `json:"functionResponse"`
+				InlineData *struct {
+					MIMEType string `json:"mimeType"`
+					Data     string `json:"data"`
+				} `json:"inlineData"`
+			} `json:"parts"`
+		} `json:"contents"`
+	}
+
+	makeRequest := func(vision *bool, toolContent string) resolver.ResolvedRequest {
+		var req resolver.ResolvedRequest
+		req.Model = "gemini-4-neon-medium"
+		req.VisionCapability = vision
+		req.OpenAI.Messages = []openai.ChatMessage{
+			{Role: "user", Content: json.RawMessage(`"inspect"`)},
+			{
+				Role: "assistant",
+				ToolCalls: []openai.ToolCall{
+					{
+						ID:   "call_1",
+						Type: "function",
+						Function: openai.ToolCallFunction{
+							Name:      "screenshot",
+							Arguments: `{}`,
+						},
+					},
+				},
+			},
+			{
+				Role:       "tool",
+				ToolCallID: "call_1",
+				Content:    json.RawMessage(toolContent),
+			},
+		}
+
+		return req
+	}
+
+	cases := []struct {
+		name        string
+		vision      *bool
+		toolContent string
+		wantOutput  string
+	}{
+		{
+			name:        "vision disabled falls back to placeholder",
+			vision:      &visionFalse,
+			toolContent: `[{"type":"text","text":"Captured"},{"type":"image_url","image_url":{"url":"` + pngDataURI + `"}}]`,
+			wantOutput:  "Captured[image]",
+		},
+		{
+			name:        "unsupported http url falls back to placeholder",
+			vision:      &visionTrue,
+			toolContent: `[{"type":"text","text":"External"},{"type":"image_url","image_url":{"url":"https://example.com/a.png"}}]`,
+			wantOutput:  "External[image]",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(
+			tc.name,
+			func(t *testing.T) {
+				built, err := antigravity.BuildGenerateContent(
+					makeRequest(tc.vision, tc.toolContent),
+					false,
+				)
+				if err != nil {
+					t.Fatalf("BuildGenerateContent: %v", err)
+				}
+
+				wire, err := json.Marshal(built)
+				if err != nil {
+					t.Fatalf("marshal: %v", err)
+				}
+
+				var decoded wireRequest
+				if err := json.Unmarshal(wire, &decoded); err != nil {
+					t.Fatalf("unmarshal: %v", err)
+				}
+
+				parts := decoded.Contents[2].Parts
+				if len(parts) != 1 || parts[0].InlineData != nil ||
+					parts[0].FunctionResponse == nil ||
+					parts[0].FunctionResponse.Response.Output != tc.wantOutput {
+					t.Fatalf("tool parts = %+v, want single fallback %q", parts, tc.wantOutput)
+				}
+			},
+		)
+	}
+}

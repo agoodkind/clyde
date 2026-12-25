@@ -101,7 +101,7 @@ func ParseUpstreamError(status int, body []byte) *UpstreamError {
 		message += " Validate the Antigravity account at " + details.link
 	}
 
-	class := classifyHTTPStatus(status)
+	class := classifySemanticError(status, code, message, details)
 
 	return &UpstreamError{
 		Status:  status,

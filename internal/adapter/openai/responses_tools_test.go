@@ -82,11 +82,11 @@ func TestResponsesInputMessageToolSearchAndCustom(t *testing.T) {
 		t.Fatalf("unmarshal tool_search_call: %v", err)
 	}
 
-	msg, ok := searchCall.ToolMessage()
-	if !ok || msg.Role != "assistant" || len(msg.ToolCalls) != 1 ||
+	msg, ok, err := searchCall.ToolMessage()
+	if err != nil || !ok || msg.Role != "assistant" || len(msg.ToolCalls) != 1 ||
 		msg.ToolCalls[0].Function.Name != "tool_search" ||
 		msg.ToolCalls[0].Function.Arguments != `{"query":"tack","limit":2}` {
-		t.Fatalf("tool_search_call message = %+v (ok=%v)", msg, ok)
+		t.Fatalf("tool_search_call message = %+v (ok=%v, err=%v)", msg, ok, err)
 	}
 
 	var searchOut ResponsesInputMessage
@@ -99,10 +99,10 @@ func TestResponsesInputMessageToolSearchAndCustom(t *testing.T) {
 		t.Fatalf("unmarshal tool_search_output: %v", err)
 	}
 
-	outMsg, ok := searchOut.ToolMessage()
-	if !ok || outMsg.Role != "tool" || outMsg.ToolCallID != "call_ts_1" ||
+	outMsg, ok, err := searchOut.ToolMessage()
+	if err != nil || !ok || outMsg.Role != "tool" || outMsg.ToolCallID != "call_ts_1" ||
 		!strings.Contains(string(outMsg.Content), ProjectFunctionName("mcp__tack", "list_issues")) {
-		t.Fatalf("tool_search_output message = %+v (ok=%v)", outMsg, ok)
+		t.Fatalf("tool_search_output message = %+v (ok=%v, err=%v)", outMsg, ok, err)
 	}
 
 	var customCall ResponsesInputMessage
@@ -115,13 +115,13 @@ func TestResponsesInputMessageToolSearchAndCustom(t *testing.T) {
 		t.Fatalf("unmarshal custom_tool_call: %v", err)
 	}
 
-	customMsg, ok := customCall.ToolMessage()
-	if !ok || customMsg.Role != "assistant" || len(customMsg.ToolCalls) != 1 ||
+	customMsg, ok, err := customCall.ToolMessage()
+	if err != nil || !ok || customMsg.Role != "assistant" || len(customMsg.ToolCalls) != 1 ||
 		customMsg.ToolCalls[0].Function.Name != "apply_patch" ||
 		ExtractCustomToolInput(
 			customMsg.ToolCalls[0].Function.Arguments,
 		) != "*** Begin Patch\n*** End Patch" {
-		t.Fatalf("custom_tool_call message = %+v (ok=%v)", customMsg, ok)
+		t.Fatalf("custom_tool_call message = %+v (ok=%v, err=%v)", customMsg, ok, err)
 	}
 
 	var customOut ResponsesInputMessage
@@ -134,9 +134,9 @@ func TestResponsesInputMessageToolSearchAndCustom(t *testing.T) {
 		t.Fatalf("unmarshal custom_tool_call_output: %v", err)
 	}
 
-	customOutMsg, ok := customOut.ToolMessage()
-	if !ok || customOutMsg.Role != "tool" || customOutMsg.ToolCallID != "call_ap_1" {
-		t.Fatalf("custom_tool_call_output message = %+v (ok=%v)", customOutMsg, ok)
+	customOutMsg, ok, err := customOut.ToolMessage()
+	if err != nil || !ok || customOutMsg.Role != "tool" || customOutMsg.ToolCallID != "call_ap_1" {
+		t.Fatalf("custom_tool_call_output message = %+v (ok=%v, err=%v)", customOutMsg, ok, err)
 	}
 }
 

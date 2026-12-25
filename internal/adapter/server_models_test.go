@@ -5,11 +5,9 @@ import (
 	"encoding/json"
 	"io"
 	"log/slog"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"slices"
-	"strings"
 	"sync/atomic"
 	"testing"
 
@@ -23,7 +21,8 @@ import (
 
 func TestHandleModelsIncludesExplicitAntigravityCatalogEntries(t *testing.T) {
 	var discoveryCalls atomic.Int32
-	wire := httptest.NewServer(
+	wire := newLoopbackHTTPServer(
+		t,
 		http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
 			if request.URL.Path == "/v1internal:fetchAvailableModels" {
 				discoveryCalls.Add(1)
@@ -32,17 +31,11 @@ func TestHandleModelsIncludesExplicitAntigravityCatalogEntries(t *testing.T) {
 			_, _ = io.WriteString(writer, `{"models":{"gemini-available":{},"claude-test":{}}}`)
 		}),
 	)
-	t.Cleanup(wire.Close)
-
-	_, port, err := net.SplitHostPort(strings.TrimPrefix(wire.URL, "http://"))
-	if err != nil {
-		t.Fatal(err)
-	}
 
 	cfg := baseConfig()
 	cfg.Antigravity = config.AdapterAntigravity{
 		Enabled:       true,
-		BaseURL:       "http://" + net.JoinHostPort("localhost", port),
+		BaseURL:       wire.URL,
 		ClientVersion: "1.2.3",
 		ClientID:      "fixture-client",
 		ClientSecret:  "fixture-secret",

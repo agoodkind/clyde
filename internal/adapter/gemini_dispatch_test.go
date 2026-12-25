@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"io"
 	"log/slog"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -25,18 +24,12 @@ func (antigravityFixtureAuth) Token(context.Context) (string, error) {
 
 func newAntigravityRoutingServer(t *testing.T, upstream http.Handler) *Server {
 	t.Helper()
-	wire := httptest.NewServer(upstream)
-	t.Cleanup(wire.Close)
-
-	_, port, err := net.SplitHostPort(strings.TrimPrefix(wire.URL, "http://"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	wire := newLoopbackHTTPServer(t, upstream)
 
 	cfg := baseConfig()
 	cfg.Antigravity = config.AdapterAntigravity{
 		Enabled:       true,
-		BaseURL:       "http://" + net.JoinHostPort("localhost", port),
+		BaseURL:       wire.URL,
 		ClientVersion: "1.2.3",
 		ClientID:      "fixture-client",
 		ClientSecret:  "fixture-secret",
@@ -216,6 +209,39 @@ func TestAntigravityQuotaExhaustion(t *testing.T) {
 	if status != http.StatusTooManyRequests || response.Error.Type != "rate_limit_error" ||
 		response.Error.Code != "upstream_rate_limited" || response.Error.ResetsAt != nil {
 		t.Fatalf("Chat Completions status = %d, error = %+v", status, response.Error)
+	}
+}
+
+func TestAntigravityContextLengthExceededByListener(t *testing.T) {
+	const providerMessage = "The input token count exceeds the maximum number of tokens allowed (1048576)."
+	const failure = `{"error":{"code":400,"message":"` + providerMessage + `","status":"INVALID_ARGUMENT"}}`
+	srv := newAntigravityRoutingServer(
+		t,
+		http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = io.WriteString(w, failure)
+		}),
+	)
+
+	for _, tc := range []struct {
+		path string
+		body string
+	}{
+		{path: "/v1/responses", body: `{"model":"gemini-fixture","input":"hello","stream":true}`},
+		{
+			path: "/v1/chat/completions",
+			body: `{"model":"gemini-fixture","messages":[{"role":"user","content":"hello"}]}`,
+		},
+	} {
+		for _, listener := range []string{"openai", "cursor"} {
+			status, response := serveOpenAIJSON(t, srv, tc.path, listener, tc.body)
+			got := response.Error
+			if status != http.StatusBadRequest || got.Type != "invalid_request_error" ||
+				got.Code != "context_length_exceeded" || got.Param != "messages" ||
+				got.Message != providerMessage {
+				t.Fatalf("%s/%s status = %d, error = %+v", tc.path, listener, status, got)
+			}
+		}
 	}
 }
 

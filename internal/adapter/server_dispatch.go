@@ -1,7 +1,6 @@
 package adapter
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -824,7 +823,21 @@ func appendInputMessage(
 		return messages, nil
 	}
 
-	if message, ok := item.ToolMessage(); ok {
+	if message, ok, err := item.ToolMessage(); ok {
+		if err != nil {
+			slog.Warn(
+				"adapter.server_dispatch.tool_output_invalid",
+				"concern",
+				"adapter.chat.dispatch",
+				"item_type",
+				item.Type,
+				"err",
+				err,
+			)
+
+			return nil, fmt.Errorf("normalize tool output: %w", err)
+		}
+
 		messages = append(messages, message)
 
 		return messages, nil
@@ -841,9 +854,19 @@ func appendInputMessage(
 		return messages, nil
 	}
 
-	content, err := parseInputContent(item.Content)
+	content, err := adapteropenai.NormalizeResponsesContent(item.Content)
 	if err != nil {
-		return nil, err
+		slog.Warn(
+			"adapter.server_dispatch.input_content_invalid",
+			"concern",
+			"adapter.chat.dispatch",
+			"role",
+			role,
+			"err",
+			err,
+		)
+
+		return nil, fmt.Errorf("normalize input content: %w", err)
 	}
 
 	messages = append(
@@ -863,164 +886,6 @@ func appendInputMessage(
 	)
 
 	return messages, nil
-}
-
-type responsesInputContentPart struct {
-	Type     string          `json:"type"`
-	Text     string          `json:"text,omitempty"`
-	ImageURL json.RawMessage `json:"image_url,omitempty"`
-}
-
-type openAIChatContentPart struct {
-	Type     string          `json:"type"`
-	Text     string          `json:"text,omitempty"`
-	ImageURL json.RawMessage `json:"image_url,omitempty"`
-}
-
-type imageURLObject struct {
-	URL string `json:"url"`
-}
-
-func parseInputContent(raw json.RawMessage) (json.RawMessage, error) {
-	trimmed := bytes.TrimSpace(raw)
-	if len(trimmed) == 0 || string(trimmed) == "null" {
-		return json.RawMessage(`""`), nil
-	}
-
-	switch trimmed[0] {
-	case '"':
-		// The input item already owns the decoded JSON bytes.
-		return trimmed, nil
-	case '{':
-		var part responsesInputContentPart
-		if err := json.Unmarshal(raw, &part); err != nil {
-			slog.Warn(
-				"adapter.server_dispatch.input_content_invalid",
-				"concern",
-				"adapter.chat.dispatch",
-				"shape",
-				"object",
-				"err",
-				err,
-			)
-
-			return nil, fmt.Errorf("invalid input content: %w", err)
-		}
-
-		return parseInputParts([]responsesInputContentPart{part})
-	case '[':
-		var parts []responsesInputContentPart
-		if err := json.Unmarshal(raw, &parts); err != nil {
-			return nil, fmt.Errorf("invalid input content: %w", err)
-		}
-
-		return parseInputParts(parts)
-	default:
-		return nil, fmt.Errorf("invalid input content type")
-	}
-}
-
-// responsesInputPartType enumerates the OpenAI Responses-API input
-// content-part type strings the adapter normalizes into the OpenAI
-// chat-completion content-part shape.
-type responsesInputPartType string
-
-const (
-	responsesInputPartText       responsesInputPartType = "text"
-	responsesInputPartInputText  responsesInputPartType = "input_text"
-	responsesInputPartOutputText responsesInputPartType = "output_text"
-	responsesInputPartImageURL   responsesInputPartType = "image_url"
-	responsesInputPartInputImage responsesInputPartType = "input_image"
-)
-
-func parseInputParts(parts []responsesInputContentPart) (json.RawMessage, error) {
-	out := make([]openAIChatContentPart, 0, len(parts))
-	for _, p := range parts {
-		switch responsesInputPartType(p.Type) {
-		case responsesInputPartText, responsesInputPartInputText, responsesInputPartOutputText:
-			out = append(
-				out,
-				openAIChatContentPart{
-					Type:     "text",
-					Text:     p.Text,
-					ImageURL: nil,
-				},
-			)
-		case responsesInputPartImageURL:
-			if len(p.ImageURL) == 0 {
-				continue
-			}
-
-			out = append(
-				out,
-				openAIChatContentPart{
-					Type:     "image_url",
-					Text:     "",
-					ImageURL: p.ImageURL,
-				},
-			)
-		case responsesInputPartInputImage:
-			image, ok := normalizeResponsesInputImageURL(p.ImageURL)
-			if !ok {
-				continue
-			}
-
-			out = append(
-				out,
-				openAIChatContentPart{
-					Type:     "image_url",
-					Text:     "",
-					ImageURL: image,
-				},
-			)
-		}
-	}
-
-	if len(out) == 0 {
-		return json.RawMessage(`""`), nil
-	}
-
-	buf, err := json.Marshal(out)
-	if err != nil {
-		slog.Warn(
-			"adapter.server_dispatch.input_content_marshal_failed",
-			"concern",
-			"adapter.chat.dispatch",
-			"err",
-			err,
-		)
-
-		return nil, fmt.Errorf("failed to normalize input content: %w", err)
-	}
-
-	return buf, nil
-}
-
-func normalizeResponsesInputImageURL(raw json.RawMessage) (json.RawMessage, bool) {
-	trimmed := strings.TrimSpace(string(raw))
-	if trimmed == "" || trimmed == "null" {
-		return nil, false
-	}
-
-	if trimmed[0] == '{' {
-		return json.RawMessage(trimmed), true
-	}
-
-	if trimmed[0] != '"' {
-		return nil, false
-	}
-
-	var imageURL string
-	if err := json.Unmarshal(raw, &imageURL); err != nil {
-		return nil, false
-	}
-
-	encoded, err := json.Marshal(imageURLObject{URL: imageURL})
-	if err != nil {
-		return nil, false
-	}
-
-	return encoded, true
 }
 
 func forceStreamUsageOptIn(req *ChatRequest) {

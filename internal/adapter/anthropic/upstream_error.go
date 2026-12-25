@@ -3,6 +3,10 @@ package anthropic
 import (
 	"errors"
 	"fmt"
+	"net/http"
+	"strings"
+
+	"goodkind.io/clyde/internal/adapter/errcontract"
 )
 
 // ErrorKind names the documented Anthropic envelope
@@ -126,4 +130,104 @@ func AsUpstreamError(err error) (*UpstreamError, bool) {
 	}
 
 	return nil, false
+}
+
+// SemanticClass classifies an Anthropic upstream failure into the neutral
+// error boundary class.
+//
+// Explicit context-window, unsupported-model, and policy rejections take
+// precedence over coarse HTTP status buckets, and SSE ErrorType values take
+// precedence over HTTP status when a 200 stream delivers an error frame.
+//
+// Example:
+//
+//	HTTP 400 "prompt is too long: 210000 tokens > 200000 maximum"
+//	-> errcontract.UpstreamClassContextLengthExceeded
+func (e *UpstreamError) SemanticClass() errcontract.UpstreamCodeClass {
+	if e == nil {
+		return errcontract.UpstreamClassUnknown
+	}
+
+	combined := strings.ToLower(strings.TrimSpace(e.OriginalMessage + " " + e.Message))
+	if isAnthropicContextLengthMessage(combined) {
+		return errcontract.UpstreamClassContextLengthExceeded
+	}
+
+	if isAnthropicUnsupportedModelMessage(combined) {
+		return errcontract.UpstreamClassModelNotSupported
+	}
+
+	if isAnthropicPolicyRejectedMessage(combined) {
+		return errcontract.UpstreamClassPolicyRejected
+	}
+
+	return e.statusOrKindClass()
+}
+
+func (e *UpstreamError) statusOrKindClass() errcontract.UpstreamCodeClass {
+	switch {
+	case e.ErrorType == ErrorKindRateLimit:
+		return errcontract.UpstreamClassRateLimit
+	case e.ErrorType == ErrorKindOverloaded:
+		return errcontract.UpstreamClassServerError
+	case e.ErrorType == ErrorKindAuth:
+		return errcontract.UpstreamClassAuth
+	case e.ErrorType == ErrorKindInvalidRequest:
+		return errcontract.UpstreamClassInvalidRequest
+	case e.ErrorType == ErrorKindAPI:
+		return errcontract.UpstreamClassServerError
+	case e.Status == http.StatusTooManyRequests:
+		return errcontract.UpstreamClassRateLimit
+	case e.Status == http.StatusUnauthorized || e.Status == http.StatusForbidden:
+		return errcontract.UpstreamClassAuth
+	case e.Class() == ResponseClassRetryableError:
+		return errcontract.UpstreamClassServerError
+	case e.Status >= http.StatusInternalServerError:
+		return errcontract.UpstreamClassServerError
+	case e.Status >= http.StatusBadRequest:
+		return errcontract.UpstreamClassInvalidRequest
+	default:
+		return errcontract.UpstreamClassUnknown
+	}
+}
+
+func isAnthropicContextLengthMessage(lowered string) bool {
+	switch {
+	case strings.Contains(lowered, "prompt is too long"):
+		return true
+	case strings.Contains(lowered, "exceed context limit"):
+		return true
+	case strings.Contains(lowered, "too many tokens"):
+		return true
+	case strings.Contains(lowered, "maximum context length"):
+		return true
+	case strings.Contains(lowered, "context_length_exceeded"):
+		return true
+	default:
+		return false
+	}
+}
+
+func isAnthropicUnsupportedModelMessage(lowered string) bool {
+	switch {
+	case strings.Contains(lowered, "model is not supported"):
+		return true
+	case strings.Contains(lowered, "unsupported model"):
+		return true
+	case strings.Contains(lowered, "not_found_error") && strings.Contains(lowered, "model"):
+		return true
+	default:
+		return false
+	}
+}
+
+func isAnthropicPolicyRejectedMessage(lowered string) bool {
+	switch {
+	case strings.Contains(lowered, "usage policy"):
+		return true
+	case strings.Contains(lowered, "content filtering policy"):
+		return true
+	default:
+		return false
+	}
 }

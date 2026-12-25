@@ -1150,7 +1150,7 @@ func responsesFieldsFromChatResponse(
 // content-part array. Non-text parts never become synthetic output markers.
 func responsesChatMessageText(raw json.RawMessage) string {
 	trimmed := strings.TrimSpace(string(raw))
-	if trimmed == "" || trimmed == "null" {
+	if trimmed == "" || trimmed == jsonNullLiteral {
 		return ""
 	}
 

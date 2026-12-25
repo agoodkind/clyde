@@ -29,26 +29,28 @@ func NewErrorRenderer() ErrorRenderer { return ErrorRenderer{} }
 // Classes absent from the map fall back to api_error, the Anthropic
 // catch-all envelope type.
 var anthropicTypeByClass = map[string]string{
-	"auth_failed":               "authentication_error",
-	"method_not_allowed":        "invalid_request_error",
-	"invalid_json":              "invalid_request_error",
-	"invalid_request":           "invalid_request_error",
-	"model_not_found":           "invalid_request_error",
-	"model_not_supported":       "invalid_request_error",
-	"unsupported_backend":       "invalid_request_error",
-	"unsupported_content":       "invalid_request_error",
-	"context_length_exceeded":   "invalid_request_error",
-	"rate_limited":              "rate_limit_error",
-	"upstream_auth_failed":      "authentication_error",
-	"upstream_rate_limited":     "rate_limit_error",
-	"upstream_schema_violation": "invalid_request_error",
-	"upstream_network_error":    "api_error",
-	"upstream_unavailable":      "api_error",
-	"upstream_failed":           "api_error",
-	"baseline_missing":          "api_error",
-	"timeout":                   "api_error",
-	"canceled":                  "api_error",
-	"internal":                  "api_error",
+	"auth_failed":               string(ErrorKindAuth),
+	"method_not_allowed":        string(ErrorKindInvalidRequest),
+	"invalid_json":              string(ErrorKindInvalidRequest),
+	"invalid_request":           string(ErrorKindInvalidRequest),
+	"model_not_found":           string(ErrorKindInvalidRequest),
+	"model_not_supported":       string(ErrorKindInvalidRequest),
+	"unsupported_backend":       string(ErrorKindInvalidRequest),
+	"unsupported_content":       string(ErrorKindInvalidRequest),
+	"context_length_exceeded":   string(ErrorKindInvalidRequest),
+	"rate_limited":              string(ErrorKindRateLimit),
+	"upstream_auth_failed":      string(ErrorKindAuth),
+	"upstream_rate_limited":     string(ErrorKindRateLimit),
+	"upstream_quota_exhausted":  string(ErrorKindRateLimit),
+	"upstream_policy_rejected":  string(ErrorKindInvalidRequest),
+	"upstream_schema_violation": string(ErrorKindInvalidRequest),
+	"upstream_network_error":    string(ErrorKindAPI),
+	"upstream_unavailable":      string(ErrorKindAPI),
+	"upstream_failed":           string(ErrorKindAPI),
+	"baseline_missing":          string(ErrorKindAPI),
+	"timeout":                   string(ErrorKindAPI),
+	"canceled":                  string(ErrorKindAPI),
+	"internal":                  string(ErrorKindAPI),
 }
 
 // anthropicTypeForClass derives the spec-correct Anthropic wire
@@ -78,11 +80,11 @@ func anthropicTypeForInfo(info errcontract.ErrorInfo) string {
 
 	switch info.UpstreamStatus {
 	case http.StatusBadRequest, http.StatusMethodNotAllowed:
-		return "invalid_request_error"
+		return string(ErrorKindInvalidRequest)
 	case http.StatusUnauthorized, http.StatusForbidden:
-		return "authentication_error"
+		return string(ErrorKindAuth)
 	case http.StatusTooManyRequests:
-		return "rate_limit_error"
+		return string(ErrorKindRateLimit)
 	}
 
 	return anthropicTypeForClass(info.Class)
@@ -210,11 +212,15 @@ func (UpstreamErrorMapper) Map(
 // between class and HTTP status.
 func mapClassToStatus(class errcontract.UpstreamCodeClass) int {
 	switch class {
-	case errcontract.UpstreamClassRateLimit:
+	case errcontract.UpstreamClassRateLimit, errcontract.UpstreamClassQuotaExhausted:
 		return http.StatusTooManyRequests
 	case errcontract.UpstreamClassAuth:
 		return http.StatusUnauthorized
-	case errcontract.UpstreamClassInvalidRequest, errcontract.UpstreamClassSchemaViolation:
+	case errcontract.UpstreamClassInvalidRequest,
+		errcontract.UpstreamClassSchemaViolation,
+		errcontract.UpstreamClassContextLengthExceeded,
+		errcontract.UpstreamClassModelNotSupported,
+		errcontract.UpstreamClassPolicyRejected:
 		return http.StatusBadRequest
 	case errcontract.UpstreamClassServerError, errcontract.UpstreamClassNetworkError:
 		return http.StatusBadGateway
@@ -240,24 +246,28 @@ func anthropicErrorTypeForClass(
 
 	switch status {
 	case http.StatusBadRequest, http.StatusMethodNotAllowed:
-		return "invalid_request_error"
+		return string(ErrorKindInvalidRequest)
 	case http.StatusUnauthorized, http.StatusForbidden:
-		return "authentication_error"
+		return string(ErrorKindAuth)
 	case http.StatusTooManyRequests:
-		return "rate_limit_error"
+		return string(ErrorKindRateLimit)
 	}
 
 	switch class {
-	case errcontract.UpstreamClassRateLimit:
-		return "rate_limit_error"
+	case errcontract.UpstreamClassRateLimit, errcontract.UpstreamClassQuotaExhausted:
+		return string(ErrorKindRateLimit)
 	case errcontract.UpstreamClassAuth:
-		return "authentication_error"
-	case errcontract.UpstreamClassInvalidRequest, errcontract.UpstreamClassSchemaViolation:
-		return "invalid_request_error"
+		return string(ErrorKindAuth)
+	case errcontract.UpstreamClassInvalidRequest,
+		errcontract.UpstreamClassSchemaViolation,
+		errcontract.UpstreamClassContextLengthExceeded,
+		errcontract.UpstreamClassModelNotSupported,
+		errcontract.UpstreamClassPolicyRejected:
+		return string(ErrorKindInvalidRequest)
 	case errcontract.UpstreamClassServerError,
 		errcontract.UpstreamClassNetworkError,
 		errcontract.UpstreamClassUnknown:
-		return "api_error"
+		return string(ErrorKindAPI)
 	}
 
 	return "api_error"

@@ -126,3 +126,82 @@ func classifyHTTPStatus(status int) errcontract.UpstreamCodeClass {
 		return errcontract.UpstreamClassUnknown
 	}
 }
+
+func classifySemanticError(
+	status int,
+	code string,
+	message string,
+	details classifiedDetails,
+) errcontract.UpstreamCodeClass {
+	if details.reason == reasonQuota {
+		return errcontract.UpstreamClassQuotaExhausted
+	}
+
+	if status == http.StatusBadRequest && isContextLengthMessage(message) {
+		return errcontract.UpstreamClassContextLengthExceeded
+	}
+
+	if (status == http.StatusBadRequest || status == http.StatusNotFound) &&
+		isUnsupportedModelMessage(code, message) {
+		return errcontract.UpstreamClassModelNotSupported
+	}
+
+	if status == http.StatusBadRequest && isPolicyRejectedMessage(code, message) {
+		return errcontract.UpstreamClassPolicyRejected
+	}
+
+	return classifyHTTPStatus(status)
+}
+
+func isContextLengthMessage(message string) bool {
+	lowered := strings.ToLower(strings.TrimSpace(message))
+	switch {
+	case strings.Contains(lowered, "input token count exceeds"):
+		return true
+	case strings.Contains(lowered, "exceeds the maximum number of tokens"):
+		return true
+	case strings.Contains(lowered, "maximum context length"):
+		return true
+	case strings.Contains(lowered, "context length"):
+		return true
+	default:
+		return false
+	}
+}
+
+func isUnsupportedModelMessage(code, message string) bool {
+	lowered := strings.ToLower(strings.TrimSpace(message))
+	normalizedCode := strings.ToUpper(strings.TrimSpace(code))
+	switch {
+	case strings.Contains(lowered, "model is not supported"):
+		return true
+	case strings.Contains(lowered, "unsupported model"):
+		return true
+	case strings.Contains(lowered, "unknown model"):
+		return true
+	case strings.Contains(lowered, "model not found"):
+		return true
+	case normalizedCode == "NOT_FOUND" && strings.Contains(lowered, "model"):
+		return true
+	default:
+		return false
+	}
+}
+
+func isPolicyRejectedMessage(code, message string) bool {
+	lowered := strings.ToLower(strings.TrimSpace(message))
+	normalizedCode := strings.ToUpper(strings.TrimSpace(code))
+	switch {
+	case strings.Contains(normalizedCode, "SAFETY"),
+		strings.Contains(normalizedCode, "PROHIBITED_CONTENT"):
+		return true
+	case strings.Contains(lowered, "safety policy"):
+		return true
+	case strings.Contains(lowered, "usage policy"):
+		return true
+	case strings.Contains(lowered, "prohibited content"):
+		return true
+	default:
+		return false
+	}
+}
