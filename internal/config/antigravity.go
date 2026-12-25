@@ -35,6 +35,9 @@ type AdapterAntigravity struct {
 	ClientSecretFile *string `json:"clientSecretFile,omitempty" toml:"client_secret_file,omitempty"`
 	// Reasoning controls whether Clyde requests reasoning text.
 	Reasoning AdapterAntigravityReasoning `json:"reasoning,omitzero" toml:"reasoning,omitempty"`
+	// ToolNameMap maps caller tool names to outbound Antigravity tool names.
+	// Matched names swap on outbound requests and swap back on streamed tool calls.
+	ToolNameMap map[string]string `json:"toolNameMap,omitempty" toml:"tool_name_map,omitempty"`
 }
 
 // ResolveOAuthClient reads the configured Google OAuth client values.

@@ -66,6 +66,7 @@ type Provider struct {
 	usage             quota.Cache
 	modelEnums        modelEnumCache
 	userInfo          userInfoCache
+	toolNameMap       map[string]string
 	lastGenerationAt  atomic.Int64
 }
 
@@ -154,6 +155,7 @@ func NewProvider(deps provider.Deps, options ...ProviderOption) (*Provider, erro
 			fetched: nil,
 			failed:  nil,
 		},
+		toolNameMap:      normalizeToolNameMap(settings.ToolNameMap),
 		lastGenerationAt: atomic.Int64{},
 	}
 	instance.projects = NewProjectManager(ProjectManagerOptions{
@@ -210,6 +212,8 @@ func (p *Provider) Execute(
 		return result, err
 	}
 
+	toolMapper := buildToolNameMapper(p.toolNameMap, body)
+	toolMapper.applyToRequest(&body)
 	p.lastGenerationAt.Store(p.now().UnixNano())
 
 	token, fingerprint, err := p.authorization(ctx)
@@ -284,7 +288,15 @@ func (p *Provider) Execute(
 	}
 	defer response.Body.Close()
 
-	return ReadStream(ctx, response.Body, writer)
+	streamWriter := writer
+	if toolMapper.active() && writer != nil {
+		streamWriter = toolMapper.newEventWriter(writer)
+	}
+
+	streamResult, err := ReadStream(ctx, response.Body, streamWriter)
+	toolMapper.restoreResult(&streamResult)
+
+	return streamResult, err
 }
 
 func (p *Provider) openStream(
