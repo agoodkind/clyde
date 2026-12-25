@@ -27,14 +27,19 @@ const (
 	userAgentRankHub   = 1
 	userAgentRankCLI   = 2
 
-	wireHeaderUserAgent       = "user-agent"
-	wireHeaderGoogAPIClient   = "x-goog-api-client"
-	wireHeaderClientMetadata  = "client-metadata"
-	wireHeaderGoogUserProject = "x-goog-user-project"
+	wireHeaderUserAgent          = "user-agent"
+	wireHeaderGoogAPIClient      = "x-goog-api-client"
+	wireHeaderClientMetadata     = "client-metadata"
+	wireHeaderGoogUserProject    = "x-goog-user-project"
+	wireHeaderAicodeAccountTrack = "x-aicode-account-track"
+	wireHeaderContentEncoding    = "content-encoding"
 
-	outboundGoogAPIClient   = "X-Goog-Api-Client"
-	outboundClientMetadata  = "Client-Metadata"
-	outboundGoogUserProject = "X-Goog-User-Project"
+	outboundGoogAPIClient      = "X-Goog-Api-Client"
+	outboundClientMetadata     = "Client-Metadata"
+	outboundGoogUserProject    = "X-Goog-User-Project"
+	outboundAicodeAccountTrack = "X-Aicode-Account-Track"
+	outboundContentEncoding    = "Content-Encoding"
+	contentEncodingGzip        = "gzip"
 )
 
 var (
@@ -51,16 +56,22 @@ type antigravityBaselineStore interface {
 	CurrentBaselineUpdatedAt(ctx context.Context, upstream string) (int64, error)
 }
 
-// WireIdentity stores the projected constant headers and body field names
-// learned from the daemon-owned Antigravity MITM baseline.
+// WireIdentity stores the projected constant headers, body field names, and
+// safe CLI label metadata learned from the daemon-owned Antigravity MITM
+// baseline.
 type WireIdentity struct {
 	Slug               string
 	UserAgent          string
 	GoogAPIClient      string
 	ClientMetadata     string
 	GoogUserProject    string
+	AicodeAccountTrack string
+	ContentEncoding    string
 	BodyFields         []string
 	BodyFieldsRequired []string
+	HasRequestLabels   bool
+	TrajectorySource   string
+	ModelEnums         map[string]string
 }
 
 // WireBaselineLoader reads and caches the Antigravity wire baseline keyed by
@@ -285,15 +296,91 @@ func isBetterCLIFlavor(
 }
 
 func projectAntigravityIdentity(shape mitm.FlavorShape) WireIdentity {
+	trajectorySource := learnedTrajectorySource(shape.FeatureVectors)
+	modelEnums := learnedModelEnums(shape.FeatureVectors)
+	hasLabels := hasNestedBodyField(shape.Body.Fields, "request", "labels") ||
+		trajectorySource != "" ||
+		len(modelEnums) > 0
+
 	return WireIdentity{
 		Slug:               shape.Slug,
 		UserAgent:          userAgentHeaderValue(shape),
 		GoogAPIClient:      constantHeaderValue(shape, wireHeaderGoogAPIClient),
 		ClientMetadata:     constantHeaderValue(shape, wireHeaderClientMetadata),
 		GoogUserProject:    constantHeaderValue(shape, wireHeaderGoogUserProject),
+		AicodeAccountTrack: constantHeaderValue(shape, wireHeaderAicodeAccountTrack),
+		ContentEncoding:    constantHeaderValue(shape, wireHeaderContentEncoding),
 		BodyFields:         copyStringSlice(shape.Signature.BodyKeys),
 		BodyFieldsRequired: requiredBodyFields(shape),
+		HasRequestLabels:   hasLabels,
+		TrajectorySource:   trajectorySource,
+		ModelEnums:         modelEnums,
 	}
+}
+
+func hasNestedBodyField(fields []mitm.Field, path ...string) bool {
+	if len(path) == 0 {
+		return false
+	}
+
+	current := fields
+
+	for idx, segment := range path {
+		matched := false
+
+		for _, field := range current {
+			if field.Name != segment {
+				continue
+			}
+
+			if idx == len(path)-1 {
+				return true
+			}
+
+			current = field.SubFields
+			matched = true
+
+			break
+		}
+
+		if !matched {
+			return false
+		}
+	}
+
+	return false
+}
+
+func learnedTrajectorySource(vectors []mitm.RequestFeatures) string {
+	for _, vector := range vectors {
+		if trimmed := strings.TrimSpace(vector.TrajectorySource); trimmed != "" {
+			return trimmed
+		}
+	}
+
+	return ""
+}
+
+func learnedModelEnums(vectors []mitm.RequestFeatures) map[string]string {
+	var out map[string]string
+
+	for _, vector := range vectors {
+		modelID := strings.TrimSpace(vector.ModelID)
+		modelEnum := strings.TrimSpace(vector.ModelEnum)
+		if modelID == "" || modelEnum == "" {
+			continue
+		}
+
+		if out == nil {
+			out = make(map[string]string)
+		}
+
+		if _, exists := out[modelID]; !exists {
+			out[modelID] = modelEnum
+		}
+	}
+
+	return out
 }
 
 func userAgentHeaderValue(shape mitm.FlavorShape) string {
@@ -445,6 +532,10 @@ func mergeWireIdentityHeaders(
 
 	if identity.GoogUserProject != "" && !isSharedConsumerProject(project) {
 		headers.Set(outboundGoogUserProject, identity.GoogUserProject)
+	}
+
+	if identity.AicodeAccountTrack != "" {
+		headers.Set(outboundAicodeAccountTrack, identity.AicodeAccountTrack)
 	}
 
 	return headers

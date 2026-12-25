@@ -220,23 +220,29 @@ func (p *Provider) Execute(
 		conversationID = request.RequestID
 	}
 
+	headers, identity, err := p.streamOutboundHeaders(ctx, project)
+	if err != nil {
+		return result, err
+	}
+
+	sessionID := conversationID
+	if identity.HasRequestLabels {
+		sessionID = cliSessionID(conversationID)
+	}
+
 	envelope, err := NewCodeAssistEnvelope(
 		body,
 		EnvelopeMetadata{
 			Model:          request.Model,
 			Project:        project,
 			ConversationID: conversationID,
-			SessionID:      conversationID,
+			SessionID:      sessionID,
 			UnixMillis:     p.now().UnixMilli(),
 			UUID:           "",
-			Step:           0,
+			Step:           len(body.Contents),
+			Labels:         buildLabelsFromIdentity(identity, request.Model, request.RequestID),
 		},
 	)
-	if err != nil {
-		return result, err
-	}
-
-	headers, err := p.outboundHeaders(ctx, project)
 	if err != nil {
 		return result, err
 	}
@@ -345,31 +351,88 @@ func streamRetryDelay(attempt int, upstream *UpstreamError) (time.Duration, bool
 }
 
 func (p *Provider) outboundHeaders(ctx context.Context, project string) (http.Header, error) {
+	headers, _, err := p.resolveHeadersAndIdentity(ctx, project)
+
+	return headers, err
+}
+
+func (p *Provider) streamOutboundHeaders(
+	ctx context.Context,
+	project string,
+) (http.Header, WireIdentity, error) {
+	headers, identity, err := p.resolveHeadersAndIdentity(ctx, project)
+	if err != nil {
+		var zero WireIdentity
+
+		return nil, zero, err
+	}
+
+	if strings.EqualFold(identity.ContentEncoding, contentEncodingGzip) {
+		headers.Set(outboundContentEncoding, contentEncodingGzip)
+	}
+
+	return headers, identity, nil
+}
+
+func (p *Provider) resolveHeadersAndIdentity(
+	ctx context.Context,
+	project string,
+) (http.Header, WireIdentity, error) {
+	var zero WireIdentity
+
 	version, err := p.versions.Resolve(ctx)
 	if err != nil {
 		slog.WarnContext(ctx, "adapter.antigravity.client_version_failed", "err", err)
 
-		return nil, fmt.Errorf("resolve Antigravity client version: %w", err)
+		return nil, zero, fmt.Errorf("resolve Antigravity client version: %w", err)
 	}
 
 	if p.configuredVersion != "" || p.wireBaseline == nil || p.captureStore == nil {
-		return CodeAssistHeaders(ClientUserAgent(version)), nil
+		return CodeAssistHeaders(ClientUserAgent(version)), zero, nil
 	}
 
-	return p.resolveBaselineHeaders(ctx, version, project), nil
+	headers, identity := p.resolveBaselineHeadersAndIdentity(ctx, version, project)
+
+	return headers, identity, nil
 }
 
-func (p *Provider) resolveBaselineHeaders(
+func (p *Provider) resolveBaselineHeadersAndIdentity(
 	ctx context.Context,
 	version string,
 	project string,
-) http.Header {
+) (http.Header, WireIdentity) {
+	var zero WireIdentity
+
 	identity, err := p.wireBaseline.Load(ctx, p.captureStore)
 	if err != nil {
-		return CodeAssistHeaders(ClientUserAgent(version))
+		return CodeAssistHeaders(ClientUserAgent(version)), zero
 	}
 
-	return mergeWireIdentityHeaders(identity, version, project)
+	return mergeWireIdentityHeaders(identity, version, project), identity
+}
+
+func buildLabelsFromIdentity(
+	identity WireIdentity,
+	model string,
+	executionID string,
+) *CodeAssistLabels {
+	if !identity.HasRequestLabels {
+		return nil
+	}
+
+	return &CodeAssistLabels{
+		CascadeID:              "",
+		RootCascadeID:          "",
+		TrajectoryID:           "",
+		LastExecutionID:        strings.TrimSpace(executionID),
+		LastStepIndex:          "",
+		RequestID:              "",
+		ModelEnum:              identity.ModelEnums[strings.TrimSpace(model)],
+		TrajectorySource:       identity.TrajectorySource,
+		UsedClaude:             labelBoolFalse,
+		UsedClaudeConservative: labelBoolFalse,
+		UsedNonGeminiModel:     labelBoolFalse,
+	}
 }
 
 func (p *Provider) authorization(ctx context.Context) (string, string, error) {

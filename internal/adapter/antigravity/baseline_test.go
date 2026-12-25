@@ -1,12 +1,24 @@
 package antigravity
 
 import (
+	"compress/gzip"
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strconv"
 	"testing"
+	"time"
 
+	"goodkind.io/clyde/internal/adapter/openai"
+	"goodkind.io/clyde/internal/adapter/provider"
+	"goodkind.io/clyde/internal/adapter/render"
+	"goodkind.io/clyde/internal/adapter/resolver"
+	"goodkind.io/clyde/internal/config"
 	"goodkind.io/clyde/internal/mitm"
+	"goodkind.io/clyde/internal/mitm/capture"
 )
 
 type fakeAntigravityBaselineStore struct {
@@ -542,3 +554,290 @@ func TestSelectAntigravityFlavorCLITieBreakingAndFallbacks(t *testing.T) {
 		)
 	}
 }
+
+func TestProviderExecuteAppliesCLIBaselineHeadersGzipAndLabels(t *testing.T) {
+	const (
+		cliUA        = "antigravity/cli/1.6.4 (aidev_client; os_type=darwin; arch=arm64; cl=1051926885; auth_method=consumer)"
+		accountTrack = "consumer"
+		modelID      = "gemini-4-neon-medium"
+		modelEnum    = "MODEL_PLACEHOLDER_M533"
+		trajSource   = "CORTEX_TRAJECTORY_SOURCE_CLI"
+		projectID    = "aicode-consumers"
+		conversation = "conv-123"
+		executionID  = "req-456"
+	)
+
+	var gotUserAgent string
+	var gotAccountTrack string
+	var gotContentEncoding string
+	var gotEnvelope CodeAssistEnvelope
+
+	server := httptest.NewTLSServer(
+		http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/v1internal:loadCodeAssist":
+				if r.Header.Get(outboundContentEncoding) != "" {
+					t.Errorf(
+						"loadCodeAssist unexpectedly set Content-Encoding=%q",
+						r.Header.Get(outboundContentEncoding),
+					)
+				}
+
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`{"cloudaicompanionProject":"` + projectID + `"}`))
+			case streamGenerateContentPath:
+				gotUserAgent = r.Header.Get(headerUserAgent)
+				gotAccountTrack = r.Header.Get(outboundAicodeAccountTrack)
+				gotContentEncoding = r.Header.Get(outboundContentEncoding)
+
+				var reader io.Reader = r.Body
+				if gotContentEncoding == contentEncodingGzip {
+					gz, err := gzip.NewReader(r.Body)
+					if err != nil {
+						t.Fatalf("gzip.NewReader: %v", err)
+					}
+					defer gz.Close()
+
+					reader = gz
+				}
+
+				raw, err := io.ReadAll(reader)
+				if err != nil {
+					t.Fatalf("read request body: %v", err)
+				}
+
+				if err := json.Unmarshal(raw, &gotEnvelope); err != nil {
+					t.Fatalf("unmarshal envelope: %v", err)
+				}
+
+				w.Header().Set("Content-Type", "text/event-stream")
+				_, _ = w.Write(
+					[]byte(
+						"data: {\"response\":{\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"ok\"}]},\"finishReason\":\"STOP\"}]}}\n\n",
+					),
+				)
+			default:
+				t.Fatalf("unexpected path %q", r.URL.Path)
+			}
+		}),
+	)
+	defer server.Close()
+
+	snap := mitm.Snapshot{
+		Upstream: mitm.Upstream{Name: "antigravity", Version: "live-1", RecordCount: 5},
+		Flavors: []mitm.FlavorShape{
+			{
+				Slug:        "antigravity-cli",
+				RecordCount: 5,
+				Signature: mitm.Signature{
+					UserAgent: cliUA,
+					BodyKeys: []string{
+						"model",
+						"project",
+						"request",
+						"requestId",
+						"requestType",
+						"userAgent",
+					},
+				},
+				Headers: []mitm.Header{
+					{
+						Name:           "user-agent",
+						Classification: mitm.HeaderClassConstant,
+						Presence:       mitm.HeaderPresenceRequired,
+						ObservedValues: []string{cliUA},
+					},
+					{
+						Name:           "x-aicode-account-track",
+						Classification: mitm.HeaderClassConstant,
+						Presence:       mitm.HeaderPresenceRequired,
+						ObservedValues: []string{accountTrack},
+					},
+					{
+						Name:           "content-encoding",
+						Classification: mitm.HeaderClassConstant,
+						Presence:       mitm.HeaderPresenceRequired,
+						ObservedValues: []string{"gzip"},
+					},
+				},
+				Body: mitm.Body{
+					BodyType: "json_object",
+					Fields: []mitm.Field{
+						{
+							Name: "request",
+							Kind: mitm.FieldKindObject,
+							SubFields: []mitm.Field{
+								{
+									Name: "labels",
+									Kind: mitm.FieldKindObject,
+									SubFields: []mitm.Field{
+										{Name: "cascade_id", Kind: mitm.FieldKindUnknown},
+										{Name: "trajectory_source", Kind: mitm.FieldKindUnknown},
+									},
+								},
+							},
+						},
+					},
+				},
+				FeatureVectors: []mitm.RequestFeatures{
+					{
+						ModelID:          modelID,
+						ModelEnum:        modelEnum,
+						TrajectorySource: trajSource,
+					},
+				},
+			},
+		},
+	}
+
+	rawSnap, err := json.Marshal(snap)
+	if err != nil {
+		t.Fatalf("marshal snapshot: %v", err)
+	}
+
+	store, err := capture.Open(t.Context(), capture.Config{Dir: t.TempDir()}, nil)
+	if err != nil {
+		t.Fatalf("capture.Open: %v", err)
+	}
+
+	store.StartWriter(t.Context())
+	defer func() { _ = store.Close(context.Background(), "test cleanup") }()
+
+	if err := store.PutBaseline(
+		t.Context(),
+		capture.BaselineChange{
+			Upstream: "antigravity",
+			Snapshot: rawSnap,
+		},
+	); err != nil {
+		t.Fatalf("PutBaseline: %v", err)
+	}
+
+	backend, err := NewProvider(
+		provider.Deps{
+			Config: config.AdapterConfig{
+				Antigravity: config.AdapterAntigravity{
+					BaseURL: server.URL,
+					Project: projectID,
+				},
+			},
+			Auth:       staticBaselineTokenAuth("test-token"),
+			HTTPClient: server.Client(),
+			Now:        func() time.Time { return time.Unix(1798171044, 0) },
+		},
+		WithCaptureStore(store),
+	)
+	if err != nil {
+		t.Fatalf("NewProvider: %v", err)
+	}
+
+	nonStreamHeaders, err := backend.outboundHeaders(t.Context(), projectID)
+	if err != nil {
+		t.Fatalf("outboundHeaders: %v", err)
+	}
+
+	if nonStreamHeaders.Get(outboundContentEncoding) != "" {
+		t.Fatalf(
+			"non-stream outboundHeaders unexpectedly set Content-Encoding=%q",
+			nonStreamHeaders.Get(outboundContentEncoding),
+		)
+	}
+
+	if nonStreamHeaders.Get(outboundAicodeAccountTrack) != accountTrack {
+		t.Fatalf(
+			"non-stream X-Aicode-Account-Track = %q, want %q",
+			nonStreamHeaders.Get(outboundAicodeAccountTrack),
+			accountTrack,
+		)
+	}
+
+	req := resolver.ResolvedRequest{
+		RequestID: executionID,
+		Model:     modelID,
+		OpenAI: openai.ChatRequest{
+			Messages: []openai.ChatMessage{
+				{Role: "user", Content: json.RawMessage(`"hello"`)},
+			},
+		},
+	}
+	req.Cursor.ConversationID = conversation
+
+	if _, err := backend.Execute(t.Context(), req, noopBaselineEventWriter{}); err != nil {
+		t.Fatalf("backend.Execute: %v", err)
+	}
+
+	if gotUserAgent != cliUA {
+		t.Fatalf("User-Agent = %q, want %q", gotUserAgent, cliUA)
+	}
+
+	if gotAccountTrack != accountTrack {
+		t.Fatalf("X-Aicode-Account-Track = %q, want %q", gotAccountTrack, accountTrack)
+	}
+
+	if gotContentEncoding != contentEncodingGzip {
+		t.Fatalf("Content-Encoding = %q, want %q", gotContentEncoding, contentEncodingGzip)
+	}
+
+	labels := gotEnvelope.Request.Labels
+	if labels == nil {
+		t.Fatalf("envelope.Request.Labels is nil, want populated CLI labels")
+	}
+
+	if labels.CascadeID != conversation || labels.RootCascadeID != conversation {
+		t.Fatalf(
+			"CascadeID/RootCascadeID = (%q, %q), want %q",
+			labels.CascadeID,
+			labels.RootCascadeID,
+			conversation,
+		)
+	}
+
+	if labels.LastExecutionID != executionID {
+		t.Fatalf("LastExecutionID = %q, want %q", labels.LastExecutionID, executionID)
+	}
+
+	if labels.LastStepIndex != "1" {
+		t.Fatalf("LastStepIndex = %q, want 1", labels.LastStepIndex)
+	}
+
+	if labels.ModelEnum != modelEnum {
+		t.Fatalf("ModelEnum = %q, want %q", labels.ModelEnum, modelEnum)
+	}
+
+	if labels.TrajectorySource != trajSource {
+		t.Fatalf("TrajectorySource = %q, want %q", labels.TrajectorySource, trajSource)
+	}
+
+	if _, parseErr := strconv.ParseInt(gotEnvelope.Request.SessionID, 10, 64); parseErr != nil {
+		t.Fatalf(
+			"SessionID = %q, want signed int64 string: %v",
+			gotEnvelope.Request.SessionID,
+			parseErr,
+		)
+	}
+
+	if labels.UsedClaude != "false" || labels.UsedClaudeConservative != "false" ||
+		labels.UsedNonGeminiModel != "false" {
+		t.Fatalf(
+			"boolean flags = (%q, %q, %q), want all false",
+			labels.UsedClaude,
+			labels.UsedClaudeConservative,
+			labels.UsedNonGeminiModel,
+		)
+	}
+}
+
+type staticBaselineTokenAuth string
+
+func (s staticBaselineTokenAuth) Token(context.Context) (string, error) { return string(s), nil }
+
+func (s staticBaselineTokenAuth) ForceRefresh(
+	context.Context,
+) (string, error) {
+	return string(s), nil
+}
+
+type noopBaselineEventWriter struct{}
+
+func (noopBaselineEventWriter) WriteEvent(render.Event) error { return nil }
+func (noopBaselineEventWriter) Flush() error                  { return nil }
