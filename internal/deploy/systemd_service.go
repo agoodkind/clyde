@@ -117,7 +117,7 @@ func (executor *executor) installLinuxService(
 		return err
 	}
 
-	if err := executor.runActionCommand(
+	statusOutput, err := executor.runActionCommandWithOutput(
 		ctx,
 		"action.install_service.linux.status",
 		command{
@@ -129,6 +129,16 @@ func (executor *executor) installLinuxService(
 				systemctlNoPagerFlag,
 			},
 		},
+	)
+	if err != nil {
+		return err
+	}
+
+	if err := executor.waitForReady(
+		ctx,
+		"action.install_service.linux.readiness",
+		executor.expectedFingerprint(),
+		statusOutput,
 	); err != nil {
 		return err
 	}
@@ -228,7 +238,7 @@ func (executor *executor) restartLinuxService(
 		return err
 	}
 
-	if err := executor.runActionCommand(
+	statusOutput, err := executor.runActionCommandWithOutput(
 		ctx,
 		"action.restart_service.linux.status",
 		command{
@@ -240,6 +250,16 @@ func (executor *executor) restartLinuxService(
 				systemctlNoPagerFlag,
 			},
 		},
+	)
+	if err != nil {
+		return err
+	}
+
+	if err := executor.waitForReady(
+		ctx,
+		"action.restart_service.linux.readiness",
+		executor.expectedFingerprint(),
+		statusOutput,
 	); err != nil {
 		return err
 	}

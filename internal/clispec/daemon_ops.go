@@ -422,8 +422,9 @@ func daemonDeployOp() Operation[daemonDeployInput, daemonDeployPayload] {
 			}
 
 			fingerprints := deploy.Fingerprints{
-				Compiled: daemonsvc.CompiledSupervisorFingerprint,
-				Running:  daemonsvc.RunningSupervisorFingerprint,
+				Compiled:  daemonsvc.CompiledSupervisorFingerprint,
+				Running:   daemonsvc.RunningSupervisorFingerprint,
+				Readiness: daemonsvc.ProbeReadiness,
 			}
 			if !p.ReloadOnly {
 				if err := daemonsvc.RunInitialConversationIndex(
@@ -481,56 +482,73 @@ func daemonDeployOp() Operation[daemonDeployInput, daemonDeployPayload] {
 	}
 }
 
-func daemonRunOp() Operation[daemonRunInput, daemonRunPayload] {
-	return Operation[daemonRunInput, daemonRunPayload]{
-		Name:           Name{Canonical: "daemon_run", CLIOverride: "run"},
-		Group:          daemonGroup,
-		Surfaces:       SurfaceSet{CLI: true, MCP: false},
-		outputKind:     0,
-		Short:          "Start the background daemon",
-		Long:           "Start the background daemon process. launchd owns the daemon's lifecycle, so this entry point is normally invoked by the launch agent rather than directly.",
-		Examples:       []string{"clyde daemon run"},
-		Args:           nil,
-		Params:         nil,
-		New:            func() daemonRunInput { return daemonRunInput{} },
+type daemonProcessSpec struct {
+	canonical string
+	override  string
+	short     string
+	long      string
+	example   string
+	logEvent  string
+	run       func(context.Context, *slog.Logger, ...daemonsvc.ExtraLoop) error
+}
+
+func daemonProcessOp[In Input, Out Prepared](spec daemonProcessSpec) Operation[In, Out] {
+	return Operation[In, Out]{
+		Name:       Name{Canonical: spec.canonical, CLIOverride: spec.override},
+		Group:      daemonGroup,
+		Surfaces:   SurfaceSet{CLI: true, MCP: false},
+		outputKind: 0,
+		Short:      spec.short,
+		Long:       spec.long,
+		Examples:   []string{spec.example},
+		Args:       nil,
+		Params:     nil,
+		New: func() In {
+			var zero In
+
+			return zero
+		},
 		Children:       nil,
 		MCPTaskSupport: "",
 		MCPTaskRun:     nil,
 		mcpTaskResult:  nil,
-		Prepare:        func(in daemonRunInput) (daemonRunPayload, error) { return daemonRunPayload{}, nil },
-		Run: func(ctx context.Context, _ daemonRunPayload, _ Surface, _ ResultSink) error {
-			slog.Info("cli.daemon.invoked", "concern", "cli.daemon", "component", "clispec")
+		Prepare: func(_ In) (Out, error) {
+			var zero Out
+
+			return zero, nil
+		},
+		Run: func(ctx context.Context, _ Out, _ Surface, _ ResultSink) error {
+			slog.Info(spec.logEvent, "concern", "cli.daemon", "component", "clispec")
 			log := slog.Default().With("component", "daemon")
 
-			return daemonsvc.RunCommandContext(ctx, log)
+			return spec.run(ctx, log)
 		},
 		runResult: nil,
 	}
 }
 
-func daemonWorkerOp() Operation[daemonWorkerInput, daemonWorkerPayload] {
-	return Operation[daemonWorkerInput, daemonWorkerPayload]{
-		Name:           Name{Canonical: "daemon_worker", CLIOverride: "worker"},
-		Group:          daemonGroup,
-		Surfaces:       SurfaceSet{CLI: true, MCP: false},
-		outputKind:     0,
-		Short:          "Run the daemon worker service",
-		Long:           "Run the daemon worker service, the process that owns the public listeners. The supervisor spawns the worker during startup and reload; it is not normally run directly.",
-		Examples:       []string{"clyde daemon worker"},
-		Args:           nil,
-		Params:         nil,
-		New:            func() daemonWorkerInput { return daemonWorkerInput{} },
-		Children:       nil,
-		MCPTaskSupport: "",
-		MCPTaskRun:     nil,
-		mcpTaskResult:  nil,
-		Prepare:        func(in daemonWorkerInput) (daemonWorkerPayload, error) { return daemonWorkerPayload{}, nil },
-		Run: func(ctx context.Context, _ daemonWorkerPayload, _ Surface, _ ResultSink) error {
-			slog.Info("cli.daemon.worker.invoked", "concern", "cli.daemon", "component", "clispec")
-			log := slog.Default().With("component", "daemon")
+func daemonRunOp() Operation[daemonRunInput, daemonRunPayload] {
+	return daemonProcessOp[daemonRunInput, daemonRunPayload](daemonProcessSpec{
+		canonical: "daemon_run",
+		override:  "run",
+		short:     "Start the background daemon",
+		long: "Start the background daemon process. launchd manages the daemon lifecycle and " +
+			"invokes this entry point directly.",
+		example:  "clyde daemon run",
+		logEvent: "cli.daemon.invoked",
+		run:      daemonsvc.RunCommandContext,
+	})
+}
 
-			return daemonsvc.RunContext(ctx, log)
-		},
-		runResult: nil,
-	}
+func daemonWorkerOp() Operation[daemonWorkerInput, daemonWorkerPayload] {
+	return daemonProcessOp[daemonWorkerInput, daemonWorkerPayload](daemonProcessSpec{
+		canonical: "daemon_worker",
+		override:  "worker",
+		short:     "Run the daemon worker service",
+		long: "Run the daemon worker service, the process that owns the public listeners. " +
+			"The supervisor spawns the worker during startup and reload; it is not normally run directly.",
+		example:  "clyde daemon worker",
+		logEvent: "cli.daemon.worker.invoked",
+		run:      daemonsvc.RunContext,
+	})
 }

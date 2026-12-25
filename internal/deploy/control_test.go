@@ -122,8 +122,7 @@ func TestDeployReenablesDisabledService(t *testing.T) {
 							name: "launchctl",
 							args: []string{
 								"bootout",
-								fixture.config.LaunchdDomain,
-								fixture.config.LaunchdPlist,
+								executor.darwinTarget(),
 							},
 						},
 						{

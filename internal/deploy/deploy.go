@@ -15,6 +15,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"time"
 )
 
 type runtimeOS string
@@ -48,6 +49,7 @@ const (
 	reasonDeployRequired       reason = "deploy_required"
 	reasonMissingService       reason = "missing_service"
 	reasonInactiveService      reason = "inactive_service"
+	reasonUnhealthyService     reason = "unhealthy_service"
 	reasonStaleRootParent      reason = "stale_root_parent"
 	reasonWorkerReload         reason = "worker_reload"
 )
@@ -58,6 +60,7 @@ const (
 	causeUnset                    cause = ""
 	causeConfigMismatchOrMissing  cause = "config_mismatch_or_missing"
 	causeLaunchdNotLoaded         cause = "launchctl_not_loaded"
+	causeLaunchdSpawnFailed       cause = "launchd_spawn_failed"
 	causeSystemdInactive          cause = "systemd_inactive"
 	causeRunningFingerprintFailed cause = "running_fingerprint_failed"
 	causeRunningFingerprintEmpty  cause = "running_fingerprint_empty"
@@ -107,6 +110,11 @@ type dependencies struct {
 	stderr              io.Writer
 	compiledFingerprint func() string
 	runningFingerprint  func(ctx context.Context) (string, error)
+	readinessProbe      ReadinessProbe
+	readinessTimeout    time.Duration
+	readinessInterval   time.Duration
+	now                 func() time.Time
+	wait                func(ctx context.Context, delay time.Duration) error
 }
 
 // Fingerprints supplies the supervisor fingerprints the deploy compares to
@@ -116,8 +124,9 @@ type dependencies struct {
 // command. Running RPCs the live daemon. Passing them as typed calls keeps the
 // deploy from scraping a subprocess's console for the values.
 type Fingerprints struct {
-	Compiled func() string
-	Running  func(ctx context.Context) (string, error)
+	Compiled  func() string
+	Running   func(ctx context.Context) (string, error)
+	Readiness ReadinessProbe
 }
 
 type outcome struct {
@@ -147,6 +156,11 @@ type executor struct {
 	outcome             outcome
 	compiledFingerprint func() string
 	runningFingerprint  func(ctx context.Context) (string, error)
+	readinessProbe      ReadinessProbe
+	readinessTimeout    time.Duration
+	readinessInterval   time.Duration
+	now                 func() time.Time
+	wait                func(ctx context.Context, delay time.Duration) error
 }
 
 const (
@@ -160,6 +174,8 @@ const (
 	fieldKeyErr              = "err"
 	fieldKeyStep             = "step"
 	fieldKeyStatus           = "status"
+	fieldKeyCommand          = "command"
+	fieldKeyOutput           = "output"
 	fieldKeyLabel            = "label"
 	fieldKeyPlist            = "plist"
 	fieldKeyTarget           = "target"
@@ -222,6 +238,11 @@ func RunFromEnv(
 			stderr:              stderr,
 			compiledFingerprint: fingerprints.Compiled,
 			runningFingerprint:  fingerprints.Running,
+			readinessProbe:      fingerprints.Readiness,
+			readinessTimeout:    defaultReadinessTimeout,
+			readinessInterval:   defaultReadinessInterval,
+			now:                 time.Now,
+			wait:                waitWithContext,
 		},
 	)
 }
@@ -359,6 +380,11 @@ func run(ctx context.Context, cfg config, deps dependencies) error {
 		outcome:             outcome{action: actionUnset, reason: "", cause: causeUnset},
 		compiledFingerprint: deps.compiledFingerprint,
 		runningFingerprint:  deps.runningFingerprint,
+		readinessProbe:      deps.readinessProbe,
+		readinessTimeout:    deps.readinessTimeout,
+		readinessInterval:   deps.readinessInterval,
+		now:                 deps.now,
+		wait:                deps.wait,
 	}
 
 	return executor.run(ctx)
@@ -480,20 +506,24 @@ func (executor *executor) reloadDaemon(ctx context.Context, built string, runnin
 		return err
 	}
 
+	var statusOutput string
 	switch executor.config.Platform {
 	case platformDarwin:
-		if err := executor.runActionCommand(
+		output, err := executor.runActionCommandWithOutput(
 			ctx,
 			"action.reload_daemon.darwin.status",
 			command{
 				name: launchctlCommand,
 				args: []string{launchctlPrintArgument, executor.darwinTarget()},
 			},
-		); err != nil {
+		)
+		if err != nil {
 			return err
 		}
+
+		statusOutput = output
 	case platformLinux:
-		if err := executor.runActionCommand(
+		output, err := executor.runActionCommandWithOutput(
 			ctx,
 			"action.reload_daemon.linux.status",
 			command{
@@ -505,11 +535,23 @@ func (executor *executor) reloadDaemon(ctx context.Context, built string, runnin
 					systemctlNoPagerFlag,
 				},
 			},
-		); err != nil {
+		)
+		if err != nil {
 			return err
 		}
+
+		statusOutput = output
 	default:
 		return fmt.Errorf("unsupported platform %q", executor.config.Platform)
+	}
+
+	if err := executor.waitForReady(
+		ctx,
+		"action.reload_daemon.readiness",
+		built,
+		statusOutput,
+	); err != nil {
+		return err
 	}
 
 	executor.logger.event(
@@ -541,21 +583,7 @@ func (executor *executor) refuseDeployRequired(currentCause cause) error {
 }
 
 func (executor *executor) runQuietCommand(ctx context.Context, step string, current command) error {
-	executor.logger.event(step+".start", field{Key: "command", Value: current.display()})
-	result := executor.runner.run(ctx, current)
-	if result.success() {
-		executor.logger.event(step+".success", field{Key: "command", Value: current.display()})
-		return nil
-	}
-
-	err := newCommandRunError(step, current, result)
-	executor.logger.event(
-		step+".failed",
-		field{Key: "command", Value: current.display()},
-		field{Key: fieldKeyStatus, Value: strconv.Itoa(result.normalizedExitCode())},
-		field{Key: "output", Value: strings.TrimSpace(result.output)},
-		field{Key: fieldKeyErr, Value: err.Error()},
-	)
+	_, err := executor.runQuietCommandWithOutput(ctx, step, current)
 
 	return err
 }
@@ -565,26 +593,67 @@ func (executor *executor) runActionCommand(
 	step string,
 	current command,
 ) error {
-	executor.logger.event(step+".start", field{Key: "command", Value: current.display()})
+	_, err := executor.runActionCommandWithOutput(ctx, step, current)
+
+	return err
+}
+
+func (executor *executor) runActionCommandWithOutput(
+	ctx context.Context,
+	step string,
+	current command,
+) (string, error) {
+	executor.logger.event(step+".start", field{Key: fieldKeyCommand, Value: current.display()})
 	result := executor.runner.run(ctx, current)
 	if result.success() {
 		writeCommandOutput(executor.stdout, result.output)
-		executor.logger.event(step+".success", field{Key: "command", Value: current.display()})
+		executor.logger.event(
+			step+".success",
+			field{Key: fieldKeyCommand, Value: current.display()},
+		)
 
-		return nil
+		return result.output, nil
 	}
 
 	writeCommandOutput(executor.stderr, result.output)
 	err := newCommandRunError(step, current, result)
 	executor.logger.event(
 		step+".failed",
-		field{Key: "command", Value: current.display()},
+		field{Key: fieldKeyCommand, Value: current.display()},
 		field{Key: fieldKeyStatus, Value: strconv.Itoa(result.normalizedExitCode())},
-		field{Key: "output", Value: strings.TrimSpace(result.output)},
+		field{Key: fieldKeyOutput, Value: strings.TrimSpace(result.output)},
 		field{Key: fieldKeyErr, Value: err.Error()},
 	)
 
-	return err
+	return result.output, err
+}
+
+func (executor *executor) runQuietCommandWithOutput(
+	ctx context.Context,
+	step string,
+	current command,
+) (string, error) {
+	executor.logger.event(step+".start", field{Key: fieldKeyCommand, Value: current.display()})
+	result := executor.runner.run(ctx, current)
+	if result.success() {
+		executor.logger.event(
+			step+".success",
+			field{Key: fieldKeyCommand, Value: current.display()},
+		)
+
+		return result.output, nil
+	}
+
+	err := newCommandRunError(step, current, result)
+	executor.logger.event(
+		step+".failed",
+		field{Key: fieldKeyCommand, Value: current.display()},
+		field{Key: fieldKeyStatus, Value: strconv.Itoa(result.normalizedExitCode())},
+		field{Key: fieldKeyOutput, Value: strings.TrimSpace(result.output)},
+		field{Key: fieldKeyErr, Value: err.Error()},
+	)
+
+	return result.output, err
 }
 
 func (executor *executor) renderTemplate(template string, label string) []byte {
