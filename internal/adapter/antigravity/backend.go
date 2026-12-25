@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"goodkind.io/clyde/internal/adapter/provider"
@@ -64,6 +65,7 @@ type Provider struct {
 	includeThoughts   bool
 	usage             quota.Cache
 	modelEnums        modelEnumCache
+	lastGenerationAt  atomic.Int64
 }
 
 var _ provider.Provider = (*Provider)(nil)
@@ -146,6 +148,7 @@ func NewProvider(deps provider.Deps, options ...ProviderOption) (*Provider, erro
 			fetchedAt: time.Time{},
 			failedAt:  time.Time{},
 		},
+		lastGenerationAt: atomic.Int64{},
 	}
 	instance.projects = NewProjectManager(ProjectManagerOptions{
 		HTTPClient: client.httpClient,
@@ -200,6 +203,8 @@ func (p *Provider) Execute(
 	if err != nil {
 		return result, err
 	}
+
+	p.lastGenerationAt.Store(p.now().UnixNano())
 
 	token, fingerprint, err := p.authorization(ctx)
 	if err != nil {

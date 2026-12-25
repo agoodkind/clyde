@@ -142,3 +142,58 @@ func TestGeminiAccountQuota(t *testing.T) {
 		t.Fatalf("the reader cached a failure: %d attempts, want 6", calls)
 	}
 }
+
+func TestGeminiQuotaUsesIdleCacheWindowWhenNoGenerationsRan(t *testing.T) {
+	now := time.Date(2026, 12, 22, 5, 28, 8, 0, time.UTC)
+	calls := 0
+	const summary = `{"groups":[{"buckets":[{"bucketId":"gemini-5h","remainingFraction":0.9,"resetTime":"2026-12-22T10:28:08Z"}]}]}`
+
+	transport := usageTransport(func(*http.Request) (*http.Response, error) {
+		calls++
+
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Body:       io.NopCloser(strings.NewReader(summary)),
+		}, nil
+	})
+	backend, err := antigravity.NewProvider(provider.Deps{
+		Config: config.AdapterConfig{
+			Antigravity: config.AdapterAntigravity{
+				BaseURL:       "https://example.invalid",
+				Project:       "project",
+				ClientVersion: "1.0.0",
+			},
+		},
+		Auth:       scopedQuotaAuth(t),
+		HTTPClient: &http.Client{Transport: transport},
+		Now:        func() time.Time { return now },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ctx := authprofile.WithIngressPort(t.Context(), 11436)
+	if _, err := backend.ReadUsage(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	// Ten minutes later while still idle, the cached entry must still be reused.
+	now = now.Add(10 * time.Minute)
+	if _, err := backend.ReadUsage(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	if calls != 1 {
+		t.Fatalf("idle quota polls after 10m = %d, want 1", calls)
+	}
+
+	// Past the 25-minute idle ceiling (15m base + 10m max jitter), a refresh must happen.
+	now = now.Add(16 * time.Minute)
+	if _, err := backend.ReadUsage(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	if calls != 2 {
+		t.Fatalf("idle quota polls after 26m = %d, want 2", calls)
+	}
+}

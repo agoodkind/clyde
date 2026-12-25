@@ -12,6 +12,7 @@ import (
 type cachedUsage struct {
 	ready    chan struct{}
 	snapshot UsageSnapshot
+	storedAt time.Time
 	expires  time.Time
 	err      error
 }
@@ -33,10 +34,30 @@ func (c *Cache) Read(
 	now func() time.Time,
 	load func() (UsageSnapshot, error),
 ) (UsageSnapshot, error) {
-	entry, owner := c.reserve(fingerprint, now())
+	return c.ReadWithTTL(ctx, fingerprint, now, time.Minute, load)
+}
+
+// ReadWithTTL reuses a cached quota result until ttl or the earliest window
+// reset elapses.
+//
+// Results:
+//   - snapshot: a copy of the current windows for this login.
+//   - error: cancellation, provider failure or invalid measurements.
+func (c *Cache) ReadWithTTL(
+	ctx context.Context,
+	fingerprint string,
+	now func() time.Time,
+	ttl time.Duration,
+	load func() (UsageSnapshot, error),
+) (UsageSnapshot, error) {
+	if ttl <= 0 {
+		ttl = time.Minute
+	}
+
+	entry, owner := c.reserve(fingerprint, now(), ttl)
 	if owner {
 		snapshot, err := load()
-		c.publish(fingerprint, entry, snapshot, err, now())
+		c.publish(fingerprint, entry, snapshot, err, now(), ttl)
 	}
 
 	select {
@@ -57,7 +78,7 @@ func (c *Cache) Read(
 	}
 }
 
-func (c *Cache) reserve(key string, now time.Time) (*cachedUsage, bool) {
+func (c *Cache) reserve(key string, now time.Time, ttl time.Duration) (*cachedUsage, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
@@ -66,7 +87,7 @@ func (c *Cache) reserve(key string, now time.Time) (*cachedUsage, bool) {
 	}
 
 	for id, entry := range c.entries {
-		if !entry.expires.IsZero() && !entry.expires.After(now) {
+		if entryExpired(entry, now, ttl) {
 			delete(c.entries, id)
 		}
 	}
@@ -82,12 +103,25 @@ func (c *Cache) reserve(key string, now time.Time) (*cachedUsage, bool) {
 	return &entry, true
 }
 
+func entryExpired(entry *cachedUsage, now time.Time, ttl time.Duration) bool {
+	if !entry.expires.IsZero() && !entry.expires.After(now) {
+		return true
+	}
+
+	if ttl > 0 && !entry.storedAt.IsZero() && !entry.storedAt.Add(ttl).After(now) {
+		return true
+	}
+
+	return false
+}
+
 func (c *Cache) publish(
 	key string,
 	entry *cachedUsage,
 	snapshot UsageSnapshot,
 	err error,
 	now time.Time,
+	ttl time.Duration,
 ) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -105,7 +139,8 @@ func (c *Cache) publish(
 	}
 
 	entry.snapshot = snapshot
-	entry.expires = now.Add(time.Minute)
+	entry.storedAt = now
+	entry.expires = now.Add(ttl)
 
 	for _, window := range snapshot.Windows {
 		if window.ResetsAt != nil && window.ResetsAt.Before(entry.expires) {

@@ -2,9 +2,11 @@ package antigravity
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"math/big"
 	"time"
 
 	"goodkind.io/clyde/internal/adapter/errcontract"
@@ -14,10 +16,15 @@ import (
 type quotaBucketID string
 
 const (
-	geminiShort      quotaBucketID = "gemini-5h"
-	geminiWeekly     quotaBucketID = "gemini-weekly"
-	quotaSummaryPath               = "/v1internal:retrieveUserQuotaSummary"
-	fullPercent                    = 100
+	geminiShort       quotaBucketID = "gemini-5h"
+	geminiWeekly      quotaBucketID = "gemini-weekly"
+	quotaSummaryPath                = "/v1internal:retrieveUserQuotaSummary"
+	fullPercent                     = 100
+	quotaActiveWindow               = 15 * time.Minute
+	quotaActiveMinTTL               = 2 * time.Minute
+	quotaActiveJitter               = 2 * time.Minute
+	quotaIdleMinTTL                 = 15 * time.Minute
+	quotaIdleJitter                 = 10 * time.Minute
 )
 
 type quotaSummary struct {
@@ -60,10 +67,12 @@ func (p *Provider) ReadUsage(ctx context.Context) (quota.UsageSnapshot, error) {
 		return quota.UsageSnapshot{}, errMissingAuth
 	}
 
-	snapshot, err := p.usage.Read(
+	ttl := p.quotaCacheTTL(p.now())
+	snapshot, err := p.usage.ReadWithTTL(
 		ctx,
 		fingerprint,
 		p.now,
+		ttl,
 		func() (quota.UsageSnapshot, error) {
 			data, err := p.projectRequest(ctx, token, fingerprint, quotaSummaryPath)
 			if err != nil {
@@ -80,6 +89,28 @@ func (p *Provider) ReadUsage(ctx context.Context) (quota.UsageSnapshot, error) {
 	}
 
 	return snapshot, nil
+}
+
+func (p *Provider) quotaCacheTTL(now time.Time) time.Duration {
+	lastGen := p.lastGenerationAt.Load()
+	if lastGen > 0 && now.Sub(time.Unix(0, lastGen)) < quotaActiveWindow {
+		return jitteredQuotaTTL(quotaActiveMinTTL, quotaActiveJitter)
+	}
+
+	return jitteredQuotaTTL(quotaIdleMinTTL, quotaIdleJitter)
+}
+
+func jitteredQuotaTTL(base time.Duration, maxJitter time.Duration) time.Duration {
+	if maxJitter <= 0 {
+		return base
+	}
+
+	offset, err := rand.Int(rand.Reader, big.NewInt(int64(maxJitter)))
+	if err != nil {
+		return base
+	}
+
+	return base + time.Duration(offset.Int64())
 }
 
 func decodeQuota(ctx context.Context, data []byte) (quota.UsageSnapshot, error) {
