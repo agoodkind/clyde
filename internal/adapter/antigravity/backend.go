@@ -65,6 +65,7 @@ type Provider struct {
 	includeThoughts   bool
 	usage             quota.Cache
 	modelEnums        modelEnumCache
+	userInfo          userInfoCache
 	lastGenerationAt  atomic.Int64
 }
 
@@ -147,6 +148,11 @@ func NewProvider(deps provider.Deps, options ...ProviderOption) (*Provider, erro
 			enums:     nil,
 			fetchedAt: time.Time{},
 			failedAt:  time.Time{},
+		},
+		userInfo: userInfoCache{
+			mu:      sync.Mutex{},
+			fetched: nil,
+			failed:  nil,
 		},
 		lastGenerationAt: atomic.Int64{},
 	}
@@ -247,6 +253,7 @@ func (p *Provider) Execute(
 		sessionID = cliSessionID(conversationID)
 	}
 
+	p.ensureUserInfo(ctx, identity, token, fingerprint)
 	modelEnum := p.resolveModelEnum(ctx, identity, request.Model, token, fingerprint)
 
 	envelope, err := NewCodeAssistEnvelope(

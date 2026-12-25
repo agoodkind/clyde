@@ -8,14 +8,90 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"sync"
 	"time"
 
 	"goodkind.io/clyde/internal/clock"
 	"goodkind.io/gklog/correlation"
 )
 
+const (
+	fetchUserInfoPath    = "/v1internal:fetchUserInfo"
+	userInfoCacheTTL     = time.Hour
+	userInfoRetryBackoff = 5 * time.Minute
+)
+
 type projectRequest struct {
 	Project string `json:"project"`
+}
+
+type userInfoCache struct {
+	mu      sync.Mutex
+	fetched map[string]time.Time
+	failed  map[string]time.Time
+}
+
+func (cache *userInfoCache) needsFetch(fingerprint string, now time.Time) bool {
+	cache.mu.Lock()
+	defer cache.mu.Unlock()
+
+	if fetchedAt, ok := cache.fetched[fingerprint]; ok && now.Sub(fetchedAt) < userInfoCacheTTL {
+		return false
+	}
+
+	if failedAt, ok := cache.failed[fingerprint]; ok && now.Sub(failedAt) < userInfoRetryBackoff {
+		return false
+	}
+
+	return true
+}
+
+func (cache *userInfoCache) recordSuccess(fingerprint string, now time.Time) {
+	cache.mu.Lock()
+	defer cache.mu.Unlock()
+
+	if cache.fetched == nil {
+		cache.fetched = make(map[string]time.Time)
+	}
+
+	cache.fetched[fingerprint] = now
+	delete(cache.failed, fingerprint)
+}
+
+func (cache *userInfoCache) recordFailure(fingerprint string, now time.Time) {
+	cache.mu.Lock()
+	defer cache.mu.Unlock()
+
+	if cache.failed == nil {
+		cache.failed = make(map[string]time.Time)
+	}
+
+	cache.failed[fingerprint] = now
+}
+
+func (p *Provider) ensureUserInfo(
+	ctx context.Context,
+	identity WireIdentity,
+	token string,
+	fingerprint string,
+) {
+	if !identity.HasRequestLabels || token == "" || fingerprint == "" {
+		return
+	}
+
+	now := p.now()
+	if !p.userInfo.needsFetch(fingerprint, now) {
+		return
+	}
+
+	if _, err := p.projectRequest(ctx, token, fingerprint, fetchUserInfoPath); err != nil {
+		p.userInfo.recordFailure(fingerprint, now)
+		slog.DebugContext(ctx, "adapter.antigravity.user_info_failed", "err", err)
+
+		return
+	}
+
+	p.userInfo.recordSuccess(fingerprint, now)
 }
 
 func (p *Provider) projectRequest(

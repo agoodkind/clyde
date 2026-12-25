@@ -586,6 +586,16 @@ func TestProviderExecuteAppliesCLIBaselineHeadersGzipAndLabels(t *testing.T) {
 
 				w.Header().Set("Content-Type", "application/json")
 				_, _ = w.Write([]byte(`{"cloudaicompanionProject":"` + projectID + `"}`))
+			case "/v1internal:fetchUserInfo":
+				if r.Header.Get(outboundContentEncoding) != "" {
+					t.Errorf(
+						"fetchUserInfo unexpectedly set Content-Encoding=%q",
+						r.Header.Get(outboundContentEncoding),
+					)
+				}
+
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`{}`))
 			case streamGenerateContentPath:
 				gotUserAgent = r.Header.Get(headerUserAgent)
 				gotAccountTrack = r.Header.Get(outboundAicodeAccountTrack)
@@ -858,13 +868,18 @@ func TestProviderFetchesModelEnumAndKeepsTrajectoryStableAcrossTurns(t *testing.
 	)
 
 	var (
-		modelFetchCount int
-		envelopes       []CodeAssistEnvelope
+		modelFetchCount    int
+		userInfoFetchCount int
+		envelopes          []CodeAssistEnvelope
 	)
 
 	server := httptest.NewTLSServer(
 		http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			switch r.URL.Path {
+			case "/v1internal:fetchUserInfo":
+				userInfoFetchCount++
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = io.WriteString(w, `{}`)
 			case "/v1internal:fetchAvailableModels":
 				modelFetchCount++
 				w.Header().Set("Content-Type", "application/json")
@@ -1027,6 +1042,10 @@ func TestProviderFetchesModelEnumAndKeepsTrajectoryStableAcrossTurns(t *testing.
 	turn2.Cursor.ConversationID = conversation
 	if _, err := backend.Execute(t.Context(), turn2, noopBaselineEventWriter{}); err != nil {
 		t.Fatalf("Execute turn 2: %v", err)
+	}
+
+	if userInfoFetchCount != 1 {
+		t.Fatalf("fetchUserInfo calls = %d, want 1 (cached)", userInfoFetchCount)
 	}
 
 	if modelFetchCount != 1 {
