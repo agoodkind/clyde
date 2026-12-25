@@ -66,22 +66,27 @@ func TestProviderFetchesAICodeConfigOncePerSession(t *testing.T) {
 	const cliUA = "antigravity/cli/1.6.4 (aidev_client; os_type=darwin; arch=arm64; cl=1051926885; auth_method=consumer)"
 
 	var (
-		configFetchCount int
-		gotMethod        string
-		gotContentType   string
-		gotAccountTrack  string
+		configFetchCount   int
+		licensesFetchCount int
+		gotMethod          string
+		gotContentType     string
+		gotAccountTrack    string
 	)
 
 	aicodeServer := httptest.NewTLSServer(
 		http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if r.URL.Path != fetchConfigPath {
+			switch r.URL.Path {
+			case fetchConfigPath:
+				configFetchCount++
+				gotMethod = r.Method
+				gotContentType = r.Header.Get("Content-Type")
+				gotAccountTrack = r.Header.Get(outboundAicodeAccountTrack)
+			case fetchLicensesPath:
+				licensesFetchCount++
+			default:
 				t.Errorf("unexpected aicode path %q", r.URL.Path)
 			}
 
-			configFetchCount++
-			gotMethod = r.Method
-			gotContentType = r.Header.Get("Content-Type")
-			gotAccountTrack = r.Header.Get(outboundAicodeAccountTrack)
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = io.WriteString(w, `{}`)
 		}),
@@ -91,7 +96,11 @@ func TestProviderFetchesAICodeConfigOncePerSession(t *testing.T) {
 	codeAssistServer := httptest.NewTLSServer(
 		http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			switch r.URL.Path {
-			case "/v1internal:fetchUserInfo":
+			case "/v1internal:fetchUserInfo",
+				"/v1internal:retrieveUserQuotaSummary",
+				"/v1internal:fetchAdminControls",
+				"/v1internal:listExperiments",
+				"/v1internal:writeTrajectoryAcls":
 				w.Header().Set("Content-Type", "application/json")
 				_, _ = io.WriteString(w, `{}`)
 			case streamGenerateContentPath:
@@ -226,6 +235,10 @@ func TestProviderFetchesAICodeConfigOncePerSession(t *testing.T) {
 
 	if configFetchCount != 1 {
 		t.Fatalf("fetchConfig calls = %d, want 1 (cached)", configFetchCount)
+	}
+
+	if licensesFetchCount != 1 {
+		t.Fatalf("fetchLicenses calls = %d, want 1 (cached)", licensesFetchCount)
 	}
 
 	if gotMethod != http.MethodGet {

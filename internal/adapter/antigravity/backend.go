@@ -65,8 +65,7 @@ type Provider struct {
 	includeThoughts    bool
 	usage              quota.Cache
 	modelEnums         modelEnumCache
-	userInfo           userInfoCache
-	aicodeConfig       userInfoCache
+	lifecycle          userInfoCache
 	aicodeBaseURL      string
 	systemPromptPrefix string
 	toolNameMap        map[string]string
@@ -158,12 +157,7 @@ func NewProvider(deps provider.Deps, options ...ProviderOption) (*Provider, erro
 			fetchedAt: time.Time{},
 			failedAt:  time.Time{},
 		},
-		userInfo: userInfoCache{
-			mu:      sync.Mutex{},
-			fetched: nil,
-			failed:  nil,
-		},
-		aicodeConfig: userInfoCache{
+		lifecycle: userInfoCache{
 			mu:      sync.Mutex{},
 			fetched: nil,
 			failed:  nil,
@@ -273,8 +267,8 @@ func (p *Provider) Execute(
 		sessionID = cliSessionID(conversationID)
 	}
 
-	p.ensureUserInfo(ctx, identity, token, fingerprint)
-	p.ensureAICodeConfig(ctx, identity, token, fingerprint)
+	p.ensureSessionStartup(ctx, identity, token, fingerprint)
+	p.ensureTrajectoryACLs(ctx, identity, token, fingerprint, trajectoryID)
 	modelEnum := p.resolveModelEnum(ctx, identity, request.Model, token, fingerprint)
 
 	envelope, err := NewCodeAssistEnvelope(
@@ -287,12 +281,8 @@ func (p *Provider) Execute(
 			UnixMillis:     p.now().UnixMilli(),
 			UUID:           trajectoryID,
 			Step:           len(body.Contents),
-			Labels: buildLabelsFromIdentity(
-				identity,
-				request.Model,
-				modelEnum,
-				request.RequestID,
-			),
+			Turn:           countModelTurns(body.Contents),
+			Labels:         buildLabelsFromIdentity(identity, request.Model, modelEnum),
 		},
 	)
 	if err != nil {
@@ -471,19 +461,25 @@ func (p *Provider) resolveBaselineHeadersAndIdentity(
 	return mergeWireIdentityHeaders(identity, version, project), identity
 }
 
+func countModelTurns(contents []content) int {
+	turns := 0
+
+	for _, entry := range contents {
+		if entry.Role == roleModel {
+			turns++
+		}
+	}
+
+	return turns
+}
+
 func buildLabelsFromIdentity(
 	identity WireIdentity,
 	model string,
 	modelEnum string,
-	executionID string,
 ) *CodeAssistLabels {
 	if !identity.HasRequestLabels {
 		return nil
-	}
-
-	normalizedExecID := strings.TrimSpace(executionID)
-	if normalizedExecID != "" {
-		normalizedExecID = cliUUID(normalizedExecID)
 	}
 
 	lowerModel := strings.ToLower(strings.TrimSpace(model))
@@ -501,7 +497,7 @@ func buildLabelsFromIdentity(
 		CascadeID:              "",
 		RootCascadeID:          "",
 		TrajectoryID:           "",
-		LastExecutionID:        normalizedExecID,
+		LastExecutionID:        "",
 		LastStepIndex:          "",
 		RequestID:              "",
 		ModelEnum:              strings.TrimSpace(modelEnum),

@@ -16,15 +16,25 @@ import (
 )
 
 const (
-	fetchUserInfoPath    = "/v1internal:fetchUserInfo"
-	fetchConfigPath      = "/v1alpha:fetchConfig"
-	defaultAICodeBaseURL = "https://aicode.googleapis.com"
-	userInfoCacheTTL     = time.Hour
-	userInfoRetryBackoff = 5 * time.Minute
+	fetchUserInfoPath            = "/v1internal:fetchUserInfo"
+	retrieveUserQuotaSummaryPath = "/v1internal:retrieveUserQuotaSummary"
+	fetchAdminControlsPath       = "/v1internal:fetchAdminControls"
+	listExperimentsPath          = "/v1internal:listExperiments"
+	writeTrajectoryAclsPath      = "/v1internal:writeTrajectoryAcls"
+	fetchConfigPath              = "/v1alpha:fetchConfig"
+	fetchLicensesPath            = "/v1alpha:fetchLicenses"
+	defaultAICodeBaseURL         = "https://aicode.googleapis.com"
+	userInfoCacheTTL             = time.Hour
+	userInfoRetryBackoff         = 5 * time.Minute
+	lifecycleCacheMaxEntries     = 512
 )
 
 type projectRequest struct {
 	Project string `json:"project"`
+}
+
+type writeTrajectoryAclsRequest struct {
+	TrajectoryID string `json:"trajectoryId"`
 }
 
 type userInfoCache struct {
@@ -33,22 +43,22 @@ type userInfoCache struct {
 	failed  map[string]time.Time
 }
 
-func (cache *userInfoCache) needsFetch(fingerprint string, now time.Time) bool {
+func (cache *userInfoCache) needsFetch(key string, now time.Time) bool {
 	cache.mu.Lock()
 	defer cache.mu.Unlock()
 
-	if fetchedAt, ok := cache.fetched[fingerprint]; ok && now.Sub(fetchedAt) < userInfoCacheTTL {
+	if fetchedAt, ok := cache.fetched[key]; ok && now.Sub(fetchedAt) < userInfoCacheTTL {
 		return false
 	}
 
-	if failedAt, ok := cache.failed[fingerprint]; ok && now.Sub(failedAt) < userInfoRetryBackoff {
+	if failedAt, ok := cache.failed[key]; ok && now.Sub(failedAt) < userInfoRetryBackoff {
 		return false
 	}
 
 	return true
 }
 
-func (cache *userInfoCache) recordSuccess(fingerprint string, now time.Time) {
+func (cache *userInfoCache) recordSuccess(key string, now time.Time) {
 	cache.mu.Lock()
 	defer cache.mu.Unlock()
 
@@ -56,11 +66,19 @@ func (cache *userInfoCache) recordSuccess(fingerprint string, now time.Time) {
 		cache.fetched = make(map[string]time.Time)
 	}
 
-	cache.fetched[fingerprint] = now
-	delete(cache.failed, fingerprint)
+	if len(cache.fetched) >= lifecycleCacheMaxEntries {
+		for existingKey, ts := range cache.fetched {
+			if now.Sub(ts) >= userInfoCacheTTL {
+				delete(cache.fetched, existingKey)
+			}
+		}
+	}
+
+	cache.fetched[key] = now
+	delete(cache.failed, key)
 }
 
-func (cache *userInfoCache) recordFailure(fingerprint string, now time.Time) {
+func (cache *userInfoCache) recordFailure(key string, now time.Time) {
 	cache.mu.Lock()
 	defer cache.mu.Unlock()
 
@@ -68,10 +86,10 @@ func (cache *userInfoCache) recordFailure(fingerprint string, now time.Time) {
 		cache.failed = make(map[string]time.Time)
 	}
 
-	cache.failed[fingerprint] = now
+	cache.failed[key] = now
 }
 
-func (p *Provider) ensureUserInfo(
+func (p *Provider) ensureSessionStartup(
 	ctx context.Context,
 	identity WireIdentity,
 	token string,
@@ -81,53 +99,89 @@ func (p *Provider) ensureUserInfo(
 		return
 	}
 
-	now := p.now()
-	if !p.userInfo.needsFetch(fingerprint, now) {
-		return
+	for _, path := range []string{
+		fetchUserInfoPath,
+		retrieveUserQuotaSummaryPath,
+		fetchAdminControlsPath,
+		listExperimentsPath,
+	} {
+		p.ensureCachedProjectCall(ctx, token, fingerprint, path)
 	}
 
-	if _, err := p.projectRequest(ctx, token, fingerprint, fetchUserInfoPath); err != nil {
-		p.userInfo.recordFailure(fingerprint, now)
-		slog.DebugContext(ctx, "adapter.antigravity.user_info_failed", "err", err)
-
-		return
+	if p.aicodeBaseURL != "" {
+		for _, path := range []string{fetchConfigPath, fetchLicensesPath} {
+			p.ensureCachedAICodeGet(ctx, token, fingerprint, path)
+		}
 	}
-
-	p.userInfo.recordSuccess(fingerprint, now)
 }
 
-func (p *Provider) ensureAICodeConfig(
+func (p *Provider) ensureCachedProjectCall(
 	ctx context.Context,
-	identity WireIdentity,
 	token string,
 	fingerprint string,
+	path string,
 ) {
-	if !identity.HasRequestLabels || p.aicodeBaseURL == "" || token == "" || fingerprint == "" {
+	cacheKey := path + "\x00" + fingerprint
+	now := p.now()
+	if !p.lifecycle.needsFetch(cacheKey, now) {
 		return
 	}
 
+	if _, err := p.projectRequest(ctx, token, fingerprint, path); err != nil {
+		p.lifecycle.recordFailure(cacheKey, now)
+		slog.DebugContext(
+			ctx,
+			"adapter.antigravity.lifecycle_project_call_failed",
+			"path",
+			path,
+			"err",
+			err,
+		)
+
+		return
+	}
+
+	p.lifecycle.recordSuccess(cacheKey, now)
+}
+
+func (p *Provider) ensureCachedAICodeGet(
+	ctx context.Context,
+	token string,
+	fingerprint string,
+	path string,
+) {
+	cacheKey := path + "\x00" + fingerprint
 	now := p.now()
-	if !p.aicodeConfig.needsFetch(fingerprint, now) {
+	if !p.lifecycle.needsFetch(cacheKey, now) {
 		return
 	}
 
 	headers, err := p.outboundHeaders(ctx, "")
 	if err != nil {
-		p.aicodeConfig.recordFailure(fingerprint, now)
-		slog.DebugContext(ctx, "adapter.antigravity.aicode_config_headers_failed", "err", err)
+		p.lifecycle.recordFailure(cacheKey, now)
+		slog.DebugContext(
+			ctx,
+			"adapter.antigravity.aicode_headers_failed",
+			"path",
+			path,
+			"err",
+			err,
+		)
 
 		return
 	}
 
-	request, err := http.NewRequestWithContext(
-		ctx,
-		http.MethodGet,
-		p.aicodeBaseURL+fetchConfigPath,
-		nil,
-	)
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, p.aicodeBaseURL+path, nil)
 	if err != nil {
-		p.aicodeConfig.recordFailure(fingerprint, now)
-		slog.DebugContext(ctx, "adapter.antigravity.aicode_config_request_failed", "err", err)
+		p.lifecycle.recordFailure(cacheKey, now)
+		slog.DebugContext(
+			ctx,
+			"adapter.antigravity.aicode_request_failed",
+			"path",
+			path,
+			"err",
+			err,
+		)
 
 		return
 	}
@@ -137,8 +191,8 @@ func (p *Provider) ensureAICodeConfig(
 
 	response, err := p.client.httpClient.Do(request)
 	if err != nil {
-		p.aicodeConfig.recordFailure(fingerprint, now)
-		slog.DebugContext(ctx, "adapter.antigravity.aicode_config_failed", "err", err)
+		p.lifecycle.recordFailure(cacheKey, now)
+		slog.DebugContext(ctx, "adapter.antigravity.aicode_get_failed", "path", path, "err", err)
 
 		return
 	}
@@ -146,10 +200,12 @@ func (p *Provider) ensureAICodeConfig(
 	_, _ = io.Copy(io.Discard, io.LimitReader(response.Body, maxUpstreamErrorBytes))
 
 	if response.StatusCode < http.StatusOK || response.StatusCode >= http.StatusMultipleChoices {
-		p.aicodeConfig.recordFailure(fingerprint, now)
+		p.lifecycle.recordFailure(cacheKey, now)
 		slog.DebugContext(
 			ctx,
-			"adapter.antigravity.aicode_config_rejected",
+			"adapter.antigravity.aicode_get_rejected",
+			"path",
+			path,
 			"status",
 			response.StatusCode,
 		)
@@ -157,7 +213,77 @@ func (p *Provider) ensureAICodeConfig(
 		return
 	}
 
-	p.aicodeConfig.recordSuccess(fingerprint, now)
+	p.lifecycle.recordSuccess(cacheKey, now)
+}
+
+func (p *Provider) ensureTrajectoryACLs(
+	ctx context.Context,
+	identity WireIdentity,
+	token string,
+	fingerprint string,
+	trajectoryID string,
+) {
+	if !identity.HasRequestLabels || token == "" || fingerprint == "" || trajectoryID == "" {
+		return
+	}
+
+	cacheKey := writeTrajectoryAclsPath + "\x00" + fingerprint + "\x00" + trajectoryID
+	now := p.now()
+	if !p.lifecycle.needsFetch(cacheKey, now) {
+		return
+	}
+
+	headers, err := p.outboundHeaders(ctx, "")
+	if err != nil {
+		p.lifecycle.recordFailure(cacheKey, now)
+
+		return
+	}
+
+	body, err := json.Marshal(writeTrajectoryAclsRequest{TrajectoryID: trajectoryID})
+	if err != nil {
+		p.lifecycle.recordFailure(cacheKey, now)
+
+		return
+	}
+
+	request, err := http.NewRequestWithContext(
+		ctx,
+		http.MethodPost,
+		p.client.baseURL+writeTrajectoryAclsPath,
+		bytes.NewReader(body),
+	)
+	if err != nil {
+		p.lifecycle.recordFailure(cacheKey, now)
+
+		return
+	}
+
+	applyOutboundHeaders(request.Header, headers, token)
+
+	response, err := p.client.httpClient.Do(request)
+	if err != nil {
+		p.lifecycle.recordFailure(cacheKey, now)
+		slog.DebugContext(ctx, "adapter.antigravity.write_trajectory_acls_failed", "err", err)
+
+		return
+	}
+	defer response.Body.Close()
+	_, _ = io.Copy(io.Discard, io.LimitReader(response.Body, maxUpstreamErrorBytes))
+
+	if response.StatusCode < http.StatusOK || response.StatusCode >= http.StatusMultipleChoices {
+		p.lifecycle.recordFailure(cacheKey, now)
+		slog.DebugContext(
+			ctx,
+			"adapter.antigravity.write_trajectory_acls_rejected",
+			"status",
+			response.StatusCode,
+		)
+
+		return
+	}
+
+	p.lifecycle.recordSuccess(cacheKey, now)
 }
 
 func (p *Provider) projectRequest(
