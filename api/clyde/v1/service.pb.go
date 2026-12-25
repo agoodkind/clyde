@@ -4335,6 +4335,7 @@ type SemanticStatus struct {
 	Attempts         uint64                  `protobuf:"varint,5,opt,name=attempts,proto3" json:"attempts,omitempty"`
 	Backend          SemanticBackend         `protobuf:"varint,6,opt,name=backend,proto3,enum=clyde.v1.SemanticBackend" json:"backend,omitempty"`
 	Detail           []*StatusMetric         `protobuf:"bytes,7,rep,name=detail,proto3" json:"detail,omitempty"`
+	EnabledBackends  []SemanticBackend       `protobuf:"varint,8,rep,packed,name=enabled_backends,json=enabledBackends,proto3,enum=clyde.v1.SemanticBackend" json:"enabled_backends,omitempty"`
 	unknownFields    protoimpl.UnknownFields
 	sizeCache        protoimpl.SizeCache
 }
@@ -4414,6 +4415,13 @@ func (x *SemanticStatus) GetBackend() SemanticBackend {
 func (x *SemanticStatus) GetDetail() []*StatusMetric {
 	if x != nil {
 		return x.Detail
+	}
+	return nil
+}
+
+func (x *SemanticStatus) GetEnabledBackends() []SemanticBackend {
+	if x != nil {
+		return x.EnabledBackends
 	}
 	return nil
 }
@@ -5065,7 +5073,7 @@ const file_clyde_v1_daemon_service_proto_rawDesc = "" +
 	"\x05limit\x18\x05 \x01(\x03R\x05limit\x12\x1f\n" +
 	"\vnext_offset\x18\x06 \x01(\x03R\n" +
 	"nextOffset\x12\x19\n" +
-	"\bhas_more\x18\a \x01(\bR\ahasMore\"\xe9\x02\n" +
+	"\bhas_more\x18\a \x01(\bR\ahasMore\"\xaf\x03\n" +
 	"\x0eSemanticStatus\x12+\n" +
 	"\x11ingestion_enabled\x18\x01 \x01(\bR\x10ingestionEnabled\x12%\n" +
 	"\x0esearch_enabled\x18\x02 \x01(\bR\rsearchEnabled\x12A\n" +
@@ -5075,7 +5083,8 @@ const file_clyde_v1_daemon_service_proto_rawDesc = "" +
 	"\x0fnext_retry_unix\x18\x04 \x01(\x03H\x00R\rnextRetryUnix\x88\x01\x01\x12\x1a\n" +
 	"\battempts\x18\x05 \x01(\x04R\battempts\x123\n" +
 	"\abackend\x18\x06 \x01(\x0e2\x19.clyde.v1.SemanticBackendR\abackend\x12.\n" +
-	"\x06detail\x18\a \x03(\v2\x16.clyde.v1.StatusMetricR\x06detailB\x12\n" +
+	"\x06detail\x18\a \x03(\v2\x16.clyde.v1.StatusMetricR\x06detail\x12D\n" +
+	"\x10enabled_backends\x18\b \x03(\x0e2\x19.clyde.v1.SemanticBackendR\x0fenabledBackendsB\x12\n" +
 	"\x10_next_retry_unix\"]\n" +
 	"\x13BoundListenerStatus\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12\x18\n" +
@@ -5282,51 +5291,52 @@ var file_clyde_v1_daemon_service_proto_depIdxs = []int32{
 	4,  // 41: clyde.v1.SemanticStatus.connection:type_name -> clyde.v1.SemanticConnectionState
 	5,  // 42: clyde.v1.SemanticStatus.backend:type_name -> clyde.v1.SemanticBackend
 	57, // 43: clyde.v1.SemanticStatus.detail:type_name -> clyde.v1.StatusMetric
-	54, // 44: clyde.v1.GetDaemonStatusResponse.semantic:type_name -> clyde.v1.SemanticStatus
-	55, // 45: clyde.v1.GetDaemonStatusResponse.listeners:type_name -> clyde.v1.BoundListenerStatus
-	55, // 46: clyde.v1.GetDaemonStatusResponse.profiling:type_name -> clyde.v1.BoundListenerStatus
-	57, // 47: clyde.v1.GetDaemonStatusResponse.process:type_name -> clyde.v1.StatusMetric
-	59, // 48: clyde.v1.ClydeService.GetDaemonStatus:input_type -> google.protobuf.Empty
-	60, // 49: clyde.v1.ClydeService.ReloadDaemon:input_type -> clyde.v1.ReloadDaemonRequest
-	60, // 50: clyde.v1.ClydeService.RebindDaemon:input_type -> clyde.v1.ReloadDaemonRequest
-	61, // 51: clyde.v1.ClydeService.GetProviderStats:input_type -> clyde.v1.GetProviderStatsRequest
-	62, // 52: clyde.v1.ClydeService.SubscribeProviderStats:input_type -> clyde.v1.SubscribeProviderStatsRequest
-	27, // 53: clyde.v1.ClydeService.ListConversations:input_type -> clyde.v1.ListConversationsRequest
-	29, // 54: clyde.v1.ClydeService.GetConversationInfo:input_type -> clyde.v1.GetConversationInfoRequest
-	34, // 55: clyde.v1.ClydeService.SearchConversations:input_type -> clyde.v1.SearchConversationsRequest
-	45, // 56: clyde.v1.ClydeService.ResolveConversationRequest:input_type -> clyde.v1.ResolveConversationRequestRequest
-	47, // 57: clyde.v1.ClydeService.ReorientConversation:input_type -> clyde.v1.ReorientConversationRequest
-	28, // 58: clyde.v1.ClydeService.StreamConversation:input_type -> clyde.v1.GetConversationRequest
-	33, // 59: clyde.v1.ClydeService.StreamConversationContext:input_type -> clyde.v1.GetConversationContextRequest
-	50, // 60: clyde.v1.ClydeService.StreamExportTranscript:input_type -> clyde.v1.ExportTranscriptRequest
-	24, // 61: clyde.v1.ClydeService.GetMITMStatus:input_type -> clyde.v1.GetMITMStatusRequest
-	17, // 62: clyde.v1.ClydeService.ShowCapture:input_type -> clyde.v1.ShowCaptureRequest
-	15, // 63: clyde.v1.ClydeService.SeedBaseline:input_type -> clyde.v1.SeedBaselineRequest
-	8,  // 64: clyde.v1.ClydeService.LogsInventory:input_type -> clyde.v1.LogsInventoryRequest
-	6,  // 65: clyde.v1.ClydeService.GetSemanticSearchFreshness:input_type -> clyde.v1.GetSemanticSearchFreshnessRequest
-	56, // 66: clyde.v1.ClydeService.GetDaemonStatus:output_type -> clyde.v1.GetDaemonStatusResponse
-	63, // 67: clyde.v1.ClydeService.ReloadDaemon:output_type -> clyde.v1.ReloadDaemonResponse
-	63, // 68: clyde.v1.ClydeService.RebindDaemon:output_type -> clyde.v1.ReloadDaemonResponse
-	64, // 69: clyde.v1.ClydeService.GetProviderStats:output_type -> clyde.v1.GetProviderStatsResponse
-	65, // 70: clyde.v1.ClydeService.SubscribeProviderStats:output_type -> clyde.v1.ProviderStatsEvent
-	53, // 71: clyde.v1.ClydeService.ListConversations:output_type -> clyde.v1.ListConversationsResponse
-	44, // 72: clyde.v1.ClydeService.GetConversationInfo:output_type -> clyde.v1.GetConversationInfoResponse
-	41, // 73: clyde.v1.ClydeService.SearchConversations:output_type -> clyde.v1.SearchConversationsResponse
-	46, // 74: clyde.v1.ClydeService.ResolveConversationRequest:output_type -> clyde.v1.ResolveConversationRequestResponse
-	49, // 75: clyde.v1.ClydeService.ReorientConversation:output_type -> clyde.v1.ReorientConversationResponse
-	30, // 76: clyde.v1.ClydeService.StreamConversation:output_type -> clyde.v1.ConversationChunk
-	30, // 77: clyde.v1.ClydeService.StreamConversationContext:output_type -> clyde.v1.ConversationChunk
-	31, // 78: clyde.v1.ClydeService.StreamExportTranscript:output_type -> clyde.v1.ExportChunk
-	26, // 79: clyde.v1.ClydeService.GetMITMStatus:output_type -> clyde.v1.GetMITMStatusResponse
-	23, // 80: clyde.v1.ClydeService.ShowCapture:output_type -> clyde.v1.ShowCaptureResponse
-	16, // 81: clyde.v1.ClydeService.SeedBaseline:output_type -> clyde.v1.SeedBaselineResponse
-	14, // 82: clyde.v1.ClydeService.LogsInventory:output_type -> clyde.v1.LogsInventoryResponse
-	7,  // 83: clyde.v1.ClydeService.GetSemanticSearchFreshness:output_type -> clyde.v1.GetSemanticSearchFreshnessResponse
-	66, // [66:84] is the sub-list for method output_type
-	48, // [48:66] is the sub-list for method input_type
-	48, // [48:48] is the sub-list for extension type_name
-	48, // [48:48] is the sub-list for extension extendee
-	0,  // [0:48] is the sub-list for field type_name
+	5,  // 44: clyde.v1.SemanticStatus.enabled_backends:type_name -> clyde.v1.SemanticBackend
+	54, // 45: clyde.v1.GetDaemonStatusResponse.semantic:type_name -> clyde.v1.SemanticStatus
+	55, // 46: clyde.v1.GetDaemonStatusResponse.listeners:type_name -> clyde.v1.BoundListenerStatus
+	55, // 47: clyde.v1.GetDaemonStatusResponse.profiling:type_name -> clyde.v1.BoundListenerStatus
+	57, // 48: clyde.v1.GetDaemonStatusResponse.process:type_name -> clyde.v1.StatusMetric
+	59, // 49: clyde.v1.ClydeService.GetDaemonStatus:input_type -> google.protobuf.Empty
+	60, // 50: clyde.v1.ClydeService.ReloadDaemon:input_type -> clyde.v1.ReloadDaemonRequest
+	60, // 51: clyde.v1.ClydeService.RebindDaemon:input_type -> clyde.v1.ReloadDaemonRequest
+	61, // 52: clyde.v1.ClydeService.GetProviderStats:input_type -> clyde.v1.GetProviderStatsRequest
+	62, // 53: clyde.v1.ClydeService.SubscribeProviderStats:input_type -> clyde.v1.SubscribeProviderStatsRequest
+	27, // 54: clyde.v1.ClydeService.ListConversations:input_type -> clyde.v1.ListConversationsRequest
+	29, // 55: clyde.v1.ClydeService.GetConversationInfo:input_type -> clyde.v1.GetConversationInfoRequest
+	34, // 56: clyde.v1.ClydeService.SearchConversations:input_type -> clyde.v1.SearchConversationsRequest
+	45, // 57: clyde.v1.ClydeService.ResolveConversationRequest:input_type -> clyde.v1.ResolveConversationRequestRequest
+	47, // 58: clyde.v1.ClydeService.ReorientConversation:input_type -> clyde.v1.ReorientConversationRequest
+	28, // 59: clyde.v1.ClydeService.StreamConversation:input_type -> clyde.v1.GetConversationRequest
+	33, // 60: clyde.v1.ClydeService.StreamConversationContext:input_type -> clyde.v1.GetConversationContextRequest
+	50, // 61: clyde.v1.ClydeService.StreamExportTranscript:input_type -> clyde.v1.ExportTranscriptRequest
+	24, // 62: clyde.v1.ClydeService.GetMITMStatus:input_type -> clyde.v1.GetMITMStatusRequest
+	17, // 63: clyde.v1.ClydeService.ShowCapture:input_type -> clyde.v1.ShowCaptureRequest
+	15, // 64: clyde.v1.ClydeService.SeedBaseline:input_type -> clyde.v1.SeedBaselineRequest
+	8,  // 65: clyde.v1.ClydeService.LogsInventory:input_type -> clyde.v1.LogsInventoryRequest
+	6,  // 66: clyde.v1.ClydeService.GetSemanticSearchFreshness:input_type -> clyde.v1.GetSemanticSearchFreshnessRequest
+	56, // 67: clyde.v1.ClydeService.GetDaemonStatus:output_type -> clyde.v1.GetDaemonStatusResponse
+	63, // 68: clyde.v1.ClydeService.ReloadDaemon:output_type -> clyde.v1.ReloadDaemonResponse
+	63, // 69: clyde.v1.ClydeService.RebindDaemon:output_type -> clyde.v1.ReloadDaemonResponse
+	64, // 70: clyde.v1.ClydeService.GetProviderStats:output_type -> clyde.v1.GetProviderStatsResponse
+	65, // 71: clyde.v1.ClydeService.SubscribeProviderStats:output_type -> clyde.v1.ProviderStatsEvent
+	53, // 72: clyde.v1.ClydeService.ListConversations:output_type -> clyde.v1.ListConversationsResponse
+	44, // 73: clyde.v1.ClydeService.GetConversationInfo:output_type -> clyde.v1.GetConversationInfoResponse
+	41, // 74: clyde.v1.ClydeService.SearchConversations:output_type -> clyde.v1.SearchConversationsResponse
+	46, // 75: clyde.v1.ClydeService.ResolveConversationRequest:output_type -> clyde.v1.ResolveConversationRequestResponse
+	49, // 76: clyde.v1.ClydeService.ReorientConversation:output_type -> clyde.v1.ReorientConversationResponse
+	30, // 77: clyde.v1.ClydeService.StreamConversation:output_type -> clyde.v1.ConversationChunk
+	30, // 78: clyde.v1.ClydeService.StreamConversationContext:output_type -> clyde.v1.ConversationChunk
+	31, // 79: clyde.v1.ClydeService.StreamExportTranscript:output_type -> clyde.v1.ExportChunk
+	26, // 80: clyde.v1.ClydeService.GetMITMStatus:output_type -> clyde.v1.GetMITMStatusResponse
+	23, // 81: clyde.v1.ClydeService.ShowCapture:output_type -> clyde.v1.ShowCaptureResponse
+	16, // 82: clyde.v1.ClydeService.SeedBaseline:output_type -> clyde.v1.SeedBaselineResponse
+	14, // 83: clyde.v1.ClydeService.LogsInventory:output_type -> clyde.v1.LogsInventoryResponse
+	7,  // 84: clyde.v1.ClydeService.GetSemanticSearchFreshness:output_type -> clyde.v1.GetSemanticSearchFreshnessResponse
+	67, // [67:85] is the sub-list for method output_type
+	49, // [49:67] is the sub-list for method input_type
+	49, // [49:49] is the sub-list for extension type_name
+	49, // [49:49] is the sub-list for extension extendee
+	0,  // [0:49] is the sub-list for field type_name
 }
 
 func init() { file_clyde_v1_daemon_service_proto_init() }

@@ -144,7 +144,14 @@ func (r *runtimeServices) semanticBackendMetrics(
 		)
 		backendMetrics = append(backendMetrics, state.runtime.embeddingWaitingMetrics()...)
 		connection := &clydev1.SemanticStatus{
-			Connection: clydev1.SemanticConnectionState_SEMANTIC_CONNECTION_STATE_DISABLED,
+			IngestionEnabled: false,
+			SearchEnabled:    false,
+			Connection:       clydev1.SemanticConnectionState_SEMANTIC_CONNECTION_STATE_DISABLED,
+			NextRetryUnix:    nil,
+			Attempts:         0,
+			Backend:          clydev1.SemanticBackend_SEMANTIC_BACKEND_UNSPECIFIED,
+			Detail:           nil,
+			EnabledBackends:  nil,
 		}
 		if settings.UsesEngine() {
 			connection.Connection = clydev1.SemanticConnectionState_SEMANTIC_CONNECTION_STATE_UNAVAILABLE

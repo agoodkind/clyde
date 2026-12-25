@@ -633,6 +633,7 @@ message SemanticStatus {
   uint64 attempts = 5;
   SemanticBackend backend = 6;
   repeated StatusMetric detail = 7;
+  repeated SemanticBackend enabled_backends = 8;
 }
 
 message BoundListenerStatus {

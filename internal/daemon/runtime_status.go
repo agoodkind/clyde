@@ -19,6 +19,7 @@ func (r *runtimeServices) statusSnapshot() *clydev1.GetDaemonStatusResponse {
 		SearchEnabled:    cfg.Conversation.Semantic.AnswersSearch(),
 		Connection:       clydev1.SemanticConnectionState_SEMANTIC_CONNECTION_STATE_DISABLED,
 		Backend:          protoSemanticBackend(cfg.Conversation.Semantic.Backend),
+		EnabledBackends:  protoSemanticBackends(cfg.Conversation.Semantic.EnabledBackends()),
 	}
 	syncStatus := r.semanticSync.syncStatus()
 	semantic.Detail = statusMetricsProto(
@@ -111,6 +112,17 @@ func protoSemanticBackend(backend config.ConversationSemanticBackend) clydev1.Se
 	}
 
 	return clydev1.SemanticBackend_SEMANTIC_BACKEND_MILVUS
+}
+
+func protoSemanticBackends(
+	backends []config.ConversationSemanticBackend,
+) []clydev1.SemanticBackend {
+	out := make([]clydev1.SemanticBackend, 0, len(backends))
+	for _, backend := range backends {
+		out = append(out, protoSemanticBackend(backend))
+	}
+
+	return out
 }
 
 func semanticBackendName(backend clydev1.SemanticBackend) string {

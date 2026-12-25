@@ -50,9 +50,36 @@ type Server struct {
 	cleanup func()
 }
 
+// ToolListTransform rewrites the tool list returned by tools/list before the
+// server serializes the response to the client.
+type ToolListTransform func(ctx context.Context, tools []mcp.Tool) []mcp.Tool
+
+// ServerOption configures optional behavior on an MCP Server.
+type ServerOption func(*serverOptions)
+
+type serverOptions struct {
+	toolListTransform ToolListTransform
+}
+
+// WithToolListTransform registers a transform that adjusts advertised tool
+// schemas when a client calls tools/list.
+func WithToolListTransform(transform ToolListTransform) ServerOption {
+	return func(opts *serverOptions) {
+		opts.toolListTransform = transform
+	}
+}
+
 // NewServer constructs a Server with an initialized livetrack registry attached
 // to the server's own lifecycle group.
-func NewServer(auditRotation audit.RotationConfig) *Server {
+func NewServer(auditRotation audit.RotationConfig, opts ...ServerOption) *Server {
+	options := serverOptions{toolListTransform: nil}
+
+	for _, opt := range opts {
+		if opt != nil {
+			opt(&options)
+		}
+	}
+
 	MCPMeta{
 		ServerName: "",
 		Method:     "",
@@ -79,13 +106,19 @@ func NewServer(auditRotation audit.RotationConfig) *Server {
 			Now:           nil,
 		},
 	)
-	mcpServer := server.NewMCPServer(
-		"clyde",
-		"0.13.0-dev",
+	mcpOptions := []server.ServerOption{
 		server.WithHooks(newHooks()),
 		server.WithTaskCapabilities(true, true, true),
 		server.WithMaxConcurrentTasks(maxConcurrentMCPTasks),
-	)
+	}
+	if options.toolListTransform != nil {
+		mcpOptions = append(
+			mcpOptions,
+			server.WithToolFilter(server.ToolFilterFunc(options.toolListTransform)),
+		)
+	}
+
+	mcpServer := server.NewMCPServer("clyde", "0.13.0-dev", mcpOptions...)
 	mcpServer.Use(toolCallMiddleware(registry, "clyde"))
 	registerPrompt(mcpServer)
 

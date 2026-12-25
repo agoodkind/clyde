@@ -56,7 +56,6 @@ func CheckSearchCommandEmbeddingRefusal(t *testing.T, run cliTestRun) {
 	for _, expected := range []string{
 		string(conversationSearchSourceRefused),
 		"conversation search source refused the query",
-		"InvalidArgument",
 	} {
 		if !strings.Contains(output, expected) {
 			t.Fatalf("conversation search output missing %q:\n%s", expected, output)
@@ -64,6 +63,10 @@ func CheckSearchCommandEmbeddingRefusal(t *testing.T, run cliTestRun) {
 	}
 
 	for _, unsafeText := range []string{
+		"rpc error:",
+		"code = ",
+		"desc = ",
+		"daemon rpc:",
 		"/private/run/search.sock",
 		"lm-semantic-search",
 		"NV-EmbedCode-7b-v1",

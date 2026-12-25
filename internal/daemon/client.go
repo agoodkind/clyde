@@ -7,6 +7,7 @@ import (
 	"io"
 	"log/slog"
 	"os"
+	"strings"
 	"syscall"
 	"time"
 
@@ -63,18 +64,7 @@ func ReloadDaemon(ctx context.Context) (*clydev1.ReloadDaemonResponse, error) {
 	defer rpcCancel()
 	resp, err := client.rpc.ReloadDaemon(rpcCtx, &clydev1.ReloadDaemonRequest{})
 	if err != nil {
-		slog.WarnContext(
-			rpcCtx,
-			"daemon.client.reload.rpc_failed",
-			"concern",
-			"process.daemon.lifecycle",
-			"component",
-			"daemon",
-			"err",
-			err,
-		)
-
-		return nil, fmt.Errorf("daemon reload rpc: %w", err)
+		return nil, daemonRPCError(rpcCtx, "reload daemon", err)
 	}
 
 	return resp, nil
@@ -104,18 +94,7 @@ func RebindDaemon(ctx context.Context) (*clydev1.ReloadDaemonResponse, error) {
 	defer rpcCancel()
 	resp, err := client.rpc.RebindDaemon(rpcCtx, &clydev1.ReloadDaemonRequest{})
 	if err != nil {
-		slog.WarnContext(
-			rpcCtx,
-			"daemon.client.rebind.rpc_failed",
-			"concern",
-			"process.daemon.lifecycle",
-			"component",
-			"daemon",
-			"err",
-			err,
-		)
-
-		return nil, fmt.Errorf("daemon rebind rpc: %w", err)
+		return nil, daemonRPCError(rpcCtx, "rebind daemon", err)
 	}
 
 	return resp, nil
@@ -872,9 +851,31 @@ func SeedBaseline(
 	}, nil
 }
 
+// rpcError pairs a caller-safe message with the underlying gRPC error so
+// callers can inspect status codes via status.Code or [errors.As] without
+// exposing raw "rpc error: code = ... desc = ..." wire strings.
+type rpcError struct {
+	message string
+	cause   error
+}
+
+func (e *rpcError) Error() string {
+	return e.message
+}
+
+func (e *rpcError) Unwrap() error {
+	return e.cause
+}
+
+func (e *rpcError) GRPCStatus() *status.Status {
+	return status.Convert(e.cause)
+}
+
 // daemonRPCError translates a failed control-plane rpc into a caller-facing
 // error. An Unavailable code means the daemon is not running, so the message
-// names the rpc target and how to check the daemon.
+// names the rpc target and how to check the daemon. Other gRPC status errors
+// surface the server message without raw transport syntax while retaining the
+// original cause for structured logs and status.Code checks.
 func daemonRPCError(ctx context.Context, operation string, err error) error {
 	target := controlAddress(ctx)
 	if status.Code(err) == codes.Unavailable {
@@ -893,11 +894,13 @@ func daemonRPCError(ctx context.Context, operation string, err error) error {
 			err,
 		)
 
-		return fmt.Errorf(
-			"clyde daemon is not running at %s; check `clyde daemon status` (launchd starts the daemon): %w",
-			target,
-			err,
-		)
+		return &rpcError{
+			message: fmt.Sprintf(
+				"clyde daemon is not running at %s; check `clyde daemon status` (launchd starts the daemon)",
+				target,
+			),
+			cause: err,
+		}
 	}
 
 	slog.WarnContext(
@@ -913,7 +916,62 @@ func daemonRPCError(ctx context.Context, operation string, err error) error {
 		err,
 	)
 
-	return fmt.Errorf("daemon rpc: %w", err)
+	if statusErr, ok := errors.AsType[grpcStatusError](err); ok {
+		rpcStatus := statusErr.GRPCStatus()
+		if msg := strings.TrimSpace(rpcStatus.Message()); msg != "" {
+			return &rpcError{message: msg, cause: err}
+		}
+
+		return &rpcError{
+			message: fmt.Sprintf(
+				"%s failed (%s)",
+				operation,
+				humanGRPCStatusCode(rpcStatus.Code()),
+			),
+			cause: err,
+		}
+	}
+
+	return &rpcError{message: err.Error(), cause: err}
+}
+
+func humanGRPCStatusCode(code codes.Code) string {
+	switch code {
+	case codes.Canceled:
+		return "canceled"
+	case codes.InvalidArgument:
+		return "invalid argument"
+	case codes.DeadlineExceeded:
+		return "timed out"
+	case codes.NotFound:
+		return "not found"
+	case codes.AlreadyExists:
+		return "already exists"
+	case codes.PermissionDenied:
+		return "permission denied"
+	case codes.ResourceExhausted:
+		return "resource exhausted"
+	case codes.FailedPrecondition:
+		return "precondition failed"
+	case codes.Aborted:
+		return "aborted"
+	case codes.OutOfRange:
+		return "out of range"
+	case codes.Unimplemented:
+		return "not implemented"
+	case codes.Internal:
+		return "internal error"
+	case codes.Unavailable:
+		return "service unavailable"
+	case codes.DataLoss:
+		return "data loss"
+	case codes.Unauthenticated:
+		return "unauthenticated"
+	case codes.OK, codes.Unknown:
+		return "unexpected error"
+	default:
+		return "unexpected error"
+	}
 }
 
 func connectDaemon(ctx context.Context) (*daemonClient, error) {
