@@ -319,8 +319,9 @@ func installResetService(
 		output,
 		output,
 		deploy.Fingerprints{
-			Compiled: CompiledSupervisorFingerprint,
-			Running:  RunningSupervisorFingerprint,
+			Compiled:  CompiledSupervisorFingerprint,
+			Running:   RunningSupervisorFingerprint,
+			Readiness: ProbeReadiness,
 		},
 	); err != nil {
 		slog.WarnContext(ctx, "daemon.hard_reset.install_failed", "err", err)

@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestLoadConfigFromEnvUsesDefaults(t *testing.T) {
@@ -63,7 +64,10 @@ func TestRunDarwinConfigMismatchInstallsService(t *testing.T) {
 	fixture.runner.setSuccess(
 		command{
 			name: "launchctl",
-			args: []string{"bootout", fixture.config.LaunchdDomain, fixture.config.LaunchdPlist},
+			args: []string{
+				"bootout",
+				fixture.config.LaunchdDomain + "/" + fixture.config.LaunchdLabel,
+			},
 		},
 		"",
 	)
@@ -330,6 +334,249 @@ func TestRunReloadOnlyReloadsWhenStateIsValid(t *testing.T) {
 	)
 }
 
+func TestRunDarwinUnhealthyServiceRebootstrapsAndWaitsForReadiness(t *testing.T) {
+	t.Parallel()
+
+	fixture := newDeployFixture(t, platformDarwin)
+	rendered := fixture.mustRenderTemplate(t, darwinTemplate, fixture.config.LaunchdLabel)
+	fixture.fs.exists[fixture.config.LaunchdPlist] = true
+	fixture.fs.files[fixture.config.LaunchdPlist] = rendered
+	target := fixture.config.LaunchdDomain + "/" + fixture.config.LaunchdLabel
+	printCmd := command{name: "launchctl", args: []string{"print", target}}
+	fixture.runner.enqueueSuccess(
+		printCmd,
+		"state = spawn scheduled\njob state = spawn failed\nproperties = keepalive | needs LWCR update\n",
+	)
+	fixture.runner.setSuccess(command{name: "launchctl", args: []string{"enable", target}}, "")
+	fixture.runner.setSuccess(command{name: "launchctl", args: []string{"bootout", target}}, "")
+	fixture.runner.setSuccess(
+		command{
+			name: "launchctl",
+			args: []string{"bootstrap", fixture.config.LaunchdDomain, fixture.config.LaunchdPlist},
+		},
+		"",
+	)
+	fixture.runner.enqueueSuccess(printCmd, "state = running\npid = 4321\n")
+
+	probeCalls := 0
+	fixture.compiledFingerprint = func() string { return "built-abc" }
+	fixture.readinessProbe = func(context.Context) ReadinessSnapshot {
+		probeCalls++
+		if probeCalls < 3 {
+			return ReadinessSnapshot{
+				SupervisorResponding: false,
+				SupervisorError:      "connection refused",
+				DaemonResponding:     false,
+				DaemonError:          "connection refused",
+			}
+		}
+
+		return ReadinessSnapshot{
+			SupervisorResponding:  true,
+			SupervisorFingerprint: "built-abc",
+			DaemonResponding:      true,
+		}
+	}
+
+	if err := run(context.Background(), fixture.config, fixture.deps()); err != nil {
+		t.Fatalf("run() error = %v\nlogs:\n%s", err, fixture.logs.String())
+	}
+
+	if probeCalls != 3 {
+		t.Fatalf("readiness probe calls = %d, want 3", probeCalls)
+	}
+
+	fixture.assertLogContains(
+		t,
+		`deploy: event=darwin.service_loaded.unhealthy target="`+target+`" cause="launchd_spawn_failed"`,
+		`deploy: event=branch.darwin.unhealthy_service target="`+target+`" cause="launchd_spawn_failed"`,
+		`deploy: event=action.install_service.selected reason="unhealthy_service" cause="launchd_spawn_failed"`,
+		`deploy: event=action.install_service.darwin.readiness.ready attempts="3" supervisor_fingerprint="built-abc"`,
+		`deploy: event=main.done platform="Darwin" action="install_service" reason="unhealthy_service" cause="launchd_spawn_failed"`,
+	)
+}
+
+func TestRunReloadOnlyRefusesWhenDarwinServiceIsUnhealthy(t *testing.T) {
+	t.Parallel()
+
+	fixture := newDeployFixture(t, platformDarwin)
+	fixture.config.ReloadOnly = true
+	rendered := fixture.mustRenderTemplate(t, darwinTemplate, fixture.config.LaunchdLabel)
+	fixture.fs.exists[fixture.config.LaunchdPlist] = true
+	fixture.fs.files[fixture.config.LaunchdPlist] = rendered
+	target := fixture.config.LaunchdDomain + "/" + fixture.config.LaunchdLabel
+	fixture.runner.setSuccess(
+		command{name: "launchctl", args: []string{"print", target}},
+		"state = spawn scheduled\nproperties = keepalive | needs LWCR update\n",
+	)
+
+	err := run(context.Background(), fixture.config, fixture.deps())
+	if err == nil {
+		t.Fatal("run() err = nil, want deploy_required refusal")
+	}
+
+	if !strings.Contains(err.Error(), "launchd_spawn_failed") {
+		t.Fatalf("err = %q, want launchd_spawn_failed cause", err.Error())
+	}
+
+	fixture.assertLogContains(
+		t,
+		`deploy: event=branch.darwin.unhealthy_service`,
+		`deploy: event=action.refuse.selected reason="deploy_required" cause="launchd_spawn_failed"`,
+	)
+}
+
+func TestRunDarwinRestartRecoversOnceWhenKickstartFailsReadiness(t *testing.T) {
+	t.Parallel()
+
+	fixture := newDeployFixture(t, platformDarwin)
+	rendered := fixture.mustRenderTemplate(t, darwinTemplate, fixture.config.LaunchdLabel)
+	fixture.fs.exists[fixture.config.LaunchdPlist] = true
+	fixture.fs.files[fixture.config.LaunchdPlist] = rendered
+	target := fixture.config.LaunchdDomain + "/" + fixture.config.LaunchdLabel
+	printCmd := command{name: "launchctl", args: []string{"print", target}}
+	fixture.runner.enqueueSuccess(printCmd, "state = running\n")
+	fixture.runner.setSuccess(
+		command{name: "launchctl", args: []string{"kickstart", "-k", target}},
+		"",
+	)
+	fixture.runner.enqueueSuccess(
+		printCmd,
+		"state = spawn scheduled\njob state = spawn failed\nproperties = needs LWCR update\n",
+	)
+	fixture.runner.setSuccess(command{name: "launchctl", args: []string{"enable", target}}, "")
+	fixture.runner.setSuccess(command{name: "launchctl", args: []string{"bootout", target}}, "")
+	fixture.runner.setSuccess(
+		command{
+			name: "launchctl",
+			args: []string{"bootstrap", fixture.config.LaunchdDomain, fixture.config.LaunchdPlist},
+		},
+		"",
+	)
+	fixture.runner.enqueueSuccess(printCmd, "state = running\npid = 9001\n")
+
+	fixture.compiledFingerprint = func() string { return "built-new" }
+	fixture.runningFingerprint = func(context.Context) (string, error) { return "built-old", nil }
+	fixture.readinessProbe = func(context.Context) ReadinessSnapshot {
+		return ReadinessSnapshot{
+			SupervisorResponding:  true,
+			SupervisorFingerprint: "built-new",
+			DaemonResponding:      true,
+		}
+	}
+
+	if err := run(context.Background(), fixture.config, fixture.deps()); err != nil {
+		t.Fatalf("run() error = %v\nlogs:\n%s", err, fixture.logs.String())
+	}
+
+	fixture.assertLogContains(
+		t,
+		`deploy: event=action.restart_service.selected reason="stale_root_parent" cause="fingerprint_mismatch"`,
+		`deploy: event=action.restart_service.darwin.recover_unhealthy`,
+		`deploy: event=action.install_service.selected reason="unhealthy_service" cause="launchd_spawn_failed"`,
+		`deploy: event=main.done platform="Darwin" action="install_service" reason="unhealthy_service" cause="launchd_spawn_failed"`,
+	)
+}
+
+func TestRunDarwinRestartFailsWhenRecoveryNeverBecomesReady(t *testing.T) {
+	t.Parallel()
+
+	fixture := newDeployFixture(t, platformDarwin)
+	rendered := fixture.mustRenderTemplate(t, darwinTemplate, fixture.config.LaunchdLabel)
+	fixture.fs.exists[fixture.config.LaunchdPlist] = true
+	fixture.fs.files[fixture.config.LaunchdPlist] = rendered
+	target := fixture.config.LaunchdDomain + "/" + fixture.config.LaunchdLabel
+	fixture.runner.setSuccess(
+		command{name: "launchctl", args: []string{"print", target}},
+		"state = spawn scheduled\n",
+	)
+	fixture.runner.setSuccess(
+		command{name: "launchctl", args: []string{"kickstart", "-k", target}},
+		"",
+	)
+	fixture.runner.setSuccess(command{name: "launchctl", args: []string{"enable", target}}, "")
+	fixture.runner.setSuccess(command{name: "launchctl", args: []string{"bootout", target}}, "")
+	fixture.runner.setSuccess(
+		command{
+			name: "launchctl",
+			args: []string{"bootstrap", fixture.config.LaunchdDomain, fixture.config.LaunchdPlist},
+		},
+		"",
+	)
+	fixture.compiledFingerprint = func() string { return "built-new" }
+	fixture.runningFingerprint = func(context.Context) (string, error) {
+		return "", errors.New("connect: connection refused")
+	}
+	fixture.readinessProbe = func(context.Context) ReadinessSnapshot {
+		return ReadinessSnapshot{
+			SupervisorResponding: false,
+			SupervisorError:      "dial unix supervisor.sock: connection refused",
+			DaemonResponding:     false,
+			DaemonError:          "dial unix daemon.sock: connection refused",
+		}
+	}
+
+	err := run(context.Background(), fixture.config, fixture.deps())
+	if err == nil {
+		t.Fatal("run() err = nil, want readiness failure")
+	}
+
+	for _, want := range []string{
+		"daemon did not become ready",
+		"supervisor: dial unix supervisor.sock: connection refused",
+		"daemon rpc: dial unix daemon.sock: connection refused",
+		"service status: state = spawn scheduled",
+	} {
+		if !strings.Contains(err.Error(), want) {
+			t.Fatalf("err = %q, want substring %q", err.Error(), want)
+		}
+	}
+
+	fixture.assertLogContains(
+		t,
+		`deploy: event=action.restart_service.darwin.recover_not_ready`,
+		`deploy: event=action.install_service.darwin.readiness.not_ready`,
+		`deploy: event=main.failed platform="Darwin" action="install_service" reason="unhealthy_service" cause="launchd_spawn_failed"`,
+	)
+}
+
+func TestRunReloadFailsWhenDaemonDoesNotRespondAfterReload(t *testing.T) {
+	t.Parallel()
+
+	fixture := newDeployFixture(t, platformDarwin)
+	rendered := fixture.mustRenderTemplate(t, darwinTemplate, fixture.config.LaunchdLabel)
+	fixture.fs.exists[fixture.config.LaunchdPlist] = true
+	fixture.fs.files[fixture.config.LaunchdPlist] = rendered
+	target := fixture.config.LaunchdDomain + "/" + fixture.config.LaunchdLabel
+	fixture.runner.setSuccess(
+		command{name: "launchctl", args: []string{"print", target}},
+		"state = running\n",
+	)
+	fixture.compiledFingerprint = func() string { return "same-fingerprint" }
+	fixture.runningFingerprint = func(context.Context) (string, error) { return "same-fingerprint", nil }
+	fixture.runner.setSuccess(
+		command{name: fixture.config.InstallBin, args: []string{"daemon", "reload"}},
+		"reload ok",
+	)
+	fixture.readinessProbe = func(context.Context) ReadinessSnapshot {
+		return ReadinessSnapshot{
+			SupervisorResponding:  true,
+			SupervisorFingerprint: "same-fingerprint",
+			DaemonResponding:      false,
+			DaemonError:           "rpc unavailable",
+		}
+	}
+
+	err := run(context.Background(), fixture.config, fixture.deps())
+	if err == nil {
+		t.Fatal("run() err = nil, want readiness failure after reload")
+	}
+
+	if !strings.Contains(err.Error(), "daemon rpc: rpc unavailable") {
+		t.Fatalf("err = %q, want daemon rpc error", err.Error())
+	}
+}
+
 type deployFixture struct {
 	t                   *testing.T
 	config              config
@@ -340,6 +587,10 @@ type deployFixture struct {
 	stderr              bytes.Buffer
 	compiledFingerprint func() string
 	runningFingerprint  func(ctx context.Context) (string, error)
+	readinessProbe      ReadinessProbe
+	readinessTimeout    time.Duration
+	readinessInterval   time.Duration
+	clockNow            time.Time
 }
 
 func newDeployFixture(t *testing.T, targetPlatform platform) *deployFixture {
@@ -379,14 +630,27 @@ func newDeployFixture(t *testing.T, targetPlatform platform) *deployFixture {
 		)
 	}
 
-	return &deployFixture{
+	fixture := &deployFixture{
 		t:                   t,
 		config:              config,
 		fs:                  newFakeFileSystem(),
 		runner:              newFakeRunner(),
 		compiledFingerprint: func() string { return "built-default" },
 		runningFingerprint:  func(context.Context) (string, error) { return "built-default", nil },
+		readinessProbe:      nil,
+		readinessTimeout:    1 * time.Second,
+		readinessInterval:   250 * time.Millisecond,
+		clockNow:            time.Date(2026, time.December, 24, 18, 0, 0, 0, time.UTC),
 	}
+	fixture.readinessProbe = func(context.Context) ReadinessSnapshot {
+		return ReadinessSnapshot{
+			SupervisorResponding:  true,
+			SupervisorFingerprint: fixture.compiledFingerprint(),
+			DaemonResponding:      true,
+		}
+	}
+
+	return fixture
 }
 
 func (fixture *deployFixture) deps() dependencies {
@@ -398,6 +662,19 @@ func (fixture *deployFixture) deps() dependencies {
 		stderr:              &fixture.stderr,
 		compiledFingerprint: fixture.compiledFingerprint,
 		runningFingerprint:  fixture.runningFingerprint,
+		readinessProbe:      fixture.readinessProbe,
+		readinessTimeout:    fixture.readinessTimeout,
+		readinessInterval:   fixture.readinessInterval,
+		now:                 func() time.Time { return fixture.clockNow },
+		wait: func(ctx context.Context, delay time.Duration) error {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+
+			fixture.clockNow = fixture.clockNow.Add(delay)
+
+			return nil
+		},
 	}
 }
 
@@ -488,15 +765,27 @@ func (fs *fakeFileSystem) wrotePath(path string) bool {
 
 type fakeRunner struct {
 	results map[string]commandResult
+	queued  map[string][]commandResult
 }
 
 func newFakeRunner() *fakeRunner {
-	return &fakeRunner{results: map[string]commandResult{}}
+	return &fakeRunner{
+		results: map[string]commandResult{},
+		queued:  map[string][]commandResult{},
+	}
 }
 
 func (runner *fakeRunner) run(ctx context.Context, current command) commandResult {
 	_ = ctx
-	result, ok := runner.results[current.display()]
+	key := current.display()
+	if queue := runner.queued[key]; len(queue) > 0 {
+		next := queue[0]
+		runner.queued[key] = queue[1:]
+
+		return next
+	}
+
+	result, ok := runner.results[key]
 	if !ok {
 		return commandResult{
 			output:   "",
@@ -506,6 +795,14 @@ func (runner *fakeRunner) run(ctx context.Context, current command) commandResul
 	}
 
 	return result
+}
+
+func (runner *fakeRunner) enqueueSuccess(current command, output string) {
+	key := current.display()
+	runner.queued[key] = append(
+		runner.queued[key],
+		commandResult{output: output, exitCode: 0, err: nil},
+	)
 }
 
 func (runner *fakeRunner) setSuccess(current command, output string) {

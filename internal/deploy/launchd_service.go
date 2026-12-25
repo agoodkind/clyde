@@ -8,6 +8,23 @@ import (
 	"log/slog"
 	"path/filepath"
 	"strconv"
+	"strings"
+)
+
+type darwinRegistrationState string
+
+const (
+	darwinRegistrationMissing   darwinRegistrationState = "missing"
+	darwinRegistrationLoaded    darwinRegistrationState = "loaded"
+	darwinRegistrationUnhealthy darwinRegistrationState = "unhealthy"
+
+	launchdSpawnFailedMarker = "job state = spawn failed"
+	launchdNeedsLWCRMarker   = "needs LWCR update"
+)
+
+var (
+	errUnexpectedLaunchdState = errors.New("unexpected launchd registration state")
+	errLaunchdSpawnFailed     = errors.New("launchd service failed to spawn")
 )
 
 func (executor *executor) deployDarwin(ctx context.Context) error {
@@ -41,12 +58,13 @@ func (executor *executor) deployDarwin(ctx context.Context) error {
 		field{Key: fieldKeyPlist, Value: executor.config.LaunchdPlist},
 	)
 
-	loaded, err := executor.darwinServiceLoaded(ctx)
+	registration, err := executor.darwinServiceState(ctx)
 	if err != nil {
 		return err
 	}
 
-	if !loaded {
+	switch registration {
+	case darwinRegistrationMissing:
 		executor.logger.event(
 			"branch.darwin.missing_service",
 			field{Key: fieldKeyTarget, Value: executor.darwinTarget()},
@@ -56,14 +74,36 @@ func (executor *executor) deployDarwin(ctx context.Context) error {
 		}
 
 		return executor.installDarwinService(ctx, reasonMissingService, causeLaunchdNotLoaded)
+	case darwinRegistrationUnhealthy:
+		executor.logger.event(
+			"branch.darwin.unhealthy_service",
+			field{Key: fieldKeyTarget, Value: executor.darwinTarget()},
+			field{Key: fieldKeyCause, Value: string(causeLaunchdSpawnFailed)},
+		)
+		if executor.config.ReloadOnly {
+			return executor.refuseDeployRequired(causeLaunchdSpawnFailed)
+		}
+
+		return executor.installDarwinService(ctx, reasonUnhealthyService, causeLaunchdSpawnFailed)
+	case darwinRegistrationLoaded:
+		executor.logger.event(
+			"branch.darwin.service_loaded",
+			field{Key: fieldKeyTarget, Value: executor.darwinTarget()},
+		)
+
+		return executor.reloadOrRestart(ctx)
+	default:
+		slog.WarnContext(
+			ctx,
+			"deploy.darwin.unexpected_registration_state",
+			"state",
+			registration,
+			"err",
+			errUnexpectedLaunchdState,
+		)
+
+		return fmt.Errorf("%w %q", errUnexpectedLaunchdState, registration)
 	}
-
-	executor.logger.event(
-		"branch.darwin.service_loaded",
-		field{Key: fieldKeyTarget, Value: executor.darwinTarget()},
-	)
-
-	return executor.reloadOrRestart(ctx)
 }
 
 func (executor *executor) installDarwinService(
@@ -101,8 +141,7 @@ func (executor *executor) installDarwinService(
 			name: launchctlCommand,
 			args: []string{
 				launchctlBootoutArgument,
-				executor.config.LaunchdDomain,
-				executor.config.LaunchdPlist,
+				executor.darwinTarget(),
 			},
 		},
 	)
@@ -121,13 +160,41 @@ func (executor *executor) installDarwinService(
 		return err
 	}
 
-	if err := executor.runActionCommand(
+	statusOutput, err := executor.runActionCommandWithOutput(
 		ctx,
 		"action.install_service.darwin.status",
 		command{
 			name: launchctlCommand,
 			args: []string{launchctlPrintArgument, executor.darwinTarget()},
 		},
+	)
+	if err != nil {
+		return err
+	}
+
+	if darwinServiceUnhealthy(statusOutput) {
+		slog.WarnContext(
+			ctx,
+			"deploy.install_darwin.spawn_failed",
+			"target",
+			executor.darwinTarget(),
+			"err",
+			errLaunchdSpawnFailed,
+		)
+
+		return fmt.Errorf(
+			"%w after bootstrap for %s: %s",
+			errLaunchdSpawnFailed,
+			executor.darwinTarget(),
+			trimServiceStatus(statusOutput),
+		)
+	}
+
+	if err := executor.waitForReady(
+		ctx,
+		"action.install_service.darwin.readiness",
+		executor.expectedFingerprint(),
+		statusOutput,
 	); err != nil {
 		return err
 	}
@@ -238,15 +305,42 @@ func (executor *executor) restartDarwinService(
 		return err
 	}
 
-	if err := executor.runActionCommand(
+	statusOutput, err := executor.runActionCommandWithOutput(
 		ctx,
 		"action.restart_service.darwin.status",
 		command{
 			name: launchctlCommand,
 			args: []string{launchctlPrintArgument, executor.darwinTarget()},
 		},
-	); err != nil {
+	)
+	if err != nil {
 		return err
+	}
+
+	if darwinServiceUnhealthy(statusOutput) {
+		return executor.recoverDarwinRestart(
+			ctx,
+			"action.restart_service.darwin.recover_unhealthy",
+			fmt.Errorf(
+				"%w after kickstart for %s: %s",
+				errLaunchdSpawnFailed,
+				executor.darwinTarget(),
+				trimServiceStatus(statusOutput),
+			),
+		)
+	}
+
+	if err := executor.waitForReady(
+		ctx,
+		"action.restart_service.darwin.readiness",
+		executor.expectedFingerprint(),
+		statusOutput,
+	); err != nil {
+		return executor.recoverDarwinRestart(
+			ctx,
+			"action.restart_service.darwin.recover_not_ready",
+			err,
+		)
 	}
 
 	executor.logger.event(
@@ -256,6 +350,32 @@ func (executor *executor) restartDarwinService(
 	)
 
 	return nil
+}
+
+func (executor *executor) recoverDarwinRestart(
+	ctx context.Context,
+	eventName string,
+	restartErr error,
+) error {
+	if executor.config.ReloadOnly {
+		return restartErr
+	}
+
+	executor.logger.event(
+		eventName,
+		field{Key: fieldKeyTarget, Value: executor.darwinTarget()},
+		field{Key: fieldKeyErr, Value: restartErr.Error()},
+	)
+	slog.WarnContext(
+		ctx,
+		"deploy.darwin.restart_recovering_via_rebootstrap",
+		"target",
+		executor.darwinTarget(),
+		"err",
+		restartErr,
+	)
+
+	return executor.installDarwinService(ctx, reasonUnhealthyService, causeLaunchdSpawnFailed)
 }
 
 func (executor *executor) darwinServiceMatches() (bool, error) {
@@ -332,12 +452,12 @@ func (executor *executor) darwinServiceMatches() (bool, error) {
 	return false, nil
 }
 
-func (executor *executor) darwinServiceLoaded(ctx context.Context) (bool, error) {
+func (executor *executor) darwinServiceState(ctx context.Context) (darwinRegistrationState, error) {
 	executor.logger.event(
 		"darwin.service_loaded.check",
 		field{Key: fieldKeyTarget, Value: executor.darwinTarget()},
 	)
-	err := executor.runQuietCommand(
+	output, err := executor.runQuietCommandWithOutput(
 		ctx,
 		"darwin.service_loaded.command",
 		command{
@@ -353,10 +473,20 @@ func (executor *executor) darwinServiceLoaded(ctx context.Context) (bool, error)
 				field{Key: fieldKeyStatus, Value: strconv.Itoa(runErr.result.normalizedExitCode())},
 			)
 
-			return false, nil
+			return darwinRegistrationMissing, nil
 		}
 
-		return false, err
+		return darwinRegistrationMissing, err
+	}
+
+	if darwinServiceUnhealthy(output) {
+		executor.logger.event(
+			"darwin.service_loaded.unhealthy",
+			field{Key: fieldKeyTarget, Value: executor.darwinTarget()},
+			field{Key: fieldKeyCause, Value: string(causeLaunchdSpawnFailed)},
+		)
+
+		return darwinRegistrationUnhealthy, nil
 	}
 
 	executor.logger.event(
@@ -364,7 +494,12 @@ func (executor *executor) darwinServiceLoaded(ctx context.Context) (bool, error)
 		field{Key: fieldKeyTarget, Value: executor.darwinTarget()},
 	)
 
-	return true, nil
+	return darwinRegistrationLoaded, nil
+}
+
+func darwinServiceUnhealthy(output string) bool {
+	return strings.Contains(output, launchdSpawnFailedMarker) ||
+		strings.Contains(output, launchdNeedsLWCRMarker)
 }
 
 func (executor *executor) darwinTarget() string {

@@ -56,6 +56,11 @@ func controlFromEnv(
 		outcome:             outcome{action: actionUnset, reason: "", cause: causeUnset},
 		compiledFingerprint: nil,
 		runningFingerprint:  nil,
+		readinessProbe:      nil,
+		readinessTimeout:    0,
+		readinessInterval:   0,
+		now:                 nil,
+		wait:                nil,
 	}
 
 	return executor.controlService(ctx, control)

@@ -10,6 +10,7 @@ import (
 
 	"goodkind.io/clyde/internal/config"
 	"goodkind.io/clyde/internal/daemonsupervisor"
+	"goodkind.io/clyde/internal/deploy"
 )
 
 // StatusReport is the CLI-facing daemon status snapshot.
@@ -122,4 +123,42 @@ func RunningSupervisorFingerprint(ctx context.Context) (string, error) {
 	}
 
 	return status.Fingerprint, nil
+}
+
+// ProbeReadiness checks whether both the supervisor control socket and the
+// daemon gRPC endpoint are responding.
+//
+// The deployment readiness gate polls this snapshot after installing,
+// restarting, or reloading the service. A healthy snapshot contains:
+//
+//	deploy.ReadinessSnapshot{
+//		SupervisorResponding:  true,
+//		SupervisorFingerprint: "53b902a1",
+//		DaemonResponding:      true,
+//	}
+func ProbeReadiness(ctx context.Context) deploy.ReadinessSnapshot {
+	supervisorSocketPath := daemonsupervisor.SocketPath(config.RuntimeDir())
+	snapshot := deploy.ReadinessSnapshot{
+		SupervisorResponding:  false,
+		SupervisorFingerprint: "",
+		SupervisorError:       "",
+		DaemonResponding:      false,
+		DaemonError:           "",
+	}
+
+	status, err := daemonsupervisor.RequestStatus(ctx, supervisorSocketPath)
+	if err != nil {
+		snapshot.SupervisorError = err.Error()
+	} else {
+		snapshot.SupervisorResponding = true
+		snapshot.SupervisorFingerprint = status.Fingerprint
+	}
+
+	if _, err := currentRuntimeStatus(ctx); err != nil {
+		snapshot.DaemonError = err.Error()
+	} else {
+		snapshot.DaemonResponding = true
+	}
+
+	return snapshot
 }
