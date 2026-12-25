@@ -164,6 +164,28 @@ func codexResponseFailedError(message string) error {
 	return fmt.Errorf("%s", message)
 }
 
+// IsContextWindowMessage reports whether a Codex error indicates overflow.
+//
+// Both HTTP status errors and SSE stream failures use this check.
+//
+// Example input:
+//
+//	"Your input exceeds the context window of this model."
+func IsContextWindowMessage(message string) bool {
+	return isCodexContextWindowMessage(message)
+}
+
+// IsUnsupportedModelMessage reports whether Codex rejected the model name.
+//
+// Both HTTP status errors and SSE stream failures use this check.
+//
+// Example input:
+//
+//	"The '5.5' model is not supported"
+func IsUnsupportedModelMessage(message string) bool {
+	return isCodexUnsupportedModelMessage(message)
+}
+
 func isCodexContextWindowMessage(message string) bool {
 	normalized := strings.ToLower(strings.TrimSpace(message))
 	switch {

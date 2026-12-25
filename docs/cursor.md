@@ -124,7 +124,7 @@ Before sending HTTP headers on `cursor_ingress_port`, Clyde guarantees these fie
 - HTTP status is 400 for every error, including upstream failures, local errors, and native Codex forwarding failures.
 - `error.type` equals `invalid_request_error`.
 - `error.code` uses a specific error code.
-- Upstream failures use a typed `upstream_*` code.
+- Upstream context-limit and unsupported-model failures keep `context_length_exceeded` and `model_not_supported` so clients can run their own recovery logic. All other upstream failures use a typed `upstream_*` code.
 
 On `port`, a generic OpenAI listener keeps the HTTP status code, error message, and retry guidance from the provider.
 

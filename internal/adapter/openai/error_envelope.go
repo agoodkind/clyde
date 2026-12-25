@@ -27,6 +27,9 @@ func NewErrorRenderer() ErrorRenderer { return ErrorRenderer{} }
 
 const invalidRequestType = "invalid_request_error"
 
+const defaultContextLengthExceededMessage = "This model's maximum context length was exceeded. " +
+	"Please reduce the length of the messages."
+
 // The OpenAI renderer assigns an error type to each adapter error class.
 var openAITypeByClass = map[string]string{
 	"auth_failed":               "authentication_error",
@@ -41,6 +44,8 @@ var openAITypeByClass = map[string]string{
 	"rate_limited":              "rate_limit_error",
 	"upstream_auth_failed":      invalidRequestType,
 	"upstream_rate_limited":     invalidRequestType,
+	"upstream_quota_exhausted":  invalidRequestType,
+	"upstream_policy_rejected":  invalidRequestType,
 	"upstream_schema_violation": invalidRequestType,
 	"upstream_network_error":    invalidRequestType,
 	"upstream_unavailable":      invalidRequestType,
@@ -240,8 +245,25 @@ func (UpstreamErrorMapper) Map(
 	switch class {
 	case errcontract.UpstreamClassRateLimit:
 		return openAIInvalidRequestMapping("upstream_rate_limited", resolvedMessage)
+	case errcontract.UpstreamClassQuotaExhausted:
+		return openAIInvalidRequestMapping("upstream_rate_limited", resolvedMessage)
 	case errcontract.UpstreamClassAuth:
 		return openAIInvalidRequestMapping("upstream_auth_failed", resolvedMessage)
+	case errcontract.UpstreamClassContextLengthExceeded:
+		contextMessage := resolvedMessage
+		if trimmedMsg == "" || strings.EqualFold(trimmedMsg, "context_length_exceeded") {
+			contextMessage = defaultContextLengthExceededMessage
+		}
+
+		return openAIInvalidRequestMappingWithParam(
+			"context_length_exceeded",
+			"messages",
+			contextMessage,
+		)
+	case errcontract.UpstreamClassModelNotSupported:
+		return openAIInvalidRequestMappingWithParam("model_not_supported", "model", resolvedMessage)
+	case errcontract.UpstreamClassPolicyRejected:
+		return openAIInvalidRequestMapping("upstream_policy_rejected", resolvedMessage)
 	case errcontract.UpstreamClassSchemaViolation:
 		return openAIInvalidRequestMapping("upstream_malformed_request", resolvedMessage)
 	case errcontract.UpstreamClassNetworkError:
@@ -263,6 +285,10 @@ func (UpstreamErrorMapper) Map(
 // pinned to 400 so Cursor BYOK renders error.message verbatim
 // instead of falling back to its generic chrome.
 func openAIInvalidRequestMapping(code, message string) errcontract.UpstreamMapping {
+	return openAIInvalidRequestMappingWithParam(code, "", message)
+}
+
+func openAIInvalidRequestMappingWithParam(code, param, message string) errcontract.UpstreamMapping {
 	return errcontract.UpstreamMapping{
 		HTTPStatus: http.StatusBadRequest,
 		Info: errcontract.ErrorInfo{
@@ -270,7 +296,7 @@ func openAIInvalidRequestMapping(code, message string) errcontract.UpstreamMappi
 			Class:          "",
 			Code:           code,
 			Message:        message,
-			Param:          "",
+			Param:          param,
 			UpstreamStatus: 0,
 			Diagnostics:    nil,
 			Quota:          nil,

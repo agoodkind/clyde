@@ -50,7 +50,7 @@ func TestCodexProviderAdapterErrorMapsContextWindowError(t *testing.T) {
 		t.Fatalf("adapter error=%+v", aerr)
 	}
 
-	if aerr.Message != "This model's maximum context length was exceeded. Please reduce the length of the messages." {
+	if aerr.Message != "Your input exceeds the context window of this model. Please adjust your input and try again." {
 		t.Fatalf("message=%q", aerr.Message)
 	}
 

@@ -219,6 +219,39 @@ func TestAntigravityQuotaExhaustion(t *testing.T) {
 	}
 }
 
+func TestAntigravityContextLengthExceededByListener(t *testing.T) {
+	const providerMessage = "The input token count exceeds the maximum number of tokens allowed (1048576)."
+	const failure = `{"error":{"code":400,"message":"` + providerMessage + `","status":"INVALID_ARGUMENT"}}`
+	srv := newAntigravityRoutingServer(
+		t,
+		http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = io.WriteString(w, failure)
+		}),
+	)
+
+	for _, tc := range []struct {
+		path string
+		body string
+	}{
+		{path: "/v1/responses", body: `{"model":"gemini-fixture","input":"hello","stream":true}`},
+		{
+			path: "/v1/chat/completions",
+			body: `{"model":"gemini-fixture","messages":[{"role":"user","content":"hello"}]}`,
+		},
+	} {
+		for _, listener := range []string{"openai", "cursor"} {
+			status, response := serveOpenAIJSON(t, srv, tc.path, listener, tc.body)
+			got := response.Error
+			if status != http.StatusBadRequest || got.Type != "invalid_request_error" ||
+				got.Code != "context_length_exceeded" || got.Param != "messages" ||
+				got.Message != providerMessage {
+				t.Fatalf("%s/%s status = %d, error = %+v", tc.path, listener, status, got)
+			}
+		}
+	}
+}
+
 func TestAntigravityResponsesWithoutResetTime(t *testing.T) {
 	for _, test := range []struct {
 		name, detail, wantType, wantCode string

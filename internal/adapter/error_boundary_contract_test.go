@@ -426,6 +426,37 @@ func TestErrorBoundaryStreamErrorEmitsSingleFrameThenDone(t *testing.T) {
 	}
 }
 
+func TestAnthropicContextLengthExceededByListener(t *testing.T) {
+	t.Parallel()
+	srv, _ := newLoggingServer(t, config.LoggingConfig{})
+	const providerMessage = "prompt is too long: 210000 tokens > 200000 maximum"
+	upstream := &anthropic.UpstreamError{
+		Status:          http.StatusBadRequest,
+		ErrorType:       anthropic.ErrorKindInvalidRequest,
+		Message:         providerMessage,
+		OriginalMessage: `{"type":"error","error":{"type":"invalid_request_error","message":"` + providerMessage + `"}}`,
+	}
+
+	for _, listener := range []string{"openai", "cursor"} {
+		aerr := anthropicProviderAdapterError(upstream)
+		req := httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader("{}"))
+		req = req.WithContext(context.WithValue(req.Context(), ingressLabelKey{}, listener))
+		rec := httptest.NewRecorder()
+		srv.writeShapedError(rec, req, aerr)
+
+		var out adapteropenai.ErrorResponse
+		if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+			t.Fatalf("%s unmarshal: %v body=%s", listener, err, rec.Body.String())
+		}
+
+		if rec.Code != http.StatusBadRequest || out.Error.Type != "invalid_request_error" ||
+			out.Error.Code != "context_length_exceeded" || out.Error.Param != "messages" ||
+			out.Error.Message != providerMessage {
+			t.Fatalf("%s status = %d, error = %+v", listener, rec.Code, out.Error)
+		}
+	}
+}
+
 // fakeFlushingRecorder implements http.Flusher on top of
 // httptest.ResponseRecorder so SSEWriter can commit headers.
 type fakeFlushingRecorder struct {

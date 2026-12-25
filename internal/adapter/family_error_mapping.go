@@ -18,13 +18,17 @@ import (
 type upstreamCodeClass = errcontract.UpstreamCodeClass
 
 const (
-	upstreamClassRateLimit       = errcontract.UpstreamClassRateLimit
-	upstreamClassAuth            = errcontract.UpstreamClassAuth
-	upstreamClassInvalidRequest  = errcontract.UpstreamClassInvalidRequest
-	upstreamClassSchemaViolation = errcontract.UpstreamClassSchemaViolation
-	upstreamClassServerError     = errcontract.UpstreamClassServerError
-	upstreamClassNetworkError    = errcontract.UpstreamClassNetworkError
-	upstreamClassUnknown         = errcontract.UpstreamClassUnknown
+	upstreamClassRateLimit             = errcontract.UpstreamClassRateLimit
+	upstreamClassQuotaExhausted        = errcontract.UpstreamClassQuotaExhausted
+	upstreamClassAuth                  = errcontract.UpstreamClassAuth
+	upstreamClassInvalidRequest        = errcontract.UpstreamClassInvalidRequest
+	upstreamClassContextLengthExceeded = errcontract.UpstreamClassContextLengthExceeded
+	upstreamClassModelNotSupported     = errcontract.UpstreamClassModelNotSupported
+	upstreamClassPolicyRejected        = errcontract.UpstreamClassPolicyRejected
+	upstreamClassSchemaViolation       = errcontract.UpstreamClassSchemaViolation
+	upstreamClassServerError           = errcontract.UpstreamClassServerError
+	upstreamClassNetworkError          = errcontract.UpstreamClassNetworkError
+	upstreamClassUnknown               = errcontract.UpstreamClassUnknown
 )
 
 // boundaryRegistry holds the typed, per-family registries the boundary
@@ -179,7 +183,7 @@ func mapUpstreamForFamily(
 
 	mapping := mapper.Map(provider, upstreamStatus, codeClass, upstreamCode, upstreamMessage)
 
-	return adapterErrorFromMapping(family, provider, upstreamStatus, mapping)
+	return adapterErrorFromMapping(family, provider, upstreamStatus, codeClass, mapping)
 }
 
 // Keep the original diagnostics separate from the compatibility message.
@@ -212,10 +216,16 @@ func adapterErrorFromMapping(
 	_ adapterRouteFamily,
 	provider string,
 	upstreamStatus int,
+	codeClass upstreamCodeClass,
 	mapping errcontract.UpstreamMapping,
 ) *adapterError {
+	class := classForMappedCode(mapping.Info.Code)
+	if codeClass == upstreamClassQuotaExhausted {
+		class = adapterErrorUpstreamQuotaExhausted
+	}
+
 	return &adapterError{
-		Class:             classForMappedCode(mapping.Info.Code),
+		Class:             class,
 		Original:          nil,
 		HTTPStatus:        mapping.HTTPStatus,
 		Message:           mapping.Info.Message,
@@ -267,14 +277,18 @@ func upstreamCatchAllAdapterError(
 // class dimension. The mapping is informational only; HTTPStatus and
 // envelope fields come straight from the mapper.
 var adapterErrorClassByMappedCode = map[string]adapterErrorClass{
-	"upstream_rate_limited":      adapterErrorUpstreamRateLimited,
-	"upstream_auth_failed":       adapterErrorUpstreamAuthFailed,
-	"upstream_malformed_request": adapterErrorUpstreamSchemaViolation,
-	"upstream_network_error":     adapterErrorUpstreamNetworkError,
-	"upstream_unavailable":       adapterErrorUpstreamUnavailable,
-	"invalid_request":            adapterErrorInvalidRequest,
-	"rate_limit_exceeded":        adapterErrorRateLimited,
-	"upstream_failed":            adapterErrorUpstreamFailed,
+	string(adapterErrorUpstreamRateLimited): adapterErrorUpstreamRateLimited,
+	"upstream_quota_exhausted":              adapterErrorUpstreamQuotaExhausted,
+	"upstream_policy_rejected":              adapterErrorUpstreamPolicyRejected,
+	"upstream_auth_failed":                  adapterErrorUpstreamAuthFailed,
+	"upstream_malformed_request":            adapterErrorUpstreamSchemaViolation,
+	"upstream_network_error":                adapterErrorUpstreamNetworkError,
+	"upstream_unavailable":                  adapterErrorUpstreamUnavailable,
+	"context_length_exceeded":               adapterErrorContextLengthExceeded,
+	"model_not_supported":                   adapterErrorModelNotSupported,
+	"invalid_request":                       adapterErrorInvalidRequest,
+	"rate_limit_exceeded":                   adapterErrorRateLimited,
+	"upstream_failed":                       adapterErrorUpstreamFailed,
 }
 
 // classForMappedCode picks an adapterErrorClass from the mapper's
@@ -403,6 +417,8 @@ func applyFamilyShape(family adapterRouteFamily, aerr *adapterError) *adapterErr
 var documentedStatusByClass = map[adapterErrorClass]int{
 	adapterErrorModelNotFound:           http.StatusNotFound,
 	adapterErrorUpstreamRateLimited:     http.StatusTooManyRequests,
+	adapterErrorUpstreamQuotaExhausted:  http.StatusTooManyRequests,
+	adapterErrorUpstreamPolicyRejected:  http.StatusBadRequest,
 	adapterErrorUpstreamAuthFailed:      http.StatusUnauthorized,
 	adapterErrorUpstreamSchemaViolation: http.StatusBadRequest,
 	adapterErrorUpstreamNetworkError:    http.StatusBadGateway,
@@ -422,11 +438,11 @@ func applyDocumentedShape(aerr *adapterError) *adapterError {
 			aerr.Message = original.Message
 		}
 
-		if original.Code != "" {
+		if original.Code != "" && !hasCanonicalSemanticCode(aerr.Class) {
 			aerr.Code = original.Code
 		}
 
-		if original.Param != "" {
+		if original.Param != "" && !hasCanonicalSemanticCode(aerr.Class) {
 			aerr.Param = original.Param
 		}
 	}
@@ -452,6 +468,13 @@ func documentedUpstreamStatus(aerr *adapterError) int {
 	return 0
 }
 
+func hasCanonicalSemanticCode(class adapterErrorClass) bool {
+	return class == adapterErrorContextLengthExceeded ||
+		class == adapterErrorModelNotSupported ||
+		class == adapterErrorUpstreamPolicyRejected ||
+		class == adapterErrorUpstreamQuotaExhausted
+}
+
 // Local rejections and upstream invalid requests share the invalid_request
 // class. adapterErrorFromUpstream treats an invalid_request error with a
 // nonzero UpstreamStatus as an upstream error.
@@ -460,5 +483,5 @@ func adapterErrorFromUpstream(aerr *adapterError) bool {
 		return true
 	}
 
-	return aerr.Class == adapterErrorInvalidRequest && aerr.UpstreamStatus > 0
+	return aerr.UpstreamStatus >= http.StatusBadRequest
 }
