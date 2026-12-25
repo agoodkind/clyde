@@ -58,6 +58,7 @@ type content struct {
 
 type part struct {
 	Text             *string           `json:"text,omitempty"`
+	Thought          bool              `json:"thought,omitempty"`
 	InlineData       *inlineData       `json:"inlineData,omitempty"`
 	FunctionCall     *functionCall     `json:"functionCall,omitempty"`
 	FunctionResponse *functionResponse `json:"functionResponse,omitempty"`

@@ -36,7 +36,7 @@ func mapChoice(raw json.RawMessage) (*toolConfig, error) {
 	if json.Unmarshal(raw, &value) == nil {
 		switch value {
 		case toolChoiceAuto:
-			selection.Mode = "AUTO"
+			return nil, nil
 		case toolChoiceRequired:
 			selection.Mode = callingModeAny
 		case toolChoiceNone:
@@ -81,6 +81,10 @@ func mapChoice(raw json.RawMessage) (*toolConfig, error) {
 func mapGeneration(request resolver.ResolvedRequest, includeThoughts bool) (generationConfig, error) {
 	input := request.OpenAI
 	maxTokens := cmp.Or(input.MaxOutputTokens, input.MaxComplTokens, input.MaxTokens)
+	if maxTokens == nil && request.MaxOutputTokens > 0 {
+		maxTokens = &request.MaxOutputTokens
+	}
+
 	if request.HasEffortOutputLimit && (maxTokens == nil || *maxTokens > request.MaxOutputTokens) {
 		maxTokens = &request.MaxOutputTokens
 	}

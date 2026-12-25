@@ -176,8 +176,21 @@ func TestAntigravityDriftShapeCapturesNestedLabelsAndFeatureMetadata(t *testing.
 	}
 
 	store := openTestCaptureStore(t)
+
+	// Simulate a pre-upgrade drift_shapes row with the same fingerprint but
+	// without sub_keys or model_enum/trajectory_source, then verify InsertShape
+	// upgrades it in place on conflict.
+	legacyShape := shape
+	legacyShape.RequestBody = []byte(
+		`{"mode":"filtered_inline","body_type":"json_object","keys":["model","project","request","requestId","requestType","userAgent"]}`,
+	)
+	legacyShape.RequestFeatures = []byte(`{"model_id":"gemini-4-neon-medium"}`)
+	if err := store.InsertShape(context.Background(), legacyShape); err != nil {
+		t.Fatalf("InsertShape(legacy): %v", err)
+	}
+
 	if err := store.InsertShape(context.Background(), shape); err != nil {
-		t.Fatalf("InsertShape: %v", err)
+		t.Fatalf("InsertShape(upgraded): %v", err)
 	}
 
 	outcome, err := RefreshBaseline(

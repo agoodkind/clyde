@@ -18,6 +18,12 @@ type jsonSchemaNode struct {
 	Items       json.RawMessage            `json:"items,omitempty"`
 	AnyOf       []json.RawMessage          `json:"anyOf,omitempty"`
 	OneOf       []json.RawMessage          `json:"oneOf,omitempty"`
+	MinItems    *int                       `json:"minItems,omitempty"`
+	MaxItems    *int                       `json:"maxItems,omitempty"`
+	MinLength   *int                       `json:"minLength,omitempty"`
+	MaxLength   *int                       `json:"maxLength,omitempty"`
+	Minimum     *float64                   `json:"minimum,omitempty"`
+	Maximum     *float64                   `json:"maximum,omitempty"`
 }
 
 type openAPISchemaNode struct {
@@ -31,6 +37,12 @@ type openAPISchemaNode struct {
 	Required    []string                      `json:"required,omitempty"`
 	Items       *openAPISchemaNode            `json:"items,omitempty"`
 	AnyOf       []*openAPISchemaNode          `json:"anyOf,omitempty"`
+	MinItems    *int                          `json:"minItems,omitempty"`
+	MaxItems    *int                          `json:"maxItems,omitempty"`
+	MinLength   *int                          `json:"minLength,omitempty"`
+	MaxLength   *int                          `json:"maxLength,omitempty"`
+	Minimum     *float64                      `json:"minimum,omitempty"`
+	Maximum     *float64                      `json:"maximum,omitempty"`
 }
 
 // convertJSONSchemaToOpenAPI translates a JSON Schema tool parameter object
@@ -77,6 +89,12 @@ func parseOpenAPISchemaNode(raw json.RawMessage) *openAPISchemaNode {
 		Required:    copyStringSlice(src.Required),
 		Items:       parseOpenAPISchemaNode(src.Items),
 		AnyOf:       nil,
+		MinItems:    src.MinItems,
+		MaxItems:    src.MaxItems,
+		MinLength:   src.MinLength,
+		MaxLength:   src.MaxLength,
+		Minimum:     src.Minimum,
+		Maximum:     src.Maximum,
 	}
 
 	if len(src.Properties) > 0 {
@@ -129,23 +147,7 @@ func applySchemaVariants(out *openAPISchemaNode, variants []json.RawMessage) {
 	}
 
 	if len(nonNull) == 1 && out.Type == "" && len(out.Properties) == 0 && out.Items == nil {
-		single := nonNull[0]
-		out.Type = single.Type
-		out.Format = firstNonEmpty(out.Format, single.Format)
-		out.Title = firstNonEmpty(out.Title, single.Title)
-		out.Description = firstNonEmpty(out.Description, single.Description)
-		out.Nullable = out.Nullable || single.Nullable
-		if len(out.Enum) == 0 {
-			out.Enum = single.Enum
-		}
-
-		out.Properties = single.Properties
-		if len(out.Required) == 0 {
-			out.Required = single.Required
-		}
-
-		out.Items = single.Items
-		out.AnyOf = single.AnyOf
+		mergeSingleSchemaVariant(out, nonNull[0])
 
 		return
 	}
@@ -153,6 +155,47 @@ func applySchemaVariants(out *openAPISchemaNode, variants []json.RawMessage) {
 	if len(nonNull) > 0 {
 		out.AnyOf = nonNull
 	}
+}
+
+func mergeSingleSchemaVariant(out *openAPISchemaNode, single *openAPISchemaNode) {
+	out.Type = single.Type
+	out.Format = firstNonEmpty(out.Format, single.Format)
+	out.Title = firstNonEmpty(out.Title, single.Title)
+	out.Description = firstNonEmpty(out.Description, single.Description)
+	out.Nullable = out.Nullable || single.Nullable
+	if len(out.Enum) == 0 {
+		out.Enum = single.Enum
+	}
+
+	out.Properties = single.Properties
+	if len(out.Required) == 0 {
+		out.Required = single.Required
+	}
+
+	out.Items = single.Items
+	out.AnyOf = single.AnyOf
+	out.MinItems = firstNonNilInt(out.MinItems, single.MinItems)
+	out.MaxItems = firstNonNilInt(out.MaxItems, single.MaxItems)
+	out.MinLength = firstNonNilInt(out.MinLength, single.MinLength)
+	out.MaxLength = firstNonNilInt(out.MaxLength, single.MaxLength)
+	out.Minimum = firstNonNilFloat(out.Minimum, single.Minimum)
+	out.Maximum = firstNonNilFloat(out.Maximum, single.Maximum)
+}
+
+func firstNonNilInt(primary *int, fallback *int) *int {
+	if primary != nil {
+		return primary
+	}
+
+	return fallback
+}
+
+func firstNonNilFloat(primary *float64, fallback *float64) *float64 {
+	if primary != nil {
+		return primary
+	}
+
+	return fallback
 }
 
 func isNullSchemaVariant(raw json.RawMessage) bool {
