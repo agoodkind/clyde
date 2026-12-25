@@ -225,8 +225,10 @@ func (p *Provider) Execute(
 		return result, err
 	}
 
+	envelopeConversationID := conversationID
 	sessionID := conversationID
 	if identity.HasRequestLabels {
+		envelopeConversationID = cliUUID(conversationID)
 		sessionID = cliSessionID(conversationID)
 	}
 
@@ -235,7 +237,7 @@ func (p *Provider) Execute(
 		EnvelopeMetadata{
 			Model:          request.Model,
 			Project:        project,
-			ConversationID: conversationID,
+			ConversationID: envelopeConversationID,
 			SessionID:      sessionID,
 			UnixMillis:     p.now().UnixMilli(),
 			UUID:           "",
@@ -420,11 +422,16 @@ func buildLabelsFromIdentity(
 		return nil
 	}
 
+	normalizedExecID := strings.TrimSpace(executionID)
+	if normalizedExecID != "" {
+		normalizedExecID = cliUUID(normalizedExecID)
+	}
+
 	return &CodeAssistLabels{
 		CascadeID:              "",
 		RootCascadeID:          "",
 		TrajectoryID:           "",
-		LastExecutionID:        strings.TrimSpace(executionID),
+		LastExecutionID:        normalizedExecID,
 		LastStepIndex:          "",
 		RequestID:              "",
 		ModelEnum:              identity.ModelEnums[strings.TrimSpace(model)],

@@ -92,7 +92,7 @@ type tool struct {
 type declaration struct {
 	Name        string          `json:"name"`
 	Description string          `json:"description,omitempty"`
-	Parameters  json.RawMessage `json:"parametersJsonSchema,omitempty"` // Caller-defined JSON Schema.
+	Parameters  json.RawMessage `json:"parameters,omitempty"` // Gemini OpenAPI tool schema.
 }
 
 type toolConfig struct {

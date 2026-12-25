@@ -55,16 +55,12 @@ func ClientUserAgent(version string) string {
 }
 
 type codeAssistClientMetadata struct {
-	IDEType    string `json:"ideType"`
-	Platform   string `json:"platform"`
-	PluginType string `json:"pluginType"`
+	IDEType string `json:"ideType"`
 }
 
 func defaultCodeAssistMetadata() codeAssistClientMetadata {
 	return codeAssistClientMetadata{
-		IDEType:    "ANTIGRAVITY",
-		Platform:   "PLATFORM_UNSPECIFIED",
-		PluginType: "GEMINI",
+		IDEType: "ANTIGRAVITY",
 	}
 }
 

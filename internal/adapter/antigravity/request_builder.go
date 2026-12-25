@@ -93,6 +93,7 @@ func BuildGenerateContent(
 	ensureFunctionCallSignatures(result.Contents)
 
 	if len(system.Parts) > 0 {
+		system.Role = roleUser
 		result.SystemInstruction = &system
 	}
 
@@ -108,7 +109,7 @@ func BuildGenerateContent(
 			declaration{
 				Name:        input.Function.Name,
 				Description: input.Function.Description,
-				Parameters:  input.Function.Parameters,
+				Parameters:  convertJSONSchemaToOpenAPI(input.Function.Parameters),
 			},
 		)
 	}

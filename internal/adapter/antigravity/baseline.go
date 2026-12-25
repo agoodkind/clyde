@@ -66,6 +66,7 @@ type WireIdentity struct {
 	ClientMetadata     string
 	GoogUserProject    string
 	AicodeAccountTrack string
+	ExtraHeaders       map[string]string
 	ContentEncoding    string
 	BodyFields         []string
 	BodyFieldsRequired []string
@@ -309,12 +310,66 @@ func projectAntigravityIdentity(shape mitm.FlavorShape) WireIdentity {
 		ClientMetadata:     constantHeaderValue(shape, wireHeaderClientMetadata),
 		GoogUserProject:    constantHeaderValue(shape, wireHeaderGoogUserProject),
 		AicodeAccountTrack: constantHeaderValue(shape, wireHeaderAicodeAccountTrack),
+		ExtraHeaders:       learnedExtraHeaders(shape),
 		ContentEncoding:    constantHeaderValue(shape, wireHeaderContentEncoding),
 		BodyFields:         copyStringSlice(shape.Signature.BodyKeys),
 		BodyFieldsRequired: requiredBodyFields(shape),
 		HasRequestLabels:   hasLabels,
 		TrajectorySource:   trajectorySource,
 		ModelEnums:         modelEnums,
+	}
+}
+
+func learnedExtraHeaders(shape mitm.FlavorShape) map[string]string {
+	var out map[string]string
+
+	for _, header := range shape.Headers {
+		if header.Classification != mitm.HeaderClassConstant ||
+			header.Volatile ||
+			len(header.ObservedValues) != 1 {
+			continue
+		}
+
+		lower := strings.ToLower(strings.TrimSpace(header.Name))
+		if isReservedOrExplicitWireHeader(lower) {
+			continue
+		}
+
+		value := strings.TrimSpace(header.ObservedValues[0])
+		if value == "" || value == "<redacted>" {
+			continue
+		}
+
+		if out == nil {
+			out = make(map[string]string)
+		}
+
+		out[http.CanonicalHeaderKey(lower)] = value
+	}
+
+	return out
+}
+
+func isReservedOrExplicitWireHeader(lower string) bool {
+	switch lower {
+	case "",
+		"authorization",
+		"cookie",
+		"host",
+		"connection",
+		"content-type",
+		"content-length",
+		"accept-encoding",
+		"transfer-encoding",
+		wireHeaderUserAgent,
+		wireHeaderGoogAPIClient,
+		wireHeaderClientMetadata,
+		wireHeaderGoogUserProject,
+		wireHeaderAicodeAccountTrack,
+		wireHeaderContentEncoding:
+		return true
+	default:
+		return false
 	}
 }
 
@@ -536,6 +591,12 @@ func mergeWireIdentityHeaders(
 
 	if identity.AicodeAccountTrack != "" {
 		headers.Set(outboundAicodeAccountTrack, identity.AicodeAccountTrack)
+	}
+
+	for name, value := range identity.ExtraHeaders {
+		if trimmed := strings.TrimSpace(value); trimmed != "" {
+			headers.Set(name, trimmed)
+		}
 	}
 
 	return headers

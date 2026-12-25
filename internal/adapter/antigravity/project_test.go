@@ -42,8 +42,8 @@ func TestProjectManagerDiscoversAndCachesByFingerprint(t *testing.T) {
 			}
 
 			if body.Metadata.IDEType != "ANTIGRAVITY" ||
-				body.Metadata.Platform != "PLATFORM_UNSPECIFIED" ||
-				body.Metadata.PluginType != "GEMINI" {
+				body.Metadata.Platform != "" ||
+				body.Metadata.PluginType != "" {
 				t.Errorf("metadata = %+v", body.Metadata)
 			}
 

@@ -125,6 +125,69 @@ func cliSessionID(conversationID string) string {
 	return strconv.FormatInt(value, 10)
 }
 
+// cliUUID normalizes an identifier into a canonical lowercase UUID string.
+// Valid hyphenated UUIDs pass through unchanged; other identifiers map
+// deterministically to a version-4-shaped UUID derived from SHA-256.
+func cliUUID(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if isCanonicalUUID(trimmed) {
+		return strings.ToLower(trimmed)
+	}
+
+	sum := sha256.Sum256([]byte(trimmed))
+	const (
+		uuidVersionMask  = 0x0f
+		uuidVersion4Bits = 0x40
+		uuidVariantMask  = 0x3f
+		uuidVariantBits  = 0x80
+	)
+
+	sum[6] = (sum[6] & uuidVersionMask) | uuidVersion4Bits
+	sum[8] = (sum[8] & uuidVariantMask) | uuidVariantBits
+
+	return fmt.Sprintf(
+		"%08x-%04x-%04x-%04x-%012x",
+		sum[0:4],
+		sum[4:6],
+		sum[6:8],
+		sum[8:10],
+		sum[10:16],
+	)
+}
+
+func isCanonicalUUID(value string) bool {
+	const (
+		uuidLen      = 36
+		uuidDashPos1 = 8
+		uuidDashPos2 = 13
+		uuidDashPos3 = 18
+		uuidDashPos4 = 23
+	)
+
+	if len(value) != uuidLen {
+		return false
+	}
+
+	for idx := range len(value) {
+		char := value[idx]
+		switch idx {
+		case uuidDashPos1, uuidDashPos2, uuidDashPos3, uuidDashPos4:
+			if char != '-' {
+				return false
+			}
+		default:
+			isDigit := char >= '0' && char <= '9'
+			isLower := char >= 'a' && char <= 'f'
+			isUpper := char >= 'A' && char <= 'F'
+			if !isDigit && !isLower && !isUpper {
+				return false
+			}
+		}
+	}
+
+	return true
+}
+
 func newRequestID(metadata EnvelopeMetadata) string {
 	requestUUID := metadata.UUID
 	if requestUUID == "" {

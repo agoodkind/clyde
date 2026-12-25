@@ -569,6 +569,7 @@ func TestProviderExecuteAppliesCLIBaselineHeadersGzipAndLabels(t *testing.T) {
 
 	var gotUserAgent string
 	var gotAccountTrack string
+	var gotCustomHeader string
 	var gotContentEncoding string
 	var gotEnvelope CodeAssistEnvelope
 
@@ -588,6 +589,7 @@ func TestProviderExecuteAppliesCLIBaselineHeadersGzipAndLabels(t *testing.T) {
 			case streamGenerateContentPath:
 				gotUserAgent = r.Header.Get(headerUserAgent)
 				gotAccountTrack = r.Header.Get(outboundAicodeAccountTrack)
+				gotCustomHeader = r.Header.Get("X-Aicode-Future-Header")
 				gotContentEncoding = r.Header.Get(outboundContentEncoding)
 
 				var reader io.Reader = r.Body
@@ -652,6 +654,12 @@ func TestProviderExecuteAppliesCLIBaselineHeadersGzipAndLabels(t *testing.T) {
 						Classification: mitm.HeaderClassConstant,
 						Presence:       mitm.HeaderPresenceRequired,
 						ObservedValues: []string{accountTrack},
+					},
+					{
+						Name:           "x-aicode-future-header",
+						Classification: mitm.HeaderClassConstant,
+						Presence:       mitm.HeaderPresenceRequired,
+						ObservedValues: []string{"learned-value"},
 					},
 					{
 						Name:           "content-encoding",
@@ -774,6 +782,10 @@ func TestProviderExecuteAppliesCLIBaselineHeadersGzipAndLabels(t *testing.T) {
 		t.Fatalf("X-Aicode-Account-Track = %q, want %q", gotAccountTrack, accountTrack)
 	}
 
+	if gotCustomHeader != "learned-value" {
+		t.Fatalf("X-Aicode-Future-Header = %q, want learned-value", gotCustomHeader)
+	}
+
 	if gotContentEncoding != contentEncodingGzip {
 		t.Fatalf("Content-Encoding = %q, want %q", gotContentEncoding, contentEncodingGzip)
 	}
@@ -783,17 +795,21 @@ func TestProviderExecuteAppliesCLIBaselineHeadersGzipAndLabels(t *testing.T) {
 		t.Fatalf("envelope.Request.Labels is nil, want populated CLI labels")
 	}
 
-	if labels.CascadeID != conversation || labels.RootCascadeID != conversation {
+	wantCascadeUUID := cliUUID(conversation)
+	if !isCanonicalUUID(labels.CascadeID) ||
+		labels.CascadeID != wantCascadeUUID ||
+		labels.RootCascadeID != wantCascadeUUID {
 		t.Fatalf(
-			"CascadeID/RootCascadeID = (%q, %q), want %q",
+			"CascadeID/RootCascadeID = (%q, %q), want UUID %q",
 			labels.CascadeID,
 			labels.RootCascadeID,
-			conversation,
+			wantCascadeUUID,
 		)
 	}
 
-	if labels.LastExecutionID != executionID {
-		t.Fatalf("LastExecutionID = %q, want %q", labels.LastExecutionID, executionID)
+	wantExecUUID := cliUUID(executionID)
+	if !isCanonicalUUID(labels.LastExecutionID) || labels.LastExecutionID != wantExecUUID {
+		t.Fatalf("LastExecutionID = %q, want UUID %q", labels.LastExecutionID, wantExecUUID)
 	}
 
 	if labels.LastStepIndex != "1" {
