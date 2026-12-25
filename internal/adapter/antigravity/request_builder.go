@@ -52,6 +52,14 @@ func textPart(value string) part {
 	return item
 }
 
+func thoughtPart(value string) part {
+	var item part
+	item.Text = &value
+	item.Thought = true
+
+	return item
+}
+
 // BuildGenerateContent builds a Gemini request from a resolved chat request.
 //
 // It preserves tool call identities and maps catalog thinking controls.
@@ -204,6 +212,7 @@ func mapMessage(
 			result.Parts,
 			part{
 				Text:             nil,
+				Thought:          false,
 				InlineData:       nil,
 				FunctionCall:     &functionCall{Name: call.Function.Name, ID: call.ID, Args: args},
 				FunctionResponse: nil,
@@ -298,6 +307,7 @@ func mapToolMessage(
 func functionResponsePart(response *functionResponse) part {
 	return part{
 		Text:             nil,
+		Thought:          false,
 		InlineData:       nil,
 		FunctionCall:     nil,
 		FunctionResponse: response,
@@ -308,6 +318,7 @@ func functionResponsePart(response *functionResponse) part {
 func inlineDataPart(image *inlineData) part {
 	return part{
 		Text:             nil,
+		Thought:          false,
 		InlineData:       image,
 		FunctionCall:     nil,
 		FunctionResponse: nil,
@@ -354,10 +365,19 @@ func appendReplayParts(
 
 	for _, saved := range message.ReplayParts {
 		switch saved.Kind {
-		case render.SyntheticKindText, render.SyntheticKindThinking:
+		case render.SyntheticKindText:
 			replayedContent = true
 			if saved.Body != "" {
 				result.Parts = append(result.Parts, textPart(saved.Body))
+			}
+		case render.SyntheticKindThinking:
+			replayedContent = true
+			if saved.Body != "" {
+				if saved.Origin == render.OriginAntigravity {
+					result.Parts = append(result.Parts, thoughtPart(saved.Body))
+				} else {
+					result.Parts = append(result.Parts, textPart(saved.Body))
+				}
 			}
 		case render.SyntheticToolSignature:
 			if saved.Origin == render.OriginAntigravity && saved.Ref != "" {
