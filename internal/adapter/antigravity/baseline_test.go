@@ -812,8 +812,13 @@ func TestProviderExecuteAppliesCLIBaselineHeadersGzipAndLabels(t *testing.T) {
 		t.Fatalf("LastExecutionID = %q, want UUID %q", labels.LastExecutionID, wantExecUUID)
 	}
 
-	if labels.LastStepIndex != "1" {
-		t.Fatalf("LastStepIndex = %q, want 1", labels.LastStepIndex)
+	wantTrajectoryUUID := cliUUID("trajectory:" + conversation)
+	if !isCanonicalUUID(labels.TrajectoryID) || labels.TrajectoryID != wantTrajectoryUUID {
+		t.Fatalf("TrajectoryID = %q, want UUID %q", labels.TrajectoryID, wantTrajectoryUUID)
+	}
+
+	if labels.LastStepIndex != "0" {
+		t.Fatalf("LastStepIndex = %q, want 0", labels.LastStepIndex)
 	}
 
 	if labels.ModelEnum != modelEnum {
@@ -839,6 +844,236 @@ func TestProviderExecuteAppliesCLIBaselineHeadersGzipAndLabels(t *testing.T) {
 			labels.UsedClaude,
 			labels.UsedClaudeConservative,
 			labels.UsedNonGeminiModel,
+		)
+	}
+}
+
+func TestProviderFetchesModelEnumAndKeepsTrajectoryStableAcrossTurns(t *testing.T) {
+	const (
+		cliUA        = "antigravity/cli/1.6.4 (aidev_client; os_type=darwin; arch=arm64; cl=1051926885; auth_method=consumer)"
+		trajSource   = "CORTEX_TRAJECTORY_SOURCE_CLI"
+		claudeModel  = "claude-sonnet-5-5-high"
+		claudeEnum   = "MODEL_PLACEHOLDER_M405"
+		conversation = "conv-stable-trajectory"
+	)
+
+	var (
+		modelFetchCount int
+		envelopes       []CodeAssistEnvelope
+	)
+
+	server := httptest.NewTLSServer(
+		http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/v1internal:fetchAvailableModels":
+				modelFetchCount++
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = io.WriteString(
+					w,
+					`{"models":{"`+claudeModel+`":{"model":"`+claudeEnum+`"}}}`,
+				)
+			case "/v1internal:streamGenerateContent":
+				reader := io.Reader(r.Body)
+				if r.Header.Get(outboundContentEncoding) == contentEncodingGzip {
+					gzReader, err := gzip.NewReader(r.Body)
+					if err != nil {
+						t.Errorf("open gzip body: %v", err)
+
+						return
+					}
+					defer gzReader.Close()
+
+					reader = gzReader
+				}
+
+				var env CodeAssistEnvelope
+				if err := json.NewDecoder(reader).Decode(&env); err != nil {
+					t.Errorf("decode envelope: %v", err)
+
+					return
+				}
+
+				envelopes = append(envelopes, env)
+				w.Header().Set("Content-Type", "text/event-stream")
+				_, _ = io.WriteString(
+					w,
+					"data: {\"response\":{\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"ok\"}]},\"finishReason\":\"STOP\"}]}}\n\n",
+				)
+			default:
+				t.Errorf("unexpected path %q", r.URL.Path)
+			}
+		}),
+	)
+	defer server.Close()
+
+	snap := mitm.Snapshot{
+		Upstream: mitm.Upstream{Name: "antigravity", Version: "live-1", RecordCount: 5},
+		Flavors: []mitm.FlavorShape{
+			{
+				Slug:        "antigravity-cli",
+				RecordCount: 5,
+				Signature: mitm.Signature{
+					UserAgent: cliUA,
+					BodyKeys: []string{
+						"model",
+						"project",
+						"request",
+						"requestId",
+						"requestType",
+						"userAgent",
+					},
+				},
+				Headers: []mitm.Header{
+					{
+						Name:           "user-agent",
+						Classification: mitm.HeaderClassConstant,
+						Presence:       mitm.HeaderPresenceRequired,
+						ObservedValues: []string{cliUA},
+					},
+					{
+						Name:           "content-encoding",
+						Classification: mitm.HeaderClassConstant,
+						Presence:       mitm.HeaderPresenceRequired,
+						ObservedValues: []string{"gzip"},
+					},
+				},
+				Body: mitm.Body{
+					BodyType: "json_object",
+					Fields: []mitm.Field{
+						{
+							Name: "request",
+							Kind: mitm.FieldKindObject,
+							SubFields: []mitm.Field{
+								{Name: "labels", Kind: mitm.FieldKindObject},
+							},
+						},
+					},
+				},
+				FeatureVectors: []mitm.RequestFeatures{
+					{
+						ModelID:          "gemini-4-neon-medium",
+						ModelEnum:        "MODEL_PLACEHOLDER_M533",
+						TrajectorySource: trajSource,
+					},
+				},
+			},
+		},
+	}
+
+	rawSnap, err := json.Marshal(snap)
+	if err != nil {
+		t.Fatalf("marshal snapshot: %v", err)
+	}
+
+	store, err := capture.Open(t.Context(), capture.Config{Dir: t.TempDir()}, nil)
+	if err != nil {
+		t.Fatalf("capture.Open: %v", err)
+	}
+
+	store.StartWriter(t.Context())
+	defer func() { _ = store.Close(context.Background(), "test cleanup") }()
+
+	if err := store.PutBaseline(
+		t.Context(),
+		capture.BaselineChange{
+			Upstream: "antigravity",
+			Snapshot: rawSnap,
+		},
+	); err != nil {
+		t.Fatalf("PutBaseline: %v", err)
+	}
+
+	backend, err := NewProvider(
+		provider.Deps{
+			Config: config.AdapterConfig{
+				Antigravity: config.AdapterAntigravity{
+					BaseURL: server.URL,
+					Project: "aicode-consumers",
+				},
+			},
+			Auth:       staticBaselineTokenAuth("test-token"),
+			HTTPClient: server.Client(),
+			Now:        func() time.Time { return time.Unix(1798171044, 0) },
+		},
+		WithCaptureStore(store),
+	)
+	if err != nil {
+		t.Fatalf("NewProvider: %v", err)
+	}
+
+	turn1 := resolver.ResolvedRequest{
+		Model:     claudeModel,
+		RequestID: "exec-turn-1",
+		OpenAI: openai.ChatRequest{
+			Messages: []openai.ChatMessage{{Role: "user", Content: json.RawMessage(`"turn 1"`)}},
+		},
+	}
+	turn1.Cursor.ConversationID = conversation
+	if _, err := backend.Execute(t.Context(), turn1, noopBaselineEventWriter{}); err != nil {
+		t.Fatalf("Execute turn 1: %v", err)
+	}
+
+	turn2 := resolver.ResolvedRequest{
+		Model:     claudeModel,
+		RequestID: "exec-turn-2",
+		OpenAI: openai.ChatRequest{
+			Messages: []openai.ChatMessage{
+				{Role: "user", Content: json.RawMessage(`"turn 1"`)},
+				{Role: "assistant", Content: json.RawMessage(`"ok"`)},
+				{Role: "user", Content: json.RawMessage(`"turn 2"`)},
+			},
+		},
+	}
+	turn2.Cursor.ConversationID = conversation
+	if _, err := backend.Execute(t.Context(), turn2, noopBaselineEventWriter{}); err != nil {
+		t.Fatalf("Execute turn 2: %v", err)
+	}
+
+	if modelFetchCount != 1 {
+		t.Fatalf("fetchAvailableModels calls = %d, want 1 (cached)", modelFetchCount)
+	}
+
+	if len(envelopes) != 2 {
+		t.Fatalf("captured envelopes = %d, want 2", len(envelopes))
+	}
+
+	labels1 := envelopes[0].Request.Labels
+	labels2 := envelopes[1].Request.Labels
+	if labels1 == nil || labels2 == nil {
+		t.Fatal("expected populated CLI labels on both turns")
+	}
+
+	if labels1.TrajectoryID != labels2.TrajectoryID {
+		t.Fatalf(
+			"TrajectoryID drifted across turns: %q vs %q",
+			labels1.TrajectoryID,
+			labels2.TrajectoryID,
+		)
+	}
+
+	if labels1.LastExecutionID == labels2.LastExecutionID {
+		t.Fatalf("LastExecutionID did not change across turns: %q", labels1.LastExecutionID)
+	}
+
+	if labels1.LastStepIndex != "0" || labels2.LastStepIndex != "2" {
+		t.Fatalf(
+			"LastStepIndex = (%q, %q), want (0, 2)",
+			labels1.LastStepIndex,
+			labels2.LastStepIndex,
+		)
+	}
+
+	if labels1.ModelEnum != claudeEnum || labels2.ModelEnum != claudeEnum {
+		t.Fatalf("ModelEnum = (%q, %q), want %q", labels1.ModelEnum, labels2.ModelEnum, claudeEnum)
+	}
+
+	if labels1.UsedClaude != "true" || labels1.UsedClaudeConservative != "true" ||
+		labels1.UsedNonGeminiModel != "true" {
+		t.Fatalf(
+			"Claude flags = (%q, %q, %q), want all true",
+			labels1.UsedClaude,
+			labels1.UsedClaudeConservative,
+			labels1.UsedNonGeminiModel,
 		)
 	}
 }

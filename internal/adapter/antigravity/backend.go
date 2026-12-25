@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"goodkind.io/clyde/internal/adapter/provider"
@@ -62,6 +63,7 @@ type Provider struct {
 	now               func() time.Time
 	includeThoughts   bool
 	usage             quota.Cache
+	modelEnums        modelEnumCache
 }
 
 var _ provider.Provider = (*Provider)(nil)
@@ -138,6 +140,12 @@ func NewProvider(deps provider.Deps, options ...ProviderOption) (*Provider, erro
 		now:               now,
 		includeThoughts:   settings.Reasoning.ResolvedIncludeThoughts(),
 		usage:             quota.Cache{},
+		modelEnums: modelEnumCache{
+			mu:        sync.Mutex{},
+			enums:     nil,
+			fetchedAt: time.Time{},
+			failedAt:  time.Time{},
+		},
 	}
 	instance.projects = NewProjectManager(ProjectManagerOptions{
 		HTTPClient: client.httpClient,
@@ -226,11 +234,15 @@ func (p *Provider) Execute(
 	}
 
 	envelopeConversationID := conversationID
+	trajectoryID := ""
 	sessionID := conversationID
 	if identity.HasRequestLabels {
 		envelopeConversationID = cliUUID(conversationID)
+		trajectoryID = cliUUID("trajectory:" + conversationID)
 		sessionID = cliSessionID(conversationID)
 	}
+
+	modelEnum := p.resolveModelEnum(ctx, identity, request.Model, token, fingerprint)
 
 	envelope, err := NewCodeAssistEnvelope(
 		body,
@@ -240,9 +252,14 @@ func (p *Provider) Execute(
 			ConversationID: envelopeConversationID,
 			SessionID:      sessionID,
 			UnixMillis:     p.now().UnixMilli(),
-			UUID:           "",
+			UUID:           trajectoryID,
 			Step:           len(body.Contents),
-			Labels:         buildLabelsFromIdentity(identity, request.Model, request.RequestID),
+			Labels: buildLabelsFromIdentity(
+				identity,
+				request.Model,
+				modelEnum,
+				request.RequestID,
+			),
 		},
 	)
 	if err != nil {
@@ -416,6 +433,7 @@ func (p *Provider) resolveBaselineHeadersAndIdentity(
 func buildLabelsFromIdentity(
 	identity WireIdentity,
 	model string,
+	modelEnum string,
 	executionID string,
 ) *CodeAssistLabels {
 	if !identity.HasRequestLabels {
@@ -427,6 +445,17 @@ func buildLabelsFromIdentity(
 		normalizedExecID = cliUUID(normalizedExecID)
 	}
 
+	lowerModel := strings.ToLower(strings.TrimSpace(model))
+	usedClaude := labelBoolFalse
+	if strings.HasPrefix(lowerModel, "claude-") {
+		usedClaude = labelBoolTrue
+	}
+
+	usedNonGemini := labelBoolFalse
+	if lowerModel != "" && !strings.HasPrefix(lowerModel, "gemini-") {
+		usedNonGemini = labelBoolTrue
+	}
+
 	return &CodeAssistLabels{
 		CascadeID:              "",
 		RootCascadeID:          "",
@@ -434,11 +463,11 @@ func buildLabelsFromIdentity(
 		LastExecutionID:        normalizedExecID,
 		LastStepIndex:          "",
 		RequestID:              "",
-		ModelEnum:              identity.ModelEnums[strings.TrimSpace(model)],
+		ModelEnum:              strings.TrimSpace(modelEnum),
 		TrajectorySource:       identity.TrajectorySource,
-		UsedClaude:             labelBoolFalse,
-		UsedClaudeConservative: labelBoolFalse,
-		UsedNonGeminiModel:     labelBoolFalse,
+		UsedClaude:             usedClaude,
+		UsedClaudeConservative: usedClaude,
+		UsedNonGeminiModel:     usedNonGemini,
 	}
 }
 
