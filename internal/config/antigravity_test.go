@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -155,7 +156,7 @@ include_thoughts = true
 
 	got.Reasoning.IncludeThoughts = nil
 	want.Reasoning.IncludeThoughts = nil
-	if got != want {
+	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("Antigravity config = %+v, want %+v", got, want)
 	}
 
