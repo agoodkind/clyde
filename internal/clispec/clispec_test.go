@@ -1056,12 +1056,21 @@ func TestSearchMCPHandlerMarksEngineRefusalAsToolError(t *testing.T) {
 	text := textOf(t, result)
 
 	for _, expected := range []string{
-		"InvalidArgument",
 		"conversation_search_source_refused",
 		"conversation search source refused the query",
 	} {
 		if !strings.Contains(text, expected) {
 			t.Fatalf("tool error missing %q: %q", expected, text)
+		}
+	}
+
+	for _, forbidden := range []string{
+		"rpc error:",
+		"code = ",
+		"desc = ",
+	} {
+		if strings.Contains(text, forbidden) {
+			t.Fatalf("tool error leaked raw gRPC syntax %q: %q", forbidden, text)
 		}
 	}
 

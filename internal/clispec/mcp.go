@@ -7,6 +7,8 @@ import (
 
 	"github.com/mark3labs/mcp-go/v2/mcp"
 	"github.com/mark3labs/mcp-go/v2/server"
+
+	"goodkind.io/clyde/internal/cli"
 )
 
 // Do not replace the per-parameter decoding below with
@@ -167,12 +169,12 @@ func runMCPResultOperation[I Input, P Prepared](
 	}
 
 	if runErr != nil {
-		return mcp.NewToolResultError(runErr.Error())
+		return mcp.NewToolResultError(cli.FormatUserError(runErr))
 	}
 
 	rendered, err := renderMCPResult(ctx, op.outputKind, result)
 	if err != nil {
-		return mcp.NewToolResultError(err.Error())
+		return mcp.NewToolResultError(cli.FormatUserError(err))
 	}
 
 	return rendered
@@ -194,7 +196,7 @@ func runMCPLegacyOperation[I Input, P Prepared](
 
 	text := sink.String()
 	if runErr != nil {
-		return mcp.NewToolResultError(runErr.Error())
+		return mcp.NewToolResultError(cli.FormatUserError(runErr))
 	}
 
 	return mcp.NewToolResultText(text)

@@ -5,6 +5,7 @@ import (
 
 	"goodkind.io/clyde/internal/audit"
 	"goodkind.io/clyde/internal/config"
+	"goodkind.io/clyde/internal/daemon"
 	"goodkind.io/clyde/internal/logpolicy"
 	"goodkind.io/clyde/internal/mcpserver"
 )
@@ -43,7 +44,12 @@ func mcpServeOp() Operation[mcpServeInput, mcpServePayload] {
 		mcpTaskResult:  nil,
 		Prepare:        func(in mcpServeInput) (mcpServePayload, error) { return mcpServePayload{}, nil },
 		Run: func(ctx context.Context, _ mcpServePayload, _ Surface, _ ResultSink) error {
-			srv := mcpserver.NewServer(resolveMCPAuditRotation())
+			srv := mcpserver.NewServer(
+				resolveMCPAuditRotation(),
+				mcpserver.WithToolListTransform(
+					searchBackendListTransform(daemon.AvailableSearchBackends),
+				),
+			)
 			RenderMCP(NewConversationRegistry(), srv.MCPServer())
 
 			return srv.Serve(ctx)

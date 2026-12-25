@@ -1,9 +1,13 @@
 package localbackendcli_test
 
 import (
+	"bufio"
+	"bytes"
+	"encoding/json"
 	"fmt"
 	"maps"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -65,6 +69,18 @@ func assertBackendError(t *testing.T, surface localProofSurface, backend string,
 	})
 	if err == nil || !strings.Contains(err.Error(), expected) {
 		t.Fatalf("%s backend %q error = %v, want %q", surface.name, backend, err, expected)
+	}
+
+	for _, forbidden := range []string{"rpc error:", "code = ", "desc = ", "daemon rpc:"} {
+		if strings.Contains(err.Error(), forbidden) {
+			t.Fatalf(
+				"%s backend %q error leaked raw RPC syntax %q: %v",
+				surface.name,
+				backend,
+				forbidden,
+				err,
+			)
+		}
 	}
 }
 
@@ -206,4 +222,132 @@ func TestSearchBackendCLIAndMCP(t *testing.T) {
 			}
 		},
 	)
+}
+
+type mcpToolsListResponse struct {
+	ID     int `json:"id"`
+	Result struct {
+		Tools []struct {
+			Name        string `json:"name"`
+			InputSchema struct {
+				Properties map[string]struct {
+					Description string   `json:"description"`
+					Enum        []string `json:"enum"`
+				} `json:"properties"`
+			} `json:"inputSchema"`
+		} `json:"tools"`
+	} `json:"result"`
+}
+
+func TestMCPSearchSchemaAdvertisesOnlyConfiguredBackends(t *testing.T) {
+	binaryPath := buildClydeCLI(t)
+	home := writeLocalProofHome(t)
+	localRoot := filepath.Join(t.TempDir(), "local-index")
+	settingsPath := writeSandboxSemanticSettings(
+		t,
+		fmt.Sprintf("backend = %q\nlocal_root = %q\n", "local", localRoot),
+	)
+	sandboxDaemon := startLocalProofDaemon(
+		t,
+		binaryPath,
+		home,
+		"--search-enabled",
+		"--semantic-settings",
+		settingsPath,
+	)
+
+	command := exec.CommandContext(t.Context(), binaryPath, "mcp", "serve")
+	command.Env = sandboxDaemon.environment
+
+	var stderr bytes.Buffer
+	command.Stderr = &stderr
+
+	stdin, err := command.StdinPipe()
+	if err != nil {
+		t.Fatalf("open clyde mcp serve stdin: %v", err)
+	}
+
+	stdout, err := command.StdoutPipe()
+	if err != nil {
+		t.Fatalf("open clyde mcp serve stdout: %v", err)
+	}
+
+	if err := command.Start(); err != nil {
+		t.Fatalf("start clyde mcp serve: %v", err)
+	}
+
+	const listToolsRequestID = 2
+	listToolsRequest := `{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}`
+	messages := strings.Join(
+		[]string{localProofInitializeRequest, localProofInitializedMessage, listToolsRequest},
+		"\n",
+	) + "\n"
+	if _, err := stdin.Write([]byte(messages)); err != nil {
+		t.Fatalf("write clyde mcp serve stdin: %v", err)
+	}
+
+	var decoded mcpToolsListResponse
+	foundResponse := false
+	scanner := bufio.NewScanner(stdout)
+	scanner.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
+
+	for scanner.Scan() {
+		var candidate mcpToolsListResponse
+		if err := json.Unmarshal(scanner.Bytes(), &candidate); err != nil {
+			continue
+		}
+
+		if candidate.ID == listToolsRequestID {
+			decoded = candidate
+			foundResponse = true
+
+			break
+		}
+	}
+
+	closeErr := stdin.Close()
+	waitErr := command.Wait()
+	if scanner.Err() != nil || closeErr != nil || waitErr != nil {
+		t.Fatalf(
+			"clyde mcp serve: scan=%v close=%v wait=%v\n%s",
+			scanner.Err(),
+			closeErr,
+			waitErr,
+			stderr.String(),
+		)
+	}
+
+	if !foundResponse {
+		t.Fatalf("clyde mcp serve closed stdout before answering tools/list\n%s", stderr.String())
+	}
+
+	for _, tool := range decoded.Result.Tools {
+		if tool.Name != "clyde_search" {
+			continue
+		}
+
+		backendProp, ok := tool.InputSchema.Properties["backend"]
+		if !ok {
+			t.Fatal("clyde_search schema missing backend property")
+		}
+
+		if !strings.Contains(backendProp.Description, "Search backend: local.") {
+			t.Fatalf(
+				"backend description = %q, want local-only description",
+				backendProp.Description,
+			)
+		}
+
+		if strings.Contains(backendProp.Description, "milvus") {
+			t.Fatalf("backend description must not mention milvus: %q", backendProp.Description)
+		}
+
+		if !slices.Equal(backendProp.Enum, []string{"local"}) {
+			t.Fatalf("backend enum = %v, want [local]", backendProp.Enum)
+		}
+
+		return
+	}
+
+	t.Fatal("tools/list response missing clyde_search")
 }

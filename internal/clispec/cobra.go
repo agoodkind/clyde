@@ -78,7 +78,7 @@ func (op Operation[I, P]) cobraCommand(f *cli.Factory) *cobra.Command {
 				prepared,
 			)
 			if err != nil {
-				return err
+				return sanitizeCLIError(err)
 			}
 
 			return renderCLIResult(
@@ -93,7 +93,7 @@ func (op Operation[I, P]) cobraCommand(f *cli.Factory) *cobra.Command {
 
 		sink := NewCLISink(f.IOStreams.Out)
 
-		return op.Run(cmd.Context(), prepared, SurfaceCLI, sink)
+		return sanitizeCLIError(op.Run(cmd.Context(), prepared, SurfaceCLI, sink))
 	}
 
 	for _, child := range op.Children {
@@ -115,6 +115,32 @@ func factoryCopy(f *cli.Factory) bool {
 	}
 
 	return f.Copy()
+}
+
+type sanitizedCLIError struct {
+	message string
+	cause   error
+}
+
+func (e *sanitizedCLIError) Error() string {
+	return e.message
+}
+
+func (e *sanitizedCLIError) Unwrap() error {
+	return e.cause
+}
+
+func sanitizeCLIError(err error) error {
+	if err == nil {
+		return nil
+	}
+
+	formatted := cli.FormatUserError(err)
+	if formatted == err.Error() {
+		return err
+	}
+
+	return &sanitizedCLIError{message: formatted, cause: err}
 }
 
 func outputFormatForCommand(cmd *cobra.Command) (output.Format, error) {

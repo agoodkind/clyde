@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/mark3labs/mcp-go/v2/mcp"
 	"github.com/spf13/cobra"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -395,6 +396,112 @@ func (op searchCommand) cobraCommand(f *cli.Factory) *cobra.Command {
 
 func searchCommandHasNoInput(cmd *cobra.Command, args []string) bool {
 	return len(args) == 0 && cmd.Flags().NFlag() == 0
+}
+
+func searchBackendDescription(backends []conv.SearchBackend) string {
+	if len(backends) == 0 {
+		return "Search backend. No indexed search backend is currently enabled on the daemon; omit this parameter."
+	}
+
+	names := make([]string, 0, len(backends))
+	for _, backend := range backends {
+		names = append(names, string(backend))
+	}
+
+	return "Search backend: " + strings.Join(
+		names,
+		" or ",
+	) + ". Omit to use the configured search policy."
+}
+
+func searchBackendMCPOption(backends []conv.SearchBackend) mcp.ToolOption {
+	properties := []mcp.PropertyOption{
+		mcp.Description(searchBackendDescription(backends)),
+	}
+	if len(backends) > 0 {
+		values := make([]string, 0, len(backends))
+		for _, backend := range backends {
+			values = append(values, string(backend))
+		}
+
+		properties = append(properties, mcp.Enum(values...))
+	}
+
+	return mcp.WithString("backend", properties...)
+}
+
+func searchToolForBackends(backends []conv.SearchBackend) mcp.Tool {
+	searchOperation := searchOp()
+	options := []mcp.ToolOption{mcp.WithDescription(searchOperation.mcpDescription())}
+
+	for _, arg := range searchOperation.Args {
+		properties := []mcp.PropertyOption{mcp.Description(arg.Description)}
+		if arg.Required {
+			properties = append(properties, mcp.Required())
+		}
+
+		options = append(options, mcp.WithString(arg.MCPName, properties...))
+	}
+
+	for _, param := range searchOperation.Params {
+		if param.CLIOnly {
+			continue
+		}
+
+		if param.Canonical == "backend" {
+			options = append(options, searchBackendMCPOption(backends))
+
+			continue
+		}
+
+		options = append(options, param.mcpOption())
+	}
+
+	if searchOperation.MCPTaskSupport != "" {
+		options = append(options, mcp.WithTaskSupport(searchOperation.MCPTaskSupport))
+	}
+
+	return mcp.NewTool(searchOperation.Name.MCP(), options...)
+}
+
+func searchBackendListTransform(
+	lookup func(context.Context) ([]conv.SearchBackend, error),
+) func(context.Context, []mcp.Tool) []mcp.Tool {
+	return func(ctx context.Context, tools []mcp.Tool) []mcp.Tool {
+		if lookup == nil || len(tools) <= 1 {
+			return tools
+		}
+
+		backends, err := lookup(ctx)
+		if err != nil {
+			slog.DebugContext(
+				ctx,
+				"mcp.tools_list.search_backends_unavailable",
+				"concern",
+				"mcp.server.requests",
+				"component",
+				"clispec",
+				"err",
+				err,
+			)
+
+			return tools
+		}
+
+		searchToolName := searchOp().Name.MCP()
+		updated := make([]mcp.Tool, len(tools))
+		copy(updated, tools)
+
+		for i, tool := range updated {
+			if tool.Name == searchToolName {
+				updated[i] = searchToolForBackends(backends)
+
+				break
+			}
+		}
+
+		return updated
+	}
 }
 
 // prepareSearch parses and validates the raw input into the single payload,
