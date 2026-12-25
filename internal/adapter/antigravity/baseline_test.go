@@ -586,10 +586,15 @@ func TestProviderExecuteAppliesCLIBaselineHeadersGzipAndLabels(t *testing.T) {
 
 				w.Header().Set("Content-Type", "application/json")
 				_, _ = w.Write([]byte(`{"cloudaicompanionProject":"` + projectID + `"}`))
-			case "/v1internal:fetchUserInfo":
+			case "/v1internal:fetchUserInfo",
+				"/v1internal:retrieveUserQuotaSummary",
+				"/v1internal:fetchAdminControls",
+				"/v1internal:listExperiments",
+				"/v1internal:writeTrajectoryAcls":
 				if r.Header.Get(outboundContentEncoding) != "" {
 					t.Errorf(
-						"fetchUserInfo unexpectedly set Content-Encoding=%q",
+						"%s unexpectedly set Content-Encoding=%q",
+						r.URL.Path,
 						r.Header.Get(outboundContentEncoding),
 					)
 				}
@@ -817,14 +822,18 @@ func TestProviderExecuteAppliesCLIBaselineHeadersGzipAndLabels(t *testing.T) {
 		)
 	}
 
-	wantExecUUID := cliUUID(executionID)
-	if !isCanonicalUUID(labels.LastExecutionID) || labels.LastExecutionID != wantExecUUID {
-		t.Fatalf("LastExecutionID = %q, want UUID %q", labels.LastExecutionID, wantExecUUID)
+	if labels.LastExecutionID != "" {
+		t.Fatalf("LastExecutionID = %q, want empty", labels.LastExecutionID)
 	}
 
 	wantTrajectoryUUID := cliUUID("trajectory:" + conversation)
 	if !isCanonicalUUID(labels.TrajectoryID) || labels.TrajectoryID != wantTrajectoryUUID {
 		t.Fatalf("TrajectoryID = %q, want UUID %q", labels.TrajectoryID, wantTrajectoryUUID)
+	}
+
+	wantLabelRequestID := wantTrajectoryUUID + "-0"
+	if labels.RequestID != wantLabelRequestID {
+		t.Fatalf("labels.RequestID = %q, want %q", labels.RequestID, wantLabelRequestID)
 	}
 
 	if labels.LastStepIndex != "0" {
@@ -868,9 +877,14 @@ func TestProviderFetchesModelEnumAndKeepsTrajectoryStableAcrossTurns(t *testing.
 	)
 
 	var (
-		modelFetchCount    int
-		userInfoFetchCount int
-		envelopes          []CodeAssistEnvelope
+		modelFetchCount      int
+		userInfoFetchCount   int
+		quotaSummaryCount    int
+		adminControlsCount   int
+		listExperimentsCount int
+		writeACLsCount       int
+		gotACLTrajectoryID   string
+		envelopes            []CodeAssistEnvelope
 	)
 
 	server := httptest.NewTLSServer(
@@ -878,6 +892,28 @@ func TestProviderFetchesModelEnumAndKeepsTrajectoryStableAcrossTurns(t *testing.
 			switch r.URL.Path {
 			case "/v1internal:fetchUserInfo":
 				userInfoFetchCount++
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = io.WriteString(w, `{}`)
+			case "/v1internal:retrieveUserQuotaSummary":
+				quotaSummaryCount++
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = io.WriteString(w, `{}`)
+			case "/v1internal:fetchAdminControls":
+				adminControlsCount++
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = io.WriteString(w, `{}`)
+			case "/v1internal:listExperiments":
+				listExperimentsCount++
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = io.WriteString(w, `{}`)
+			case "/v1internal:writeTrajectoryAcls":
+				writeACLsCount++
+				var req writeTrajectoryAclsRequest
+				if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+					t.Errorf("decode writeTrajectoryAcls: %v", err)
+				}
+
+				gotACLTrajectoryID = req.TrajectoryID
 				w.Header().Set("Content-Type", "application/json")
 				_, _ = io.WriteString(w, `{}`)
 			case "/v1internal:fetchAvailableModels":
@@ -1048,6 +1084,19 @@ func TestProviderFetchesModelEnumAndKeepsTrajectoryStableAcrossTurns(t *testing.
 		t.Fatalf("fetchUserInfo calls = %d, want 1 (cached)", userInfoFetchCount)
 	}
 
+	if quotaSummaryCount != 1 || adminControlsCount != 1 || listExperimentsCount != 1 {
+		t.Fatalf(
+			"startup calls = (quota=%d, admin=%d, exp=%d), want (1, 1, 1)",
+			quotaSummaryCount,
+			adminControlsCount,
+			listExperimentsCount,
+		)
+	}
+
+	if writeACLsCount != 1 {
+		t.Fatalf("writeTrajectoryAcls calls = %d, want 1 (cached per trajectory)", writeACLsCount)
+	}
+
 	if modelFetchCount != 1 {
 		t.Fatalf("fetchAvailableModels calls = %d, want 1 (cached)", modelFetchCount)
 	}
@@ -1070,8 +1119,29 @@ func TestProviderFetchesModelEnumAndKeepsTrajectoryStableAcrossTurns(t *testing.
 		)
 	}
 
-	if labels1.LastExecutionID == labels2.LastExecutionID {
-		t.Fatalf("LastExecutionID did not change across turns: %q", labels1.LastExecutionID)
+	if gotACLTrajectoryID != labels1.TrajectoryID {
+		t.Fatalf(
+			"writeTrajectoryAcls trajectoryId = %q, want %q",
+			gotACLTrajectoryID,
+			labels1.TrajectoryID,
+		)
+	}
+
+	if labels1.LastExecutionID != "" || labels2.LastExecutionID != "" {
+		t.Fatalf(
+			"LastExecutionID = (%q, %q), want empty",
+			labels1.LastExecutionID,
+			labels2.LastExecutionID,
+		)
+	}
+
+	if labels1.RequestID != labels1.TrajectoryID+"-0" ||
+		labels2.RequestID != labels2.TrajectoryID+"-1" {
+		t.Fatalf(
+			"labels.RequestID = (%q, %q), want (-0, -1) suffixes",
+			labels1.RequestID,
+			labels2.RequestID,
+		)
 	}
 
 	if labels1.LastStepIndex != "0" || labels2.LastStepIndex != "2" {

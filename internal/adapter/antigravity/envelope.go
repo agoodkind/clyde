@@ -21,6 +21,7 @@ type EnvelopeMetadata struct {
 	UnixMillis     int64
 	UUID           string
 	Step           int
+	Turn           int
 	Labels         *CodeAssistLabels
 }
 
@@ -83,16 +84,12 @@ func normalizeLabels(metadata EnvelopeMetadata) *CodeAssistLabels {
 		out.TrajectoryID = metadata.UUID
 	}
 
-	if out.LastExecutionID == "" {
-		out.LastExecutionID = metadata.UUID
-	}
-
 	if out.LastStepIndex == "" {
 		out.LastStepIndex = strconv.Itoa(max(metadata.Step-1, 0))
 	}
 
 	if out.RequestID == "" {
-		out.RequestID = fmt.Sprintf("%s-%d", out.TrajectoryID, metadata.Step)
+		out.RequestID = fmt.Sprintf("%s-%d", out.TrajectoryID, max(metadata.Turn, 0))
 	}
 
 	if out.UsedClaude == "" {
