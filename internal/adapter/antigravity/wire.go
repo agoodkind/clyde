@@ -26,11 +26,29 @@ type CodeAssistEnvelope struct {
 	Request     CodeAssistRequest `json:"request"`
 }
 
-// CodeAssistRequest adds the Code Assist session identifier to the Gemini body.
+// CodeAssistRequest adds the Code Assist session identifier and optional CLI
+// telemetry labels to the Gemini body.
 type CodeAssistRequest struct {
 	GenerateContentRequest
 
-	SessionID string `json:"sessionId"`
+	SessionID string            `json:"sessionId"`
+	Labels    *CodeAssistLabels `json:"labels,omitempty"`
+}
+
+// CodeAssistLabels stores CLI-compatible request labels inside
+// CodeAssistRequest.
+type CodeAssistLabels struct {
+	CascadeID              string `json:"cascade_id,omitempty"`
+	RootCascadeID          string `json:"root_cascade_id,omitempty"`
+	TrajectoryID           string `json:"trajectory_id,omitempty"`
+	LastExecutionID        string `json:"last_execution_id,omitempty"`
+	LastStepIndex          string `json:"last_step_index,omitempty"`
+	RequestID              string `json:"request_id,omitempty"`
+	ModelEnum              string `json:"model_enum,omitempty"`
+	TrajectorySource       string `json:"trajectory_source,omitempty"`
+	UsedClaude             string `json:"used_claude,omitempty"`
+	UsedClaudeConservative string `json:"used_claude_conservative,omitempty"`
+	UsedNonGeminiModel     string `json:"used_non_gemini_model,omitempty"`
 }
 
 type content struct {
@@ -74,7 +92,7 @@ type tool struct {
 type declaration struct {
 	Name        string          `json:"name"`
 	Description string          `json:"description,omitempty"`
-	Parameters  json.RawMessage `json:"parametersJsonSchema,omitempty"` // Caller-defined JSON Schema.
+	Parameters  json.RawMessage `json:"parameters,omitempty"` // Gemini OpenAPI tool schema.
 }
 
 type toolConfig struct {

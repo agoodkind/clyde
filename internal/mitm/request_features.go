@@ -7,11 +7,12 @@ import (
 )
 
 // RequestFeatures is the request-side feature vector used to choose a learned
-// upstream wire flavor. Flavor selection matches on model id alone, so the
-// vector carries only the model id; the request body's thinking mode, tools,
-// and structured-output shape do not gate which learned flavor is replayed.
+// upstream wire flavor and record safe non-prompt metadata such as model enum
+// and trajectory source labels.
 type RequestFeatures struct {
-	ModelID string `toml:"model_id" json:"model_id"`
+	ModelID          string `toml:"model_id"                    json:"model_id"`
+	ModelEnum        string `toml:"model_enum,omitempty"        json:"model_enum,omitempty"`
+	TrajectorySource string `toml:"trajectory_source,omitempty" json:"trajectory_source,omitempty"`
 }
 
 // CapturedRequest is the request-header and request-body subset needed for
@@ -22,7 +23,17 @@ type CapturedRequest struct {
 }
 
 type requestFeatureBody struct {
-	Model string `json:"model"`
+	Model   string                 `json:"model"`
+	Request *requestFeatureRequest `json:"request,omitempty"`
+}
+
+type requestFeatureRequest struct {
+	Labels *requestFeatureLabels `json:"labels,omitempty"`
+}
+
+type requestFeatureLabels struct {
+	ModelEnum        string `json:"model_enum,omitempty"`
+	TrajectorySource string `json:"trajectory_source,omitempty"`
 }
 
 // ExtractRequestFeatures builds the request feature vector from one captured
@@ -33,7 +44,17 @@ func ExtractRequestFeatures(request CapturedRequest) (RequestFeatures, error) {
 		return RequestFeatures{}, err
 	}
 
-	return RequestFeatures{ModelID: body.Model}, nil
+	features := RequestFeatures{
+		ModelID:          body.Model,
+		ModelEnum:        "",
+		TrajectorySource: "",
+	}
+	if body.Request != nil && body.Request.Labels != nil {
+		features.ModelEnum = body.Request.Labels.ModelEnum
+		features.TrajectorySource = body.Request.Labels.TrajectorySource
+	}
+
+	return features, nil
 }
 
 func decodeRequestFeatureBody(raw json.RawMessage) (requestFeatureBody, error) {

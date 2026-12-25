@@ -32,7 +32,8 @@ func RunPeriodicDrift(
 	}
 
 	dcfg := cfg.Drift
-	if !dcfg.Enabled || len(dcfg.Upstreams) == 0 || store == nil {
+	upstreams := effectiveDriftUpstreams(cfg)
+	if !dcfg.Enabled || len(upstreams) == 0 || store == nil {
 		return
 	}
 
@@ -63,8 +64,8 @@ func runDriftSweep(
 	cfg config.MITMConfig,
 	log *slog.Logger,
 ) {
-	dcfg := cfg.Drift
-	for upstream, entry := range dcfg.Upstreams {
+	upstreams := effectiveDriftUpstreams(cfg)
+	for upstream, entry := range upstreams {
 		select {
 		case <-ctx.Done():
 			return

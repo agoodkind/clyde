@@ -2,6 +2,7 @@ package antigravity
 
 import (
 	"bytes"
+	"compress/gzip"
 	"context"
 	"encoding/json"
 	"errors"
@@ -143,9 +144,10 @@ func (client *Client) Stream(
 }
 
 type preparedStream struct {
-	body      []byte
-	headers   http.Header
-	sessionID string
+	body        []byte
+	captureBody []byte
+	headers     http.Header
+	sessionID   string
 }
 
 func prepareStream(
@@ -158,7 +160,7 @@ func prepareStream(
 		return nil, errMissingAccessToken
 	}
 
-	body, err := json.Marshal(envelope)
+	rawBody, err := json.Marshal(envelope)
 	if err != nil {
 		slog.WarnContext(ctx, "adapter.antigravity.request_encode_failed")
 
@@ -168,10 +170,32 @@ func prepareStream(
 	outbound := make(http.Header)
 	applyOutboundHeaders(outbound, headers, accessToken)
 
+	wireBody := rawBody
+	if strings.EqualFold(outbound.Get(outboundContentEncoding), contentEncodingGzip) {
+		var buf bytes.Buffer
+		gzipWriter := gzip.NewWriter(&buf)
+		if _, writeErr := gzipWriter.Write(rawBody); writeErr != nil {
+			_ = gzipWriter.Close()
+			slog.WarnContext(ctx, "adapter.antigravity.request_compress_failed", "err", writeErr)
+
+			return nil, fmt.Errorf("compress Code Assist request: %w", writeErr)
+		}
+
+		if closeErr := gzipWriter.Close(); closeErr != nil {
+			slog.WarnContext(ctx, "adapter.antigravity.request_compress_failed", "err", closeErr)
+
+			return nil, fmt.Errorf("compress Code Assist request: %w", closeErr)
+		}
+
+		wireBody = buf.Bytes()
+		outbound.Set(outboundContentEncoding, contentEncodingGzip)
+	}
+
 	return &preparedStream{
-		body:      body,
-		headers:   outbound,
-		sessionID: envelope.Request.SessionID,
+		body:        wireBody,
+		captureBody: rawBody,
+		headers:     outbound,
+		sessionID:   envelope.Request.SessionID,
 	}, nil
 }
 
@@ -199,12 +223,17 @@ func (client *Client) streamPrepared(
 	}
 
 	if client.capture.RecordingEnabled() {
+		captureBody := prepared.captureBody
+		if len(captureBody) == 0 {
+			captureBody = prepared.body
+		}
+
 		captureCodeAssist(
 			client.capture,
 			correlation.FromContext(ctx),
 			request,
 			response,
-			prepared.body,
+			captureBody,
 			captureConcern,
 			prepared.sessionID,
 			started,

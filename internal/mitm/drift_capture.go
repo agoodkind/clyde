@@ -229,6 +229,7 @@ func buildDriftShape(
 		Mode:     summary.Mode,
 		BodyType: summary.BodyType,
 		Keys:     summary.Keys,
+		SubKeys:  summary.SubKeys,
 		Bytes:    0,
 		SHA256:   "",
 		Messages: 0,
