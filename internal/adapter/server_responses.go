@@ -153,6 +153,11 @@ func (s *Server) dispatchResponsesInput(
 	resolvedReq.Correlation = corr
 	resolvedReq.Responses = &responseRequest
 	resolvedReq.ResponsesFields = responseRequest.Fields
+	if openAIIngressSurface(ctx) == adapterresolver.IngressCursor && s.ingress != nil {
+		ctx, request, corr = s.applyResponsesCursorIdentity(ctx, request, corr, req, &resolvedReq)
+		hctx.Request = request
+		hctx.Correlation = corr
+	}
 
 	if validateErr := s.validateResponsesDispatch(
 		ctx,
@@ -757,7 +762,7 @@ func projectResponsesRequest(
 		Functions:            nil,
 		FunctionCall:         nil,
 		N:                    0,
-		User:                 "",
+		User:                 responsesString(rr.User),
 		Temperature:          rr.Temperature,
 		TopP:                 rr.TopP,
 		MaxTokens:            rr.MaxTokens,

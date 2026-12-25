@@ -60,21 +60,23 @@ reports invalid or expired measurements.
 
 Behaviors that extend or narrow the standard OpenAI contract on a generic OpenAI listener:
 
-- Clyde limits error diagnostics to the request ID, listener, log hint, available provider and model routing details, and compatibility warnings. The `x-request-id` response header identifies the same request.
-- Chat Completions and Responses default to 32 MiB per request. A positive `adapter.max_chat_request_body_bytes` limits the total bytes across all chunks. Responses also checks the decompressed size. Both listeners return HTTP 400 with `invalid_request_error` and the byte limit for oversized bodies.
-- Setting `adapter.max_chat_request_body_bytes` to zero disables the request size checks. Model context limits still apply. Large requests can exhaust memory even with incremental decoding.
-- Codex usage policy rejections return `invalid_request_error` with `code: "upstream_policy_rejected"`, a plain explanation, and the Clyde request ID.
-- Provider context-limit rejections from Codex, Anthropic, and Gemini return HTTP 400 with `error.code` set to `context_length_exceeded`, `error.param` set to `messages`, and the provider message.
-- Unsupported model rejections from Codex, Anthropic, and Gemini return `error.code` set to `model_not_supported` and `error.param` set to `model`.
-- When a provider reports quota exhaustion on `/v1/responses`, Clyde returns HTTP 429 with `error.code` set to `insufficient_quota`. Codex recognizes `error.type` as `usage_limit_reached` and stops retrying. When the provider supplies a valid reset time, Clyde includes `error.resets_at` in Unix seconds. On `/v1/chat/completions`, Clyde keeps HTTP 429 with `rate_limit_error` and omits `resets_at`.
-- Failures without an upstream HTTP status map to HTTP 429 (rate limit), 401 (authentication), 502 (network or generic failure), or 503 (unavailable backend). Upstream 5xx statuses other than 500, 502, 503, and 504 return HTTP 500.
-- Clyde returns `store: false` and rejects requests containing `previous_response_id`, `prompt`, or `conversation` with HTTP 400. Clients supply the conversation history on each request.
-- For Gemini tool calls, Clyde saves signature metadata locally. Streaming and non-streaming Responses clients return the original `function_call` items with their `function_call_output` items. Clyde does not add signatures or replay markers to the response.
-- Clyde normalizes Responses tool outputs (`function_call_output` and `custom_tool_call_output`) using the same content converter as regular messages. For Antigravity and Anthropic models that allow vision, Clyde forwards valid images inside tool results as image blocks instead of text. When a model disables vision or an image URL uses an unsupported format, Clyde logs a warning and inserts `[image]` text.
-- `access_programs` is always `null` in Responses output, and non-null `access_programs` inputs return HTTP 400.
-- On a generic OpenAI listener, if a provider omits required Responses usage details, Clyde returns HTTP 502 (nonstreaming) or `response.failed` (streaming) instead of substituting zero.
-- Optional no-op hints (`prompt_cache_key`, `prompt_cache_options`, `prompt_cache_retention`, `safety_identifier`, `prediction`, `user`, and `metadata`) are accepted without changing output.
-- Usage notice text insertion is outside this contract.
+| Area | Behavior |
+| --- | --- |
+| Error diagnostics | Limits error diagnostics to the request ID, listener, log hint, available provider and model routing details, and compatibility warnings. The `x-request-id` response header identifies the same request. |
+| Request body limit | Chat Completions and Responses default to 32 MiB per request. A positive `adapter.max_chat_request_body_bytes` caps total bytes across all chunks, and Responses checks the decompressed size. Both listeners return HTTP 400 with `invalid_request_error` and the byte limit for oversized bodies. |
+| Unlimited body size | Setting `adapter.max_chat_request_body_bytes` to `0` disables request size checks while keeping model context limits. Large requests can still exhaust memory even with incremental decoding. |
+| Codex policy rejections | Returns `invalid_request_error` with `code: "upstream_policy_rejected"`, a plain explanation, and the Clyde request ID. |
+| Context-limit rejections | Provider rejections from Codex, Anthropic, and Gemini return HTTP 400 with `error.code` set to `context_length_exceeded`, `error.param` set to `messages`, and the provider message. |
+| Unsupported model rejections | Provider rejections from Codex, Anthropic, and Gemini return `error.code` set to `model_not_supported` and `error.param` set to `model`. |
+| Quota exhaustion | On `/v1/responses`, returns HTTP 429 with `error.code` set to `insufficient_quota` and `error.type` set to `usage_limit_reached`, plus `error.resets_at` in Unix seconds when available so Codex stops retrying. On `/v1/chat/completions`, keeps HTTP 429 with `rate_limit_error` and omits `resets_at`. |
+| Unmapped upstream failures | Failures without an upstream HTTP status map to HTTP 429 (rate limit), 401 (authentication), 502 (network or generic failure), or 503 (unavailable backend). Upstream 5xx statuses other than 500, 502, 503, and 504 return HTTP 500. |
+| Stateless history | Returns `store: false` and rejects requests containing `previous_response_id`, `prompt`, or `conversation` with HTTP 400. Clients supply conversation history on each request. |
+| Gemini tool signatures | Saves signature metadata locally. Streaming and non-streaming Responses clients return the original `function_call` items with their `function_call_output` items without added signatures or replay markers. |
+| Tool output images | Normalizes `function_call_output` and `custom_tool_call_output` with the regular message converter. Forwards valid images as image blocks for vision-enabled Antigravity and Anthropic models, or logs a warning and inserts `[image]` text when vision is disabled or the image URL uses an unsupported format. |
+| `access_programs` | Always returns `null` in Responses output and rejects non-null inputs with HTTP 400. |
+| Missing Responses usage | On a generic OpenAI listener, returns HTTP 502 (non-streaming) or `response.failed` (streaming) instead of substituting zero. |
+| Optional no-op hints | Accepts `prompt_cache_key`, `prompt_cache_options`, `prompt_cache_retention`, `safety_identifier`, `prediction`, `user`, and `metadata` without changing output. |
+| Usage notices | Usage notice text insertion is outside this contract. |
 
 ## Streaming Responses input
 
@@ -106,24 +108,24 @@ Fields rejected with HTTP 400 across all translated providers:
 - Built-in or custom tools in Responses that the target provider cannot run
 - On Legacy Completions (`/v1/completions`): token-array prompts, multiple prompts, `suffix`, `echo: true`, `logprobs`, `best_of` above 1, and `n` above 1
 
-Request fields that Codex and Anthropic handle differently (OpenAI-compatible passthrough forwards every field unchanged):
+Request fields that Codex, Anthropic, and Antigravity handle differently (OpenAI-compatible passthrough forwards every field unchanged):
 
-| Field | Codex | Anthropic |
-| --- | --- | --- |
-| `n` above 1 | Rejected | Rejected |
-| `temperature` | Rejected unless 1 | Forwarded up to 1 |
-| `top_p` | Rejected unless 1 | Forwarded |
-| `max_tokens` / `max_completion_tokens` / `max_output_tokens` | Rejected | Forwarded |
-| `stop` | Rejected | Forwarded |
-| `presence_penalty` / `frequency_penalty` | Rejected unless 0 | Rejected unless 0 |
-| `logit_bias` / `seed` / `audio` | Rejected | Rejected |
-| `logprobs: true` / `top_logprobs` above 0 | Rejected | Rejected |
-| `modalities` other than `["text"]` | Rejected | Rejected |
-| `store: true` | Rejected | Rejected |
-| `service_tier` | Forwarded | Rejected unless `auto` or `default` |
-| `tool_choice` | Rejected unless `auto` | Forwarded |
-| `function_call` | Rejected unless `auto` | Rejected unless `auto` |
-| `response_format` | Maps JSON formats to `text.format` | Forwarded |
+| Field | Codex | Anthropic | Antigravity |
+| --- | --- | --- | --- |
+| `n` above 1 | Rejected | Rejected | Rejected |
+| `temperature` | Rejected unless 1 | Forwarded up to 1 | Forwarded |
+| `top_p` | Rejected unless 1 | Forwarded | Forwarded |
+| `max_tokens` / `max_completion_tokens` / `max_output_tokens` | Rejected | Forwarded | Forwarded |
+| `stop` | Rejected | Forwarded | Forwarded |
+| `presence_penalty` / `frequency_penalty` | Rejected unless 0 | Rejected unless 0 | Rejected unless 0 |
+| `logit_bias` / `seed` / `audio` | Rejected | Rejected | Rejected |
+| `logprobs: true` / `top_logprobs` above 0 | Rejected | Rejected | Rejected |
+| `modalities` other than `["text"]` | Rejected | Rejected | Rejected |
+| `store: true` | Rejected | Rejected | Rejected |
+| `service_tier` | Forwarded | Rejected unless `auto` or `default` | Rejected unless `auto` or `default` |
+| `tool_choice` | Rejected unless `auto` | Forwarded | Forwarded |
+| `function_call` | Rejected unless `auto` | Rejected unless `auto` | Rejected unless `auto` |
+| `response_format` | Maps JSON formats to `text.format` | Forwarded | Forwarded |
 
 ## Listener differences
 

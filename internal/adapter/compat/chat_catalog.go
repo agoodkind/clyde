@@ -259,16 +259,22 @@ func numberDiffers(value *float64, documentedDefault float64) bool {
 
 // Codex ignores temperature, and this check accepts only the default of 1.
 // Anthropic clamps temperature above 1, and this check rejects those values.
+// Antigravity forwards the full OpenAI temperature range.
 func temperatureUnsupported(column providerColumn, temperature *float64) bool {
 	if temperature == nil {
 		return false
 	}
 
-	if column == columnCodex {
+	switch column {
+	case columnCodex:
 		return *temperature != 1
+	case columnAntigravity:
+		return false
+	case columnAnthropic:
+		return *temperature > 1
+	default:
+		return *temperature > 1
 	}
-
-	return *temperature > 1
 }
 
 func modalitiesUnsupported(raw json.RawMessage) bool {

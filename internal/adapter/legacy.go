@@ -48,6 +48,8 @@ func (s *Server) handleLegacy(ctx context.Context, hctx *handlerCtx) error {
 	request.Body = io.NopCloser(strings.NewReader(string(chatBody)))
 	request.ContentLength = int64(len(chatBody))
 	request.Header.Set("Content-Type", "application/json")
+	ctx = withoutReplyReplay(ctx)
+	request = request.WithContext(ctx)
 	hctx.Request = request
 	includeUsage := !listenerFollowsDocumentedContract(ctx) ||
 		(legacy.StreamOptions != nil && legacy.StreamOptions.IncludeUsage)
