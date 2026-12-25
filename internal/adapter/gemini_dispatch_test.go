@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"io"
 	"log/slog"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -25,18 +24,12 @@ func (antigravityFixtureAuth) Token(context.Context) (string, error) {
 
 func newAntigravityRoutingServer(t *testing.T, upstream http.Handler) *Server {
 	t.Helper()
-	wire := httptest.NewServer(upstream)
-	t.Cleanup(wire.Close)
-
-	_, port, err := net.SplitHostPort(strings.TrimPrefix(wire.URL, "http://"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	wire := newLoopbackHTTPServer(t, upstream)
 
 	cfg := baseConfig()
 	cfg.Antigravity = config.AdapterAntigravity{
 		Enabled:       true,
-		BaseURL:       "http://" + net.JoinHostPort("localhost", port),
+		BaseURL:       wire.URL,
 		ClientVersion: "1.2.3",
 		ClientID:      "fixture-client",
 		ClientSecret:  "fixture-secret",

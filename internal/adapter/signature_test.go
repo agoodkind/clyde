@@ -350,7 +350,7 @@ func (p responsesReplayProbe) exchange(
 	case wire := <-requests:
 		return rec, wire
 	default:
-		t.Fatal("missing upstream request")
+		t.Fatalf("missing upstream request (status=%d body=%s)", rec.Code, rec.Body.String())
 
 		return nil, replayObservation{}
 	}
