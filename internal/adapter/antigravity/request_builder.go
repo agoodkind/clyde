@@ -98,6 +98,12 @@ func BuildGenerateContent(
 			continue
 		}
 
+		if item.Role == roleDeveloper && len(result.Contents) > 0 {
+			result.Contents = append(result.Contents, item)
+
+			continue
+		}
+
 		switch messageRole(message.Role) {
 		case roleSystem, roleDeveloper:
 			system.Parts = append(system.Parts, item.Parts...)

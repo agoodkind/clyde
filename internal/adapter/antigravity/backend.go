@@ -284,6 +284,16 @@ func (p *Provider) Execute(
 	p.ensureTrajectoryACLs(ctx, identity, token, fingerprint, trajectoryID)
 	modelEnum := p.resolveModelEnum(ctx, identity, request.Model, token, fingerprint)
 
+	if err := p.validateDeveloperInstructions(
+		ctx,
+		token,
+		fingerprint,
+		request.Model,
+		body.Contents,
+	); err != nil {
+		return result, err
+	}
+
 	envelope, err := NewCodeAssistEnvelope(
 		body,
 		EnvelopeMetadata{
@@ -306,9 +316,21 @@ func (p *Provider) Execute(
 		turn.prepare(ctx, p, envelope, token)
 	}
 
+	return p.readPreparedGeneration(ctx, token, envelope, headers, turn, toolMapper, writer)
+}
+
+func (p *Provider) readPreparedGeneration(
+	ctx context.Context,
+	token string,
+	envelope CodeAssistEnvelope,
+	headers http.Header,
+	turn *keepAliveTurn,
+	toolMapper toolNameMapper,
+	writer provider.EventWriter,
+) (provider.Result, error) {
 	response, err := p.openStream(ctx, token, envelope, headers)
 	if err != nil {
-		return result, err
+		return provider.Result{}, err
 	}
 	defer response.Body.Close()
 
