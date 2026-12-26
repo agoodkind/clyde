@@ -1166,3 +1166,74 @@ func TestTranslateRequestAssistantThinkingPlainTextConcatPreservesBody(t *testin
 		t.Fatalf("envelope marker leaked under plain_text_concat: %q", joined)
 	}
 }
+
+func TestToAPIRequestPreservesToolResultIsError(t *testing.T) {
+	t.Parallel()
+
+	isErrTrue := true
+	isErrFalse := false
+	tr := AnthRequest{
+		Model:     "claude-sonnet-4-6",
+		MaxTokens: 128,
+		Messages: []AnthMessage{
+			{
+				Role: "user",
+				Content: []AnthContentBlock{
+					ToolResultBlock{
+						ToolUseID:     "toolu_err",
+						ResultContent: "exit status 1",
+						IsError:       &isErrTrue,
+					},
+					ToolResultBlock{
+						ToolUseID:     "toolu_ok",
+						ResultContent: "done",
+						IsError:       &isErrFalse,
+					},
+					ToolResultBlock{
+						ToolUseID:     "toolu_unset",
+						ResultContent: "plain",
+					},
+				},
+			},
+		},
+	}
+
+	apiReq, _ := ToAPIRequest(tr, "claude-sonnet-4-6", false)
+	if len(apiReq.Messages) != 1 || len(apiReq.Messages[0].Content) != 3 {
+		t.Fatalf("unexpected wire messages: %+v", apiReq.Messages)
+	}
+
+	blocks := apiReq.Messages[0].Content
+	if blocks[0].IsError == nil || !*blocks[0].IsError {
+		t.Fatalf("blocks[0].IsError = %v, want true", blocks[0].IsError)
+	}
+
+	if blocks[1].IsError == nil || *blocks[1].IsError {
+		t.Fatalf("blocks[1].IsError = %v, want false", blocks[1].IsError)
+	}
+
+	if blocks[2].IsError != nil {
+		t.Fatalf("blocks[2].IsError = %v, want nil", blocks[2].IsError)
+	}
+
+	raw, err := json.Marshal(apiReq)
+	if err != nil {
+		t.Fatalf("marshal apiReq: %v", err)
+	}
+
+	wireJSON := string(raw)
+	if !strings.Contains(
+		wireJSON,
+		`"tool_use_id":"toolu_err","content":"exit status 1","is_error":true`,
+	) {
+		t.Fatalf("expected is_error:true in wire JSON, got %s", wireJSON)
+	}
+
+	if !strings.Contains(wireJSON, `"tool_use_id":"toolu_ok","content":"done","is_error":false`) {
+		t.Fatalf("expected is_error:false in wire JSON, got %s", wireJSON)
+	}
+
+	if strings.Contains(wireJSON, `"tool_use_id":"toolu_unset","content":"plain","is_error"`) {
+		t.Fatalf("unset is_error leaked into wire JSON: %s", wireJSON)
+	}
+}
