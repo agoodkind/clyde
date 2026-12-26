@@ -113,7 +113,13 @@ func (s *Server) executeAnthropicNativePrepared(
 			true,
 		)
 		streamWriter.onStreamOpened = func() { lifecycle.streamOpened(execCtx) }
-		result, executeErr := prepared.Run(execCtx, streamWriter)
+		result, executeErr := s.executeAnthropicWithFailover(
+			execCtx,
+			prepared.Model,
+			reqID,
+			streamWriter,
+			prepared.Run,
+		)
 		lifecycle.terminal(execCtx, result, executeErr)
 		if executeErr != nil {
 			s.writeAnthropicIngressProviderError(w, r, executeErr)
@@ -131,7 +137,13 @@ func (s *Server) executeAnthropicNativePrepared(
 		prepared.Model,
 		false,
 	)
-	result, executeErr := prepared.Run(execCtx, collector)
+	result, executeErr := s.executeAnthropicWithFailover(
+		execCtx,
+		prepared.Model,
+		reqID,
+		collector,
+		prepared.Run,
+	)
 	lifecycle.terminal(execCtx, result, executeErr)
 	if executeErr != nil {
 		s.writeAnthropicIngressProviderError(w, r, executeErr)
@@ -290,6 +302,12 @@ func (s *Server) writeAnthropicIngressProviderError(
 	r *http.Request,
 	err error,
 ) {
+	if mapped, ok := errors.AsType[*adapterError](err); ok {
+		s.respondAdapterError(w, r, mapped)
+
+		return
+	}
+
 	if aerr := anthropicWireBaselineAdapterError(err); aerr != nil {
 		s.respondAdapterError(w, r, aerr)
 		return
@@ -376,6 +394,12 @@ func (w *nativeAnthropicJSONWriter) WriteNativeResponse(resp *http.Response) err
 	}
 
 	return w.capture(resp.Header, body)
+}
+
+func (w *nativeAnthropicJSONWriter) resetForRetry() {
+	w.status = http.StatusOK
+	w.header = make(http.Header)
+	w.body = nil
 }
 
 func (w *nativeAnthropicJSONWriter) capture(header http.Header, body []byte) error {
@@ -499,6 +523,12 @@ func (w *nativeAnthropicStreamWriter) WriteNativeResponse(resp *http.Response) e
 	}
 }
 
+func (w *nativeAnthropicStreamWriter) streamCommitted() bool {
+	return w != nil && w.committed
+}
+
+func (w *nativeAnthropicStreamWriter) resetForRetry() {}
+
 func (w *nativeAnthropicStreamWriter) commit(header http.Header) {
 	if w == nil || w.committed {
 		return
@@ -552,4 +582,7 @@ func (w *nativeAnthropicStreamWriter) write(chunk []byte) error {
 var (
 	_ adapterprovider.EventWriter = (*nativeAnthropicJSONWriter)(nil)
 	_ adapterprovider.EventWriter = (*nativeAnthropicStreamWriter)(nil)
+	_ retryResettableWriter       = (*nativeAnthropicJSONWriter)(nil)
+	_ streamCommitReporter        = (*nativeAnthropicStreamWriter)(nil)
+	_ retryResettableWriter       = (*nativeAnthropicStreamWriter)(nil)
 )
