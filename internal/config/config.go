@@ -290,6 +290,27 @@ type AdapterAnthropic struct {
 	// [AdapterAnthropicReasoning]. Empty values resolve to documented
 	// defaults via [AdapterAnthropicReasoning.ResolvedInboundThinking].
 	Reasoning AdapterAnthropicReasoning `json:"reasoning,omitzero" toml:"reasoning,omitempty"`
+	// PromptCacheKeepAlive configures background prompt cache keepalive
+	// pings for active Anthropic chats.
+	PromptCacheKeepAlive anthropicKeepAlive `json:"promptCacheKeepAlive,omitzero" toml:"prompt_cache_keepalive,omitempty"`
+}
+
+type anthropicKeepAlive = AnthropicPromptCacheKeepAliveConfig
+
+// AnthropicPromptCacheKeepAliveConfig configures background prompt cache
+// keepalive pings for the Anthropic provider.
+type AnthropicPromptCacheKeepAliveConfig struct {
+	// Enabled toggles background prompt cache keepalive pings.
+	Enabled bool `json:"enabled,omitempty" toml:"enabled,omitempty"`
+	// Interval overrides the delay between keepalive pings. Zero selects
+	// the TTL-derived default (270s for 5m cache, 55m for 1h cache).
+	Interval Duration `json:"interval,omitempty" toml:"interval,omitempty"`
+	// MaxPings caps the number of keepalive pings scheduled per turn.
+	// Zero selects the default of 3.
+	MaxPings int `json:"maxPings,omitempty" toml:"max_pings,omitempty"`
+	// StopOnClose cancels active keepalive timers for a chat when the
+	// chat switches to another provider route.
+	StopOnClose bool `json:"stopOnClose,omitempty" toml:"stop_on_close,omitempty"`
 }
 
 // AdapterAnthropicReasoning is the per-provider reasoning lever block for the
@@ -534,6 +555,11 @@ type AdapterClientIdentity struct {
 	// input at either TTL. Anything other than "" / "5m" / "1h" is
 	// ignored and treated as default.
 	PromptCacheTTL string `json:"promptCacheTTL,omitempty" toml:"prompt_cache_ttl,omitempty"`
+	// SubagentPromptCacheTTL selects the cache breakpoint TTL for
+	// subagent requests. When empty, subagent requests inherit
+	// PromptCacheTTL. When set to "5m" or "1h", subagent requests use
+	// that TTL instead of PromptCacheTTL. Any other value is ignored.
+	SubagentPromptCacheTTL string `json:"subagentPromptCacheTTL,omitempty" toml:"subagent_prompt_cache_ttl,omitempty"`
 	// PromptCacheScope selects the cache_control scope on the CLI
 	// system prefix block. Empty (default) uses session-scoped
 	// caching, same as today. "global" asks Anthropic for a shared

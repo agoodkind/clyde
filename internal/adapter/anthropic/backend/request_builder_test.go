@@ -978,6 +978,101 @@ func TestBuildRequestNormalizesPromptCacheTTLAndScope(t *testing.T) {
 	}
 }
 
+func TestBuildRequestUsesSubagentPromptCacheTTL(t *testing.T) {
+	type ttlCase struct {
+		name                   string
+		isSubagent             bool
+		promptCacheTTL         string
+		subagentPromptCacheTTL string
+		wantTTL                string
+	}
+
+	cases := []ttlCase{
+		{
+			name:                   "main agent ignores subagent TTL",
+			isSubagent:             false,
+			promptCacheTTL:         "1h",
+			subagentPromptCacheTTL: "5m",
+			wantTTL:                "1h",
+		},
+		{
+			name:                   "subagent uses configured subagent TTL",
+			isSubagent:             true,
+			promptCacheTTL:         "1h",
+			subagentPromptCacheTTL: "5m",
+			wantTTL:                "5m",
+		},
+		{
+			name:                   "subagent with empty subagent TTL falls back to prompt cache TTL",
+			isSubagent:             true,
+			promptCacheTTL:         "1h",
+			subagentPromptCacheTTL: "",
+			wantTTL:                "1h",
+		},
+		{
+			name:                   "subagent with invalid subagent TTL falls back to prompt cache TTL",
+			isSubagent:             true,
+			promptCacheTTL:         "1h",
+			subagentPromptCacheTTL: "90m",
+			wantTTL:                "1h",
+		},
+	}
+
+	model := adaptermodel.ResolvedAlias{
+		Alias:           "clyde-opus-4-7",
+		WireModel:       "claude-opus-4-7",
+		MaxOutputTokens: 32000,
+	}
+
+	for _, tc := range cases {
+		t.Run(
+			tc.name,
+			func(t *testing.T) {
+				req := requestBuilderChatRequest()
+				cfg := requestBuilderConfig()
+				cfg.IsSubagent = tc.isSubagent
+				cfg.PromptCacheTTL = tc.promptCacheTTL
+				cfg.SubagentPromptCacheTTL = tc.subagentPromptCacheTTL
+
+				out, err := BuildRequest(
+					context.Background(),
+					req,
+					resolvedForTest(model),
+					"",
+					cfg,
+					"req-subagent-ttl",
+				)
+				if err != nil {
+					t.Fatalf("BuildRequest: %v", err)
+				}
+
+				if len(out.SystemBlocks) < 2 {
+					t.Fatalf("SystemBlocks len = %d want >= 2", len(out.SystemBlocks))
+				}
+
+				prefixBlock := out.SystemBlocks[1]
+				if prefixBlock.CacheControl == nil {
+					t.Fatal("prefix block missing cache_control")
+				}
+
+				if prefixBlock.CacheControl.TTL != tc.wantTTL {
+					t.Errorf("ttl = %q, want %q", prefixBlock.CacheControl.TTL, tc.wantTTL)
+				}
+
+				encoded, err := json.Marshal(out)
+				if err != nil {
+					t.Fatalf("marshal: %v", err)
+				}
+
+				wantFragment := `"ttl":"` + tc.wantTTL + `"`
+				if !strings.Contains(string(encoded), wantFragment) {
+					t.Errorf("encoded request missing %s: %s", wantFragment, string(encoded))
+				}
+			},
+		)
+	}
+}
+
 func TestBuildRequestJSONPromptAppendsAfterCallerSystemBelowPrefix(t *testing.T) {
 	// JSONSystemPrompt covers Clyde's response-format coercion path.
 	// The injected JSON instruction must land in the caller block,
