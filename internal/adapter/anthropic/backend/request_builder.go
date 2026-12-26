@@ -40,6 +40,8 @@ type BuildRequestConfig struct {
 	JSONSystemPrompt                string
 	PromptCachingEnabled            *bool
 	PromptCacheTTL                  string
+	SubagentPromptCacheTTL          string
+	IsSubagent                      bool
 	PromptCacheScope                string
 	ToolResultCacheReferenceEnabled bool
 	// Identity sources metadata.user_id. AccountUUID and DeviceID
@@ -84,45 +86,8 @@ func BuildRequest(
 		return anthropic.Request{}, err
 	}
 
-	callerSystem := stripSystemPrefix(tr.System, cfg.SystemPromptPrefix)
-	if instr := strings.TrimSpace(resolved.Instructions); instr != "" {
-		if callerSystem == "" {
-			callerSystem = instr
-		} else {
-			callerSystem = instr + "\n\n" + callerSystem
-		}
-	}
-
-	if instr := strings.TrimSpace(cfg.JSONSystemPrompt); instr != "" {
-		if callerSystem == "" {
-			callerSystem = instr
-		} else {
-			callerSystem = callerSystem + "\n\n" + instr
-		}
-	}
-
-	cliVersion := anthropic.VersionFromUserAgent(cfg.UserAgent)
-	if cliVersion == "" {
-		cliVersion = cfg.CCVersion
-	}
-
-	billingHeader := anthropic.BuildAttributionHeader(cliVersion, cfg.CCEntrypoint)
-	billingHeader = MutateBillingForProbe(billingHeader, cliVersion, cfg.CCEntrypoint)
-
-	cachingEnabled := true
-	if cfg.PromptCachingEnabled != nil {
-		cachingEnabled = *cfg.PromptCachingEnabled
-	}
-
+	sysBlocks := buildRequestSystemBlocks(tr.System, resolved, cfg)
 	tr.System = ""
-	sysBlocks := BuildSystemBlocks(
-		billingHeader,
-		cfg.SystemPromptPrefix,
-		callerSystem,
-		normalizePromptCacheTTL(cfg.PromptCacheTTL),
-		normalizePromptCacheScope(cfg.PromptCacheScope),
-		cachingEnabled,
-	)
 
 	strippedModel := StripContextSuffix(resolved.Model)
 	out, cacheStats := ToAPIRequest(tr, strippedModel, cfg.ToolResultCacheReferenceEnabled)
@@ -162,6 +127,58 @@ func BuildRequest(
 	}
 
 	return out, nil
+}
+
+func buildRequestSystemBlocks(
+	rawSystem string,
+	resolved *adapterresolver.ResolvedRequest,
+	cfg BuildRequestConfig,
+) []anthropic.SystemBlock {
+	callerSystem := stripSystemPrefix(rawSystem, cfg.SystemPromptPrefix)
+	if instr := strings.TrimSpace(resolved.Instructions); instr != "" {
+		if callerSystem == "" {
+			callerSystem = instr
+		} else {
+			callerSystem = instr + "\n\n" + callerSystem
+		}
+	}
+
+	if instr := strings.TrimSpace(cfg.JSONSystemPrompt); instr != "" {
+		if callerSystem == "" {
+			callerSystem = instr
+		} else {
+			callerSystem = callerSystem + "\n\n" + instr
+		}
+	}
+
+	cliVersion := anthropic.VersionFromUserAgent(cfg.UserAgent)
+	if cliVersion == "" {
+		cliVersion = cfg.CCVersion
+	}
+
+	billingHeader := anthropic.BuildAttributionHeader(cliVersion, cfg.CCEntrypoint)
+	billingHeader = MutateBillingForProbe(billingHeader, cliVersion, cfg.CCEntrypoint)
+
+	cachingEnabled := true
+	if cfg.PromptCachingEnabled != nil {
+		cachingEnabled = *cfg.PromptCachingEnabled
+	}
+
+	ttl := normalizePromptCacheTTL(cfg.PromptCacheTTL)
+	if cfg.IsSubagent {
+		if subTTL := normalizePromptCacheTTL(cfg.SubagentPromptCacheTTL); subTTL != "" {
+			ttl = subTTL
+		}
+	}
+
+	return BuildSystemBlocks(
+		billingHeader,
+		cfg.SystemPromptPrefix,
+		callerSystem,
+		ttl,
+		normalizePromptCacheScope(cfg.PromptCacheScope),
+		cachingEnabled,
+	)
 }
 
 func logToolResultCacheReference(

@@ -534,6 +534,11 @@ type AdapterClientIdentity struct {
 	// input at either TTL. Anything other than "" / "5m" / "1h" is
 	// ignored and treated as default.
 	PromptCacheTTL string `json:"promptCacheTTL,omitempty" toml:"prompt_cache_ttl,omitempty"`
+	// SubagentPromptCacheTTL selects the cache breakpoint TTL for
+	// subagent requests. When empty, subagent requests inherit
+	// PromptCacheTTL. When set to "5m" or "1h", subagent requests use
+	// that TTL instead of PromptCacheTTL. Any other value is ignored.
+	SubagentPromptCacheTTL string `json:"subagentPromptCacheTTL,omitempty" toml:"subagent_prompt_cache_ttl,omitempty"`
 	// PromptCacheScope selects the cache_control scope on the CLI
 	// system prefix block. Empty (default) uses session-scoped
 	// caching, same as today. "global" asks Anthropic for a shared

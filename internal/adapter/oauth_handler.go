@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"strings"
 	"sync"
 
 	"github.com/google/uuid"
@@ -53,6 +54,8 @@ func (s *Server) buildAnthropicWire(
 			JSONSystemPrompt:                jsonSpec.SystemPrompt(false),
 			PromptCachingEnabled:            s.cfg.ClientIdentity.PromptCachingEnabled,
 			PromptCacheTTL:                  s.cfg.ClientIdentity.PromptCacheTTL,
+			SubagentPromptCacheTTL:          s.cfg.ClientIdentity.SubagentPromptCacheTTL,
+			IsSubagent:                      isSubagentRequest(req),
 			PromptCacheScope:                s.cfg.ClientIdentity.PromptCacheScope,
 			ToolResultCacheReferenceEnabled: s.cfg.Anthropic.OAuth.ToolResultCacheReferenceEnabled,
 			Identity:                        s.anthropicIdentity(ctx, req),
@@ -110,4 +113,24 @@ func (s *Server) anthropicIdentity(ctx context.Context, req ChatRequest) anthrop
 	}
 
 	return id
+}
+
+func isSubagentRequest(req ChatRequest) bool {
+	metadata := req.MetadataValues()
+	subagent := strings.ToLower(metadata.FirstString("subagent"))
+	if subagent == "true" || subagent == "1" {
+		return true
+	}
+
+	if metadata.FirstString("parent_agent_id", "parentAgentId") != "" {
+		return true
+	}
+
+	for _, key := range []string{"agent_role", "agent_type"} {
+		if strings.Contains(strings.ToLower(metadata.FirstString(key)), "subagent") {
+			return true
+		}
+	}
+
+	return false
 }
