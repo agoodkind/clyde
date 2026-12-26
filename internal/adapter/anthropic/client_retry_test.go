@@ -5,9 +5,14 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
+
+	"goodkind.io/clyde/internal/authprofile"
+	"goodkind.io/clyde/internal/providers/claude/oauthcredentials"
 )
 
 // fakeOAuth implements OAuthSource for the on-401 retry tests. Token returns
@@ -320,4 +325,190 @@ func TestDoSkipsRetryWhenTokenUnchanged(t *testing.T) {
 			ue.Message,
 		)
 	}
+}
+
+func TestClientRetryThroughScopedAuthRejectsAndRecordsUsage(t *testing.T) {
+	t.Run(
+		"401 rejects token and retries alternate credential",
+		func(t *testing.T) {
+			keychain := &fakeKeychain{
+				byAccount: map[string]*oauthcredentials.Tokens{
+					"test-user": liveTokens("access-first", 2*time.Hour),
+					"":          liveTokens("access-second", time.Hour),
+				},
+			}
+			manager := newTestAuthManager(t, keychain)
+
+			dispatcher, err := authprofile.NewDispatcher(authprofile.DispatcherOptions{
+				Loaders: map[authprofile.ProviderKey]authprofile.ProfileLoader{
+					"anthropic": func(authprofile.ProfileID) (authprofile.TokenSource, error) {
+						return manager, nil
+					},
+				},
+				PortLogins: map[int]map[authprofile.ProviderKey][]authprofile.ProfileID{
+					11436: {"anthropic": {"default"}},
+				},
+			})
+			if err != nil {
+				t.Fatalf("NewDispatcher: %v", err)
+			}
+
+			var auths []string
+			srv := newRetryTestServer(t, http.StatusOK, &auths)
+
+			cli := &Client{
+				http:         srv.Client(),
+				oauth:        dispatcher.ProviderAuth("anthropic"),
+				flavorLoader: newWireFlavorsLoader(),
+				cfg: Config{
+					MessagesURL:           srv.URL + "/v1/messages",
+					OAuthAnthropicVersion: "2023-06-01",
+					BetaHeader:            "REDACTED-OAUTH-BETA",
+					UserAgent:             "anthropic-test/0",
+					CCVersion:             "1.0.0",
+					CCEntrypoint:          "test",
+					CaptureStore:          seedTestWireBaseline(t),
+				},
+			}
+
+			ctx := authprofile.WithIngressPort(t.Context(), 11436)
+			resp, err := cli.do(
+				ctx,
+				Request{
+					Model: "claude-test",
+					Messages: []Message{
+						{Role: "user", Content: []ContentBlock{{Type: "text", Text: "x"}}},
+					},
+					MaxTokens: 10,
+				},
+			)
+			if err != nil {
+				t.Fatalf("do: %v", err)
+			}
+
+			_ = resp.Body.Close()
+
+			if resp.StatusCode != http.StatusOK {
+				t.Fatalf("status = %d, want 200", resp.StatusCode)
+			}
+
+			wantAuths := []string{"Bearer access-first", "Bearer access-second"}
+			if !slices.Equal(auths, wantAuths) {
+				t.Fatalf("observed auth headers = %v, want %v", auths, wantAuths)
+			}
+
+			manager.statesMu.Lock()
+			state := manager.states["access-first"]
+			manager.statesMu.Unlock()
+
+			if !state.rejected {
+				t.Fatal("expected access-first to be marked rejected on underlying AuthManager")
+			}
+		},
+	)
+
+	t.Run(
+		"429 records usage limit and retries unblocked credential",
+		func(t *testing.T) {
+			keychain := &fakeKeychain{
+				byAccount: map[string]*oauthcredentials.Tokens{
+					"test-user": liveTokens("access-first", 2*time.Hour),
+					"":          liveTokens("access-second", time.Hour),
+				},
+			}
+			manager := newTestAuthManager(t, keychain)
+			limitedUntil := time.Now().Add(time.Hour).Truncate(time.Second)
+
+			dispatcher, err := authprofile.NewDispatcher(authprofile.DispatcherOptions{
+				Loaders: map[authprofile.ProviderKey]authprofile.ProfileLoader{
+					"anthropic": func(authprofile.ProfileID) (authprofile.TokenSource, error) {
+						return manager, nil
+					},
+				},
+				PortLogins: map[int]map[authprofile.ProviderKey][]authprofile.ProfileID{
+					11436: {"anthropic": {"default"}},
+				},
+			})
+			if err != nil {
+				t.Fatalf("NewDispatcher: %v", err)
+			}
+
+			var auths []string
+			srv := httptest.NewServer(
+				http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					auths = append(auths, r.Header.Get("Authorization"))
+					if len(auths) == 1 {
+						for name, values := range usageHeader("rejected", limitedUntil) {
+							w.Header()[name] = values
+						}
+
+						w.WriteHeader(http.StatusTooManyRequests)
+
+						return
+					}
+
+					w.Header().Set("Content-Type", "application/json")
+					_, _ = w.Write([]byte(`{}`))
+				}),
+			)
+			t.Cleanup(srv.Close)
+
+			cli := &Client{
+				http:         srv.Client(),
+				oauth:        dispatcher.ProviderAuth("anthropic"),
+				flavorLoader: newWireFlavorsLoader(),
+				cfg: Config{
+					MessagesURL:           srv.URL + "/v1/messages",
+					OAuthAnthropicVersion: "2023-06-01",
+					BetaHeader:            "REDACTED-OAUTH-BETA",
+					UserAgent:             "anthropic-test/0",
+					CCVersion:             "1.0.0",
+					CCEntrypoint:          "test",
+					CaptureStore:          seedTestWireBaseline(t),
+				},
+			}
+
+			ctx := authprofile.WithIngressPort(t.Context(), 11436)
+			resp, err := cli.do(
+				ctx,
+				Request{
+					Model: "claude-test",
+					Messages: []Message{
+						{Role: "user", Content: []ContentBlock{{Type: "text", Text: "x"}}},
+					},
+					MaxTokens: 10,
+				},
+			)
+			if err != nil {
+				t.Fatalf("do: %v", err)
+			}
+
+			_ = resp.Body.Close()
+
+			if resp.StatusCode != http.StatusOK {
+				t.Fatalf("status = %d, want 200", resp.StatusCode)
+			}
+
+			wantAuths := []string{"Bearer access-first", "Bearer access-second"}
+			if !slices.Equal(auths, wantAuths) {
+				t.Fatalf("observed auth headers = %v, want %v", auths, wantAuths)
+			}
+
+			manager.statesMu.Lock()
+			state := manager.states["access-first"]
+			manager.statesMu.Unlock()
+
+			if !state.hasUsage {
+				t.Fatal("expected usage limit to be recorded on underlying AuthManager")
+			}
+
+			if !state.usage.blockedUntil.Equal(limitedUntil) {
+				t.Fatalf(
+					"recorded blockedUntil = %v, want %v",
+					state.usage.blockedUntil,
+					limitedUntil,
+				)
+			}
+		},
+	)
 }

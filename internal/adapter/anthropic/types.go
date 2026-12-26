@@ -12,6 +12,7 @@ import (
 	"sync/atomic"
 
 	"goodkind.io/clyde/internal/adapter/anthropic/anthmode"
+	"goodkind.io/clyde/internal/authprofile"
 	"goodkind.io/clyde/internal/mitm/capture"
 )
 
@@ -91,9 +92,7 @@ type OAuthRefresher interface {
 }
 
 // TokenRejecter marks a token that Anthropic rejected.
-type TokenRejecter interface {
-	RejectToken(ctx context.Context, token string)
-}
+type TokenRejecter = authprofile.TokenRejecter
 
 // CacheControl marks a block / tool / system element as a prompt
 // cache breakpoint. Omitted entirely when nil; when set, the server

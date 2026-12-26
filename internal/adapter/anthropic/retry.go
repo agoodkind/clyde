@@ -22,7 +22,7 @@ func (c *Client) retryWithOtherLogin(
 	resp *http.Response,
 	postStarted time.Time,
 ) (*http.Response, time.Time) {
-	status := c.recordUsage(resp)
+	status := c.recordUsage(ctx, resp)
 	failedToken := requestToken(resp)
 
 	var event, nextToken string
@@ -49,7 +49,7 @@ func (c *Client) retryWithOtherLogin(
 
 	_, _ = io.Copy(io.Discard, resp.Body)
 	_ = resp.Body.Close()
-	c.recordUsage(retried)
+	c.recordUsage(ctx, retried)
 
 	return retried, retryStarted
 }

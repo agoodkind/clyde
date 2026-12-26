@@ -293,6 +293,21 @@ func (m *AuthManager) ForceRefresh(ctx context.Context) (string, error) {
 	return selected.Tokens.AccessToken, nil
 }
 
+// RecordUsageLimit records upstream usage-limit windows for one login token.
+func (m *AuthManager) RecordUsageLimit(
+	_ context.Context,
+	token string,
+	blockedUntil time.Time,
+	resets []time.Time,
+) {
+	usage := loginUsage{
+		resets:       [len(usageResetHeaders)]time.Time{},
+		blockedUntil: blockedUntil,
+	}
+	copy(usage.resets[:], resets)
+	m.recordLoginUsage(token, usage)
+}
+
 func (m *AuthManager) recordLoginUsage(token string, usage loginUsage) {
 	if token == "" {
 		return
@@ -763,8 +778,8 @@ func authLog() *slog.Logger {
 }
 
 var (
-	_ OAuthRefresher                = (*AuthManager)(nil)
-	_ adapterprovider.AuthRefresher = (*AuthManager)(nil)
-	_ TokenRejecter                 = (*AuthManager)(nil)
-	_ usageRecorder                 = (*AuthManager)(nil)
+	_ OAuthRefresher                 = (*AuthManager)(nil)
+	_ adapterprovider.AuthRefresher  = (*AuthManager)(nil)
+	_ authprofile.TokenRejecter      = (*AuthManager)(nil)
+	_ authprofile.UsageLimitRecorder = (*AuthManager)(nil)
 )
