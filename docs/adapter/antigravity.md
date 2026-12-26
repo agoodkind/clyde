@@ -102,6 +102,10 @@ the model, project, request, and conversation session. Both streaming and
 collected replies use the Code Assist stream. Clyde converts the stream
 into the response format the calling client requested.
 
+Clyde joins the data lines of each server-sent event before decoding the
+response. It ignores comments and stops at a `[DONE]` marker or a
+`done` event. Prompt cache pings use the same event reader.
+
 Clyde waits up to 120 seconds for Code Assist to return response headers.
 The headers and each subsequent read that returns bytes restart the
 120-second timer. An active stream can run longer than 120 seconds.
