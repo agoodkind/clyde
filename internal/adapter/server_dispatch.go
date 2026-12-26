@@ -453,10 +453,10 @@ func (s *Server) validateAndPrepareChatDispatch(
 		return providerErr
 	}
 
-	return prepareDocumentedChat(ctx, recorder, body, req, discovery, resolved)
+	return s.prepareDocumentedChat(ctx, recorder, body, req, discovery, resolved)
 }
 
-func prepareDocumentedChat(
+func (s *Server) prepareDocumentedChat(
 	ctx context.Context,
 	recorder *logevent.Recorder,
 	body []byte,
@@ -471,6 +471,7 @@ func prepareDocumentedChat(
 		*req,
 		discovery,
 		resolved,
+		s.cliCapabilitiesFor(resolved.Provider),
 	); err != nil {
 		return err
 	}
@@ -510,12 +511,13 @@ func rejectUndocumentedChatFields(
 	req ChatRequest,
 	discovery RequestDiscovery,
 	resolvedReq *adapterresolver.ResolvedRequest,
+	cliCaps *adaptercompat.CLICapabilities,
 ) error {
 	if !listenerFollowsDocumentedContract(ctx) {
 		return nil
 	}
 
-	rejectErr := documentedChatRejection(body, req, discovery, resolvedReq)
+	rejectErr := documentedChatRejection(body, req, discovery, resolvedReq, cliCaps)
 	if rejectErr == nil {
 		return nil
 	}
@@ -532,6 +534,7 @@ func documentedChatRejection(
 	req ChatRequest,
 	discovery RequestDiscovery,
 	resolvedReq *adapterresolver.ResolvedRequest,
+	cliCaps *adaptercompat.CLICapabilities,
 ) *adapterError {
 	fields, err := adapteropenai.DecodeFieldSet(body)
 	if err != nil {
@@ -562,12 +565,26 @@ func documentedChatRejection(
 		UnknownKeys:              discovery.UnknownKeys,
 	}
 	presenceFor := func(param string) int { return int(fields.Presence(param)) }
-	rejection, rejected := adaptercompat.ChatRejection(presenceFor, values, resolvedReq.Provider)
-	if !rejected {
-		return nil
+	if rejection, rejected := adaptercompat.ChatRejection(
+		presenceFor,
+		values,
+		resolvedReq.Provider,
+	); rejected {
+		return adapterErrRejectedParameter(rejection)
 	}
 
-	return adapterErrRejectedParameter(rejection)
+	if cliCaps != nil {
+		if rejection, rejected := adaptercompat.ChatCLICapabilityRejection(
+			presenceFor,
+			values,
+			resolvedReq.Provider,
+			*cliCaps,
+		); rejected {
+			return adapterErrRejectedParameter(rejection)
+		}
+	}
+
+	return nil
 }
 
 func openAIIngressSurface(ctx context.Context) adapterresolver.IngressSurface {

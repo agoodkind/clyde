@@ -131,6 +131,38 @@ Clyde sets `include_thoughts` under `[adapter.antigravity.reasoning]` to
 chat and Responses endpoints. Set `include_thoughts = false` to omit
 plaintext thought text.
 
+## Local CLI transport (`agy acp`)
+
+Set `transport = "cli"` under `[adapter.antigravity]` to run Antigravity
+requests through a supervised `agy acp --stdio` worker instead of calling
+Code Assist over direct HTTP. Direct HTTP (`transport = "upstream"`) remains
+the default.
+
+```toml
+[adapter.antigravity]
+enabled = true
+transport = "cli"
+
+[adapter.antigravity.cli]
+binary = "agy"
+args = []
+app_data_dir = ""
+turn_timeout = "120s"
+tool_wait_timeout = "5m"
+max_workers = 1
+```
+
+Clyde registers each `agy` worker process and loopback HTTP MCP tool bridge
+with `internal/livetrack` so daemon reloads and shutdowns terminate child
+processes cleanly. Clyde disables client filesystem and terminal capabilities
+during ACP initialization and denies non-bridged permission requests so `agy`
+never executes host tools on behalf of Cursor or Codex. Caller-declared tools
+are served over an ephemeral loopback HTTP MCP server on `[::1]:0`; when `agy`
+invokes a bridged tool, Clyde returns the OpenAI tool call to the caller and
+resumes the parked MCP call when the next turn supplies the tool result. If
+Clyde reloads while a tool call is parked, the new generation opens a fresh
+ACP session and replays the conversation history.
+
 ## Wire baseline
 
 Clyde's MITM proxy intercepts native Code Assist requests to

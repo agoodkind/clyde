@@ -17,7 +17,9 @@ import (
 	"time"
 
 	"goodkind.io/clyde/internal/adapter/anthropic"
+	"goodkind.io/clyde/internal/adapter/clitransport"
 	adaptercodex "goodkind.io/clyde/internal/adapter/codex"
+	adaptercompat "goodkind.io/clyde/internal/adapter/compat"
 	"goodkind.io/clyde/internal/adapter/errcontract"
 	"goodkind.io/clyde/internal/adapter/ingresscontract"
 	adapterprovider "goodkind.io/clyde/internal/adapter/provider"
@@ -93,6 +95,9 @@ type Server struct {
 	ctxUsage             *contextUsageTracker
 	usageNoticeGate      *adapterruntime.UsageNoticeGate
 	providerRegistry     *adapterprovider.Registry
+	cliGroup             *livetrack.Group
+	cliSupervisor        *clitransport.Supervisor
+	cliDrivers           *clitransport.Registry
 	codexProvider        *adaptercodex.Provider
 	anthropicProvider    *anthropic.Provider
 	antigravityProvider  adapterprovider.Provider
@@ -189,6 +194,9 @@ func New(
 		ctxUsage:             newContextUsageTracker(),
 		usageNoticeGate:      adapterruntime.NewUsageNoticeGateWithLogger(log),
 		providerRegistry:     nil,
+		cliGroup:             group,
+		cliSupervisor:        clitransport.NewSupervisor(group, adapterLog),
+		cliDrivers:           clitransport.NewRegistry(),
 		codexProvider:        nil,
 		anthropicProvider:    nil,
 		antigravityProvider:  nil,
@@ -617,6 +625,28 @@ func (s *Server) release() {
 	select {
 	case <-s.sem:
 	default:
+	}
+}
+
+func (s *Server) cliCapabilitiesFor(
+	provider adapterresolver.ProviderID,
+) *adaptercompat.CLICapabilities {
+	if s == nil || s.cliDrivers == nil {
+		return nil
+	}
+
+	caps, err := s.cliDrivers.Capabilities(provider)
+	if err != nil {
+		return nil
+	}
+
+	return &adaptercompat.CLICapabilities{
+		SupportsTemperature:     caps.SupportsTemperature,
+		SupportsTopP:            caps.SupportsTopP,
+		SupportsMaxOutputTokens: caps.SupportsMaxOutputTokens,
+		SupportsStopSequences:   caps.SupportsStopSequences,
+		SupportsResponseFormat:  caps.SupportsResponseFormat,
+		SupportsToolChoice:      caps.SupportsToolChoice,
 	}
 }
 

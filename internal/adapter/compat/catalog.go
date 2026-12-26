@@ -32,6 +32,14 @@ const (
 	warningCodeToolUnsupported = "tool_unsupported"
 	dispositionLabelOmitted    = "omitted"
 	dispositionLabelOverridden = "overridden"
+
+	paramTemperature         = "temperature"
+	paramTopP                = "top_p"
+	paramMaxTokens           = "max_tokens"
+	paramMaxCompletionTokens = "max_completion_tokens"
+	paramMaxOutputTokens     = "max_output_tokens"
+	paramStop                = "stop"
+	paramToolChoice          = "tool_choice"
 )
 
 // toolUnsupportedWarning builds the warning for one dropped Responses tool
@@ -113,7 +121,7 @@ var responsesCatalog = []catalogEntry{
 		antigravity: dispositionPartial,
 	},
 	{
-		param:       "tool_choice",
+		param:       paramToolChoice,
 		codex:       dispositionPartial,
 		anthropic:   dispositionPartial,
 		antigravity: dispositionPartial,
@@ -143,13 +151,13 @@ var responsesCatalog = []catalogEntry{
 		antigravity: dispositionOmitWarn,
 	},
 	{
-		param:       "temperature",
+		param:       paramTemperature,
 		codex:       dispositionOmitWarn,
 		anthropic:   dispositionTranslate,
 		antigravity: dispositionTranslate,
 	},
 	{
-		param:       "top_p",
+		param:       paramTopP,
 		codex:       dispositionOmitWarn,
 		anthropic:   dispositionTranslate,
 		antigravity: dispositionTranslate,
@@ -257,19 +265,19 @@ var responsesCatalog = []catalogEntry{
 		antigravity: dispositionOmitWarn,
 	},
 	{
-		param:       "max_output_tokens",
+		param:       paramMaxOutputTokens,
 		codex:       dispositionOmitWarn,
 		anthropic:   dispositionTranslate,
 		antigravity: dispositionTranslate,
 	},
 	{
-		param:       "max_tokens",
+		param:       paramMaxTokens,
 		codex:       dispositionOmitWarn,
 		anthropic:   dispositionTranslate,
 		antigravity: dispositionTranslate,
 	},
 	{
-		param:       "max_completion_tokens",
+		param:       paramMaxCompletionTokens,
 		codex:       dispositionOmitWarn,
 		anthropic:   dispositionTranslate,
 		antigravity: dispositionTranslate,
@@ -281,7 +289,7 @@ var responsesCatalog = []catalogEntry{
 		antigravity: dispositionPartial,
 	},
 	{
-		param:       "stop",
+		param:       paramStop,
 		codex:       dispositionOmitWarn,
 		anthropic:   dispositionTranslate,
 		antigravity: dispositionTranslate,

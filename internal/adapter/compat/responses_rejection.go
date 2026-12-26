@@ -88,7 +88,7 @@ func responsesFieldUnsupported(
 ) bool {
 	switch entry.dispositionFor(column) {
 	case dispositionTranslate:
-		return entry.param == "temperature" && temperatureUnsupported(column, values.Temperature)
+		return entry.param == paramTemperature && temperatureUnsupported(column, values.Temperature)
 	case dispositionOmitWarn, dispositionOverrideWarn:
 		if responsesHintParams[entry.param] {
 			return false
@@ -114,7 +114,7 @@ func responsesPartialUnsupported(
 	checks := map[string]func() bool{
 		"n":     func() bool { return values.N != nil && *values.N > 1 },
 		"tools": func() bool { return len(unsupportedTools) > 0 },
-		"tool_choice": func() bool {
+		paramToolChoice: func() bool {
 			return column == columnCodex && !choiceIsAuto(values.ToolChoice)
 		},
 	}
@@ -126,10 +126,10 @@ func responsesPartialUnsupported(
 // A provider that ignores one of these fields still produces the documented
 // output when the request sets the documented default.
 var responsesDocumentedDefaults = map[string]func(ResponsesRequestValues) bool{
-	"temperature": func(values ResponsesRequestValues) bool {
+	paramTemperature: func(values ResponsesRequestValues) bool {
 		return !numberDiffers(values.Temperature, 1)
 	},
-	"top_p": func(values ResponsesRequestValues) bool {
+	paramTopP: func(values ResponsesRequestValues) bool {
 		return !numberDiffers(values.TopP, 1)
 	},
 	"top_logprobs": func(values ResponsesRequestValues) bool { return values.TopLogprobs == nil || *values.TopLogprobs == 0 },

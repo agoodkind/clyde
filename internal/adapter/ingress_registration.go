@@ -10,12 +10,14 @@ import (
 
 	adapteranthropic "goodkind.io/clyde/internal/adapter/anthropic"
 	"goodkind.io/clyde/internal/adapter/antigravity"
+	antigravitycli "goodkind.io/clyde/internal/adapter/antigravity/clidriver"
 	adaptercodex "goodkind.io/clyde/internal/adapter/codex"
 	adaptercursor "goodkind.io/clyde/internal/adapter/cursor"
 	"goodkind.io/clyde/internal/adapter/errcontract"
 	"goodkind.io/clyde/internal/adapter/ingresscontract"
 	adapterprovider "goodkind.io/clyde/internal/adapter/provider"
 	adapterresolver "goodkind.io/clyde/internal/adapter/resolver"
+	"goodkind.io/clyde/internal/config"
 	"goodkind.io/clyde/internal/slogger"
 )
 
@@ -51,11 +53,41 @@ func init() {
 }
 
 func (s *Server) registerAntigravityProvider(ctx context.Context) error {
+	logger := slogger.WithConcern(s.log, slogger.ConcernAdapterProviderAntigravity)
+	if s.cfg.Antigravity.ResolvedTransport() == config.AdapterTransportCLI {
+		driver, err := antigravitycli.NewDriver(antigravitycli.DriverDeps{
+			Config:      s.cfg.Antigravity,
+			Supervisor:  s.cliSupervisor,
+			Group:       s.cliGroup,
+			Logger:      logger,
+			SpawnClient: nil,
+		})
+		if err != nil {
+			s.log.WarnContext(ctx, "adapter.antigravity.cli_register_failed", "err", err)
+
+			return fmt.Errorf("register Antigravity CLI driver: %w", err)
+		}
+
+		s.cliDrivers.Register(driver)
+		s.antigravityProvider = driver
+		s.providerRegistry.Register(driver)
+		s.log.InfoContext(
+			ctx,
+			"adapter.provider_registry.registered",
+			"provider",
+			driver.ID().String(),
+			"transport",
+			string(config.AdapterTransportCLI),
+		)
+
+		return nil
+	}
+
 	backend, err := antigravity.NewProvider(
 		adapterprovider.Deps{
 			Config:     s.cfg,
 			Auth:       s.deps.authForProvider(adapterresolver.ProviderAntigravity),
-			Logger:     slogger.WithConcern(s.log, slogger.ConcernAdapterProviderAntigravity),
+			Logger:     logger,
 			HTTPClient: s.httpClient,
 			Telemetry:  nil,
 			Now:        nil,

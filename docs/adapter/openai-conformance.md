@@ -108,7 +108,7 @@ Fields rejected with HTTP 400 across all translated providers:
 - Built-in or custom tools in Responses that the target provider cannot run
 - On Legacy Completions (`/v1/completions`): token-array prompts, multiple prompts, `suffix`, `echo: true`, `logprobs`, `best_of` above 1, and `n` above 1
 
-Request fields that Codex, Anthropic, and Antigravity handle differently (OpenAI-compatible passthrough forwards every field unchanged):
+Request fields that Codex, Anthropic, and Antigravity handle differently (OpenAI-compatible passthrough forwards every field unchanged; when a provider uses `transport = "cli"`, Clyde also enforces the CLI driver's declared capabilities and rejects unsupported sampling, output-cap, stop-sequence, `tool_choice`, and `response_format` values on the generic OpenAI listener):
 
 | Field | Codex | Anthropic | Antigravity |
 | --- | --- | --- | --- |
