@@ -219,7 +219,7 @@ var responsesCatalog = []catalogEntry{
 	{
 		param:       "parallel_tool_calls",
 		codex:       dispositionTranslate,
-		anthropic:   dispositionOmitWarn,
+		anthropic:   dispositionTranslate,
 		antigravity: dispositionOmitWarn,
 	},
 	{
@@ -359,4 +359,20 @@ func warningFor(entry catalogEntry, column providerColumn) CompatibilityWarning 
 	default:
 		return CompatibilityWarning{Code: "", Param: "", Disposition: "", Message: ""}
 	}
+}
+
+// SerialToolRejection checks whether the provider can limit tool calls.
+//
+// Both listeners enforce the requested limit before generation.
+//
+// Results:
+//   - rejection: the unsupported field when the limit cannot apply.
+//   - rejected: true when the request must fail before dispatch.
+func SerialToolRejection(provider adaptermodel.BackendID, parallel *bool) (Rejection, bool) {
+	column, known := providerColumnFor(provider)
+	if known && column == columnAntigravity && parallel != nil && !*parallel {
+		return unsupportedParameter("parallel_tool_calls", column), true
+	}
+
+	return noRejection(), false
 }
