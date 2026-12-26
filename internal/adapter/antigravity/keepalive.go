@@ -146,8 +146,9 @@ func (turn *keepAliveTurn) prepare(
 	backend *Provider,
 	request CodeAssistEnvelope,
 	token string,
+	identity WireIdentity,
 ) {
-	policy := backend.keepAlivePolicy(ctx, token, turn.key.fingerprint, request.Model)
+	policy := backend.keepAlivePolicy(ctx, token, turn.key.fingerprint, request.Model, identity)
 	if policy.maxPings <= 0 || ctx.Err() != nil {
 		return
 	}

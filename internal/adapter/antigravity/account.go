@@ -107,12 +107,13 @@ func (p *Provider) ensureSessionStartup(
 		p.ensureCachedProjectCall(ctx, token, fingerprint, path)
 	}
 
-	p.accountExperiments(ctx, token, fingerprint)
+	if !businessTrack(identity.AicodeAccountTrack) {
+		p.accountExperiments(ctx, token, fingerprint)
+	}
 
 	if p.aicodeBaseURL != "" {
-		for _, path := range []string{fetchConfigPath, fetchLicensesPath} {
-			p.ensureCachedAICodeGet(ctx, token, fingerprint, path)
-		}
+		p.experimentConfig(ctx, token, fingerprint, identity.AicodeAccountTrack)
+		p.ensureCachedAICodeGet(ctx, token, fingerprint, fetchLicensesPath)
 	}
 }
 
@@ -157,34 +158,28 @@ func (p *Provider) ensureCachedAICodeGet(
 		return
 	}
 
-	headers, err := p.outboundHeaders(ctx, "")
+	_, err := p.readAICode(ctx, token, p.aicodeBaseURL+path)
 	if err != nil {
 		p.lifecycle.recordFailure(cacheKey, now)
-		slog.DebugContext(
-			ctx,
-			"adapter.antigravity.aicode_headers_failed",
-			"path",
-			path,
-			"err",
-			err,
-		)
+		slog.DebugContext(ctx, "adapter.antigravity.aicode_get_failed", "path", path, "err", err)
 
 		return
 	}
 
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet, p.aicodeBaseURL+path, nil)
-	if err != nil {
-		p.lifecycle.recordFailure(cacheKey, now)
-		slog.DebugContext(
-			ctx,
-			"adapter.antigravity.aicode_request_failed",
-			"path",
-			path,
-			"err",
-			err,
-		)
+	p.lifecycle.recordSuccess(cacheKey, now)
+}
 
-		return
+func (p *Provider) readAICode(ctx context.Context, token, endpoint string) ([]byte, error) {
+	headers, err := p.outboundHeaders(ctx, "")
+	if err != nil {
+		return nil, err
+	}
+
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		slog.WarnContext(ctx, "adapter.antigravity.aicode_request_failed", "err", err)
+
+		return nil, fmt.Errorf("create AI Code configuration request: %w", err)
 	}
 
 	applyOutboundHeaders(request.Header, headers, token)
@@ -192,29 +187,25 @@ func (p *Provider) ensureCachedAICodeGet(
 
 	response, err := p.client.httpClient.Do(request)
 	if err != nil {
-		p.lifecycle.recordFailure(cacheKey, now)
-		slog.DebugContext(ctx, "adapter.antigravity.aicode_get_failed", "path", path, "err", err)
+		slog.WarnContext(ctx, "adapter.antigravity.aicode_fetch_failed", "err", err)
 
-		return
+		return nil, fmt.Errorf("fetch AI Code configuration: %w", err)
 	}
-	defer response.Body.Close()
-	_, _ = io.Copy(io.Discard, io.LimitReader(response.Body, maxUpstreamErrorBytes))
+
+	defer func() { _ = response.Body.Close() }()
 
 	if response.StatusCode < http.StatusOK || response.StatusCode >= http.StatusMultipleChoices {
-		p.lifecycle.recordFailure(cacheKey, now)
-		slog.DebugContext(
-			ctx,
-			"adapter.antigravity.aicode_get_rejected",
-			"path",
-			path,
-			"status",
-			response.StatusCode,
-		)
-
-		return
+		return nil, fmt.Errorf("%w: HTTP %d", errConfigUnavailable, response.StatusCode)
 	}
 
-	p.lifecycle.recordSuccess(cacheKey, now)
+	data, err := io.ReadAll(io.LimitReader(response.Body, maxUpstreamErrorBytes))
+	if err != nil {
+		slog.WarnContext(ctx, "adapter.antigravity.aicode_read_failed", "err", err)
+
+		return nil, fmt.Errorf("read AI Code configuration: %w", err)
+	}
+
+	return data, nil
 }
 
 func (p *Provider) ensureTrajectoryACLs(
