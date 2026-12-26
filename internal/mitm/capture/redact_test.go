@@ -13,6 +13,19 @@ import (
 	"github.com/klauspost/compress/zstd"
 )
 
+func TestRedactCodeAssistContinuationToken(t *testing.T) {
+	const request = `{"request":{"continuationToken":"checkpoint-value"},"model":"gemini"}`
+	const frame = `data: {"response":{"candidates":[{"continuationToken":"checkpoint-value"}]}}` + "\n\n"
+	const incomplete = `data: {"response":{"candidates":[{"continuationToken":"checkpoint-value"`
+
+	for _, body := range []string{request, frame, incomplete} {
+		_, redacted := RedactHTTP(nil, []byte(body))
+		if bytes.Contains(redacted, []byte("checkpoint-value")) {
+			t.Fatal("capture exposed a Code Assist continuation token")
+		}
+	}
+}
+
 func TestRedactHTTPCoversHeadersJSONAndSSE(t *testing.T) {
 	headers := http.Header{
 		"Authorization":      {"Bearer header-oauth-secret"},

@@ -41,6 +41,7 @@ const (
 	sensitiveBodyProxyAuthorization sensitiveBodyField = "proxyauthorization"
 	sensitiveBodyAccessToken        sensitiveBodyField = "accesstoken"
 	sensitiveBodyRefreshToken       sensitiveBodyField = "refreshtoken"
+	sensitiveBodyContinuationToken  sensitiveBodyField = "continuationtoken"
 	sensitiveBodyIDToken            sensitiveBodyField = "idtoken"
 	sensitiveBodyToken              sensitiveBodyField = "token"
 	sensitiveBodyAPIKey             sensitiveBodyField = "apikey"
@@ -933,7 +934,7 @@ func sensitiveJSONField(name string) bool {
 	switch sensitiveBodyField(normalized) {
 	case sensitiveBodyAuthorization, sensitiveBodyProxyAuthorization,
 		sensitiveBodyAccessToken, sensitiveBodyRefreshToken, sensitiveBodyIDToken,
-		sensitiveBodyToken, sensitiveBodyField(
+		sensitiveBodyContinuationToken, sensitiveBodyToken, sensitiveBodyField(
 			"authtoken",
 		), sensitiveBodyAPIKey, sensitiveBodyXAPIKey,
 		sensitiveBodyCookie, sensitiveBodyCookies, sensitiveBodySetCookie,
@@ -1082,6 +1083,8 @@ func containsSensitiveBodyMarker(body []byte) bool {
 		[]byte(`"accesstoken"`),
 		[]byte(`"refresh_token"`),
 		[]byte(`"refreshtoken"`),
+		[]byte(`"continuationtoken"`),
+		[]byte(`"continuation_token"`),
 		[]byte(`"id_token"`),
 		[]byte(`"idtoken"`),
 		[]byte(`"token"`),

@@ -1,6 +1,7 @@
 package antigravity
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -270,23 +271,14 @@ func (p *Provider) Execute(
 		defer turn.finish()
 	}
 
-	if conversationID == "" {
-		conversationID = request.RequestID
-	}
+	conversationID = cmp.Or(conversationID, request.RequestID)
 
 	headers, identity, err := p.streamOutboundHeaders(ctx, project)
 	if err != nil {
 		return result, err
 	}
 
-	envelopeConversationID := conversationID
-	trajectoryID := ""
-	sessionID := conversationID
-	if identity.HasRequestLabels {
-		envelopeConversationID = cliUUID(conversationID)
-		trajectoryID = cliUUID("trajectory:" + conversationID)
-		sessionID = cliSessionID(conversationID)
-	}
+	envelopeConversationID, trajectoryID, sessionID := generationIdentity(conversationID, identity)
 
 	p.ensureSessionStartup(ctx, identity, token, fingerprint)
 	p.ensureTrajectoryACLs(ctx, identity, token, fingerprint, trajectoryID)
@@ -302,20 +294,18 @@ func (p *Provider) Execute(
 		return result, err
 	}
 
-	envelope, err := NewCodeAssistEnvelope(
-		body,
-		EnvelopeMetadata{
-			Model:          request.Model,
-			Project:        project,
-			ConversationID: envelopeConversationID,
-			SessionID:      sessionID,
-			UnixMillis:     p.now().UnixMilli(),
-			UUID:           trajectoryID,
-			Step:           len(body.Contents),
-			Turn:           countModelTurns(body.Contents),
-			Labels:         buildLabelsFromIdentity(identity, request.Model, modelEnum),
-		},
-	)
+	metadata := EnvelopeMetadata{
+		Model:          request.Model,
+		Project:        project,
+		ConversationID: envelopeConversationID,
+		SessionID:      sessionID,
+		UnixMillis:     p.now().UnixMilli(),
+		UUID:           trajectoryID,
+		Step:           len(body.Contents),
+		Turn:           countModelTurns(body.Contents),
+		Labels:         buildLabelsFromIdentity(identity, request.Model, modelEnum),
+	}
+	envelope, err := NewCodeAssistEnvelope(body, metadata)
 	if err != nil {
 		return result, err
 	}
@@ -324,7 +314,16 @@ func (p *Provider) Execute(
 		turn.prepare(ctx, p, envelope, credentials, identity)
 	}
 
-	return p.readPreparedGeneration(ctx, token, envelope, headers, turn, toolMapper, writer)
+	return p.readPreparedGeneration(
+		ctx,
+		token,
+		envelope,
+		headers,
+		turn,
+		toolMapper,
+		writer,
+		metadata,
+	)
 }
 
 func (p *Provider) readPreparedGeneration(
@@ -335,8 +334,9 @@ func (p *Provider) readPreparedGeneration(
 	turn *keepAliveTurn,
 	toolMapper toolNameMapper,
 	writer provider.EventWriter,
+	metadata EnvelopeMetadata,
 ) (provider.Result, error) {
-	prepared, err := prepareStream(ctx, token, envelope, headers)
+	prepared, err := p.prepareGeneration(ctx, token, envelope, headers, metadata)
 	if err != nil {
 		return provider.Result{}, err
 	}
@@ -376,21 +376,9 @@ func (p *Provider) executeStream(
 	turn *keepAliveTurn,
 ) (provider.Result, error) {
 	for attempt := 0; ; attempt++ {
-		var result provider.Result
-		response, err := p.client.streamPrepared(ctx, prepared)
-		if err == nil {
-			state, readErr := readGeneration(ctx, response.Body, writer, turn)
-			_ = response.Body.Close()
-			result = state.result
-			if state.wroteEvent {
-				return result, readErr
-			}
-
-			err = readErr
-		}
-
-		if err == nil {
-			return result, nil
+		result, committed, err := p.runGeneration(ctx, prepared, writer, turn)
+		if committed || err == nil {
+			return result, err
 		}
 
 		var upstream *UpstreamError

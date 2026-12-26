@@ -148,6 +148,8 @@ type preparedStream struct {
 	captureBody []byte
 	headers     http.Header
 	sessionID   string
+	continueAt  func(context.Context, string) (*preparedStream, error)
+	outputLimit int
 }
 
 func prepareStream(
@@ -196,6 +198,8 @@ func prepareStream(
 		captureBody: rawBody,
 		headers:     outbound,
 		sessionID:   envelope.Request.SessionID,
+		continueAt:  nil,
+		outputLimit: 0,
 	}, nil
 }
 
