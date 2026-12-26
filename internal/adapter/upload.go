@@ -81,7 +81,8 @@ func (s *Server) streamResponses(
 	}
 
 	request.DiscoveredTools = discoveredTools
-	if savedInput != nil && (request.Store == nil || *request.Store) {
+	if savedInput != nil &&
+		(request.Store == nil || *request.Store || hasSavedResponseID(request)) {
 		data, err := json.Marshal(savedInput)
 		if err != nil {
 			return adapterErrInternal("encode Responses input for storage", err)

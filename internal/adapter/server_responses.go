@@ -128,9 +128,21 @@ func (s *Server) dispatchResponsesInput(
 	}
 
 	if rejected := adaptercompat.RejectedParam(
-		func(param string) int { return int(responseRequest.Fields.Presence(param)) },
+		func(param string) int { return responsesProjectionPresence(responseRequest, param) },
 	); rejected != "" {
 		return adapterErrInvalidRequest(rejected+" is not supported by Clyde", nil)
+	}
+
+	previous, historyErr := s.restoreResponseHistory(ctx, hctx, &responseRequest)
+	if historyErr != nil {
+		return historyErr
+	}
+
+	if previous != nil {
+		ctx = context.WithValue(ctx, responsesInputStorageKey{}, responseRequest.Input)
+		request = request.WithContext(ctx)
+		hctx.Request = request
+		messages = nil
 	}
 
 	req, droppedTools, projectionErr := projectResponsesRequest(responseRequest, messages)
@@ -138,15 +150,9 @@ func (s *Server) dispatchResponsesInput(
 		return projectionErr
 	}
 
-	forceStreamUsageOptIn(&req)
-
-	resolvedReq, resolverErr := resolveResponsesRequest(
-		openAIIngressSurface(ctx),
-		req,
-		adapterresolver.NewModelRegistryAdapter(s.modelRegistry()),
-	)
-	if resolverErr != nil {
-		return nativeResponsesResolverError(resolverErr)
+	resolvedReq, resolveErr := s.resolveProjectedResponses(ctx, &req)
+	if resolveErr != nil {
+		return resolveErr
 	}
 
 	if body == nil && !s.canStreamResponses(resolvedReq.Provider) {
@@ -176,6 +182,12 @@ func (s *Server) dispatchResponsesInput(
 	}
 
 	if resolvedReq.Provider == adapterresolver.ProviderPassthrough {
+		if previous != nil {
+			return previousResponseError(
+				"saved response history requires a Clyde translation provider",
+			)
+		}
+
 		s.forwardPassthroughResponsesWire(writer, request, reqID, &resolvedReq, wireBody, body)
 
 		return nil
@@ -246,6 +258,23 @@ func (s *Server) validateResponsesDispatch(
 	return nil
 }
 
+func (s *Server) resolveProjectedResponses(
+	ctx context.Context,
+	request *ChatRequest,
+) (adapterresolver.ResolvedRequest, error) {
+	forceStreamUsageOptIn(request)
+	resolved, err := resolveResponsesRequest(
+		openAIIngressSurface(ctx),
+		*request,
+		adapterresolver.NewModelRegistryAdapter(s.modelRegistry()),
+	)
+	if err != nil {
+		return resolved, nativeResponsesResolverError(err)
+	}
+
+	return resolved, nil
+}
+
 func (s *Server) tryDispatchNativeCodexResponses(
 	ctx context.Context,
 	w http.ResponseWriter,
@@ -267,6 +296,10 @@ func (s *Server) tryDispatchNativeCodexResponses(
 		return false, adapterErrInvalidJSON("invalid JSON: "+parseErr.Error(), parseErr)
 	}
 
+	if hasSavedResponseID(rr) {
+		return false, nil
+	}
+
 	if rejected := adaptercompat.RejectedParam(
 		func(param string) int { return int(rr.Fields.Presence(param)) },
 	); rejected != "" {
@@ -286,14 +319,9 @@ func (s *Server) tryDispatchNativeCodexResponses(
 		req = rawCompactionRequest
 	}
 
-	forceStreamUsageOptIn(&req)
-	resolvedReq, resolverErr := resolveResponsesRequest(
-		openAIIngressSurface(ctx),
-		req,
-		adapterresolver.NewModelRegistryAdapter(s.modelRegistry()),
-	)
-	if resolverErr != nil {
-		return false, nativeResponsesResolverError(resolverErr)
+	resolvedReq, resolveErr := s.resolveProjectedResponses(ctx, &req)
+	if resolveErr != nil {
+		return false, resolveErr
 	}
 
 	resolvedReq.RequestID = requestID
@@ -712,117 +740,6 @@ func (s *Server) copyNativeResponses(
 	}
 }
 
-// responsesRequestToChatRequest projects a typed Responses request into
-// the ChatRequest the shared resolve pipeline consumes. It carries the
-// model, streaming flag, reasoning, sampling, and Responses input fields
-// through unchanged, folds `input` into messages, and prepends
-// `instructions` as a system message. It splits the raw Responses tools
-// array leniently, keeping client function tools and returning the type
-// labels of any built-in or custom tools it dropped so the caller can
-// warn about them.
-func responsesRequestToChatRequest(
-	rr adapteropenai.ResponsesRequest,
-) (ChatRequest, []string, *adapterError) {
-	return projectResponsesRequest(rr, nil)
-}
-
-func projectResponsesRequest(
-	rr adapteropenai.ResponsesRequest,
-	messages []ChatMessage,
-) (ChatRequest, []string, *adapterError) {
-	if strings.TrimSpace(rr.Model) == "" {
-		return ChatRequest{}, nil, adapterErrInvalidRequest("model is required", nil)
-	}
-
-	if len(rr.DiscoveredTools) == 0 && len(rr.Input) > 0 {
-		rr.DiscoveredTools = adapteropenai.ExtractDiscoveredToolsFromInput(rr.Input)
-	}
-
-	functionTools, droppedTools := adapteropenai.SplitResponsesToolsWithDiscovered(
-		rr.Tools,
-		rr.DiscoveredTools,
-	)
-	req := ChatRequest{
-		Model:                rr.Model,
-		Messages:             messages,
-		Input:                rr.Input,
-		Stream:               rr.Stream != nil && *rr.Stream,
-		StreamOptions:        nil,
-		ReasoningEffort:      "",
-		Reasoning:            rr.Reasoning,
-		Tools:                functionTools,
-		ToolChoice:           rr.ToolChoice,
-		Functions:            nil,
-		FunctionCall:         nil,
-		N:                    0,
-		User:                 responsesString(rr.User),
-		Temperature:          rr.Temperature,
-		TopP:                 rr.TopP,
-		MaxTokens:            rr.MaxTokens,
-		MaxComplTokens:       rr.MaxCompletionTokens,
-		MaxOutputTokens:      rr.MaxOutputTokens,
-		PresencePenalty:      nil,
-		FrequencyPenalty:     nil,
-		LogitBias:            nil,
-		Logprobs:             nil,
-		TopLogprobs:          nil,
-		Stop:                 rr.Stop,
-		Seed:                 nil,
-		ResponseFormat:       nil,
-		Audio:                nil,
-		Modalities:           nil,
-		ParallelTools:        rr.ParallelTools,
-		Store:                rr.Store,
-		Metadata:             rr.Metadata,
-		Include:              rr.Include,
-		ServiceTier:          responsesString(rr.ServiceTier),
-		Text:                 rr.Text,
-		Truncation:           responsesString(rr.Truncation),
-		PromptCacheRetention: responsesString(rr.PromptCacheRetention),
-	}
-
-	// The Responses input may be a bare JSON string (a single user turn)
-	// or the array-of-items shape normalizeRequestMessages folds. Handle
-	// the string form here; leave the array form for the shared folder.
-	trimmed := strings.TrimSpace(string(rr.Input))
-	if len(trimmed) > 0 && trimmed[0] == '"' {
-		req.Input = nil
-		req.Messages = []ChatMessage{responsesUserMessage(json.RawMessage(trimmed))}
-	}
-
-	if normErr := normalizeRequestMessages(&req); normErr != nil {
-		var aerr *adapterError
-		if errors.As(normErr, &aerr) {
-			return ChatRequest{}, nil, aerr
-		}
-
-		return ChatRequest{}, nil, adapterErrInvalidRequest(normErr.Error(), normErr)
-	}
-
-	if instructions := responsesString(rr.Instructions); strings.TrimSpace(instructions) != "" {
-		req.Messages = append([]ChatMessage{responsesSystemMessage(instructions)}, req.Messages...)
-	}
-
-	if len(req.Messages) == 0 {
-		return ChatRequest{}, nil, adapterErrInvalidRequest(
-			errResponsesProjectionInputRequired.Error(),
-			errResponsesProjectionInputRequired,
-		)
-	}
-
-	return req, droppedTools, nil
-}
-
-func responsesString(value *string) string {
-	if value == nil {
-		return ""
-	}
-
-	return *value
-}
-
-// responsesSystemMessage builds the system ChatMessage the projection
-// prepends from the Responses `instructions` field.
 func responsesSystemMessage(instructions string) ChatMessage {
 	return ChatMessage{
 		Role:             "system",
@@ -1118,6 +1035,7 @@ func (s *Server) dispatchResponsesCollect(
 	body, marshalErr := json.Marshal(resp)
 	if marshalErr != nil {
 		s.respondAdapterError(w, r, adapterErrInternal("marshal responses object", marshalErr))
+
 		return
 	}
 

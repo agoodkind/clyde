@@ -67,24 +67,7 @@ func newAntigravityRoutingServer(t *testing.T, upstream http.Handler) *Server {
 func newAntigravityRoutingServerAt(t *testing.T, baseURL string) *Server {
 	t.Helper()
 
-	cfg := baseConfig()
-	cfg.Antigravity = config.AdapterAntigravity{
-		Enabled:       true,
-		BaseURL:       baseURL,
-		ClientVersion: "1.2.3",
-		ClientID:      "fixture-client",
-		ClientSecret:  "fixture-secret",
-		Project:       "fixture-project",
-	}
-	cfg.ModelRoutes = append(
-		cfg.ModelRoutes,
-		modelRouteForTest(
-			"gemini-*",
-			config.AdapterModelProviderAntigravity,
-			config.AdapterIngressOpenAI,
-			config.AdapterIngressCursor,
-		),
-	)
+	cfg := antigravityRoutingTestConfig(baseURL)
 	srv, err := New(
 		t.Context(),
 		cfg,
@@ -106,6 +89,29 @@ func newAntigravityRoutingServerAt(t *testing.T, baseURL string) *Server {
 	}
 
 	return srv
+}
+
+func antigravityRoutingTestConfig(upstreamURL string) config.AdapterConfig {
+	cfg := baseConfig()
+	cfg.Antigravity = config.AdapterAntigravity{
+		Enabled:       true,
+		BaseURL:       upstreamURL,
+		ClientVersion: "1.2.3",
+		ClientID:      "fixture-client",
+		ClientSecret:  "fixture-secret",
+		Project:       "fixture-project",
+	}
+	cfg.ModelRoutes = append(
+		cfg.ModelRoutes,
+		modelRouteForTest(
+			"gemini-*",
+			config.AdapterModelProviderAntigravity,
+			config.AdapterIngressOpenAI,
+			config.AdapterIngressCursor,
+		),
+	)
+
+	return cfg
 }
 
 func TestAntigravityGenericChatRestoresScopedToolSignature(t *testing.T) {
