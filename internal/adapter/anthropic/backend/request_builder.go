@@ -119,7 +119,6 @@ func BuildRequest(
 	}
 
 	ApplyThinkingConfig(&out, resolved, strippedModel)
-	out.FeatureVector = resolvedRequestFeatureVector(out, resolved.WireProfile)
 	if userID := cfg.Identity.EncodeUserID(); userID != "" {
 		out.Metadata = &anthropic.RequestMetadata{UserID: userID}
 	}
@@ -129,7 +128,7 @@ func BuildRequest(
 	// false at this stage; response_runtime sets it on streaming
 	// dispatch. We mirror claude-cli's gate (thinking-on only) so the
 	// upstream cache fingerprint matches whether streamed or not.
-	if out.Thinking != nil && out.Thinking.Type != "disabled" {
+	if out.Thinking != nil && out.Thinking.Type != thinkingTypeDisabled {
 		out.ContextManagement = &anthropic.ContextManagement{
 			Edits: []anthropic.ContextManagementEdit{
 				{
@@ -141,6 +140,7 @@ func BuildRequest(
 	}
 
 	applyConversationLineage(&out, cfg)
+	out.FeatureVector = resolvedRequestFeatureVector(out, resolved.WireProfile, cfg)
 
 	return out, nil
 }
@@ -406,10 +406,23 @@ func requestedOutputTokens(req adapteropenai.ChatRequest) *int {
 func resolvedRequestFeatureVector(
 	req anthropic.Request,
 	wireProfile string,
+	cfg BuildRequestConfig,
 ) anthropic.WireFlavorFeatureVector {
+	requestClass := "main"
+	if cfg.IsSubagent {
+		requestClass = "subagent"
+	}
+
 	return anthropic.WireFlavorFeatureVector{
-		ModelID:     strings.TrimSpace(req.Model),
-		WireProfile: strings.TrimSpace(wireProfile),
+		ModelID:      strings.TrimSpace(req.Model),
+		WireProfile:  strings.TrimSpace(wireProfile),
+		RequestClass: requestClass,
+		IsThreadContinuation: req.Thread != nil &&
+			strings.TrimSpace(req.Thread.PreviousMessageID) != "",
+		HasTools:            len(req.Tools) > 0,
+		HasThinking:         req.Thinking != nil && req.Thinking.Type != thinkingTypeDisabled,
+		HasStructuredOutput: req.OutputConfig != nil && len(req.OutputConfig.Format) > 0,
+		IsSubagent:          cfg.IsSubagent,
 	}
 }
 

@@ -341,7 +341,19 @@ func (c *Client) applyFlavorCountTokensHeaders(
 		return headers
 	}
 
-	flavor, err := c.activeFlavor(ctx, WireFlavorFeatureVector{ModelID: model, WireProfile: ""})
+	flavor, err := c.activeFlavor(
+		ctx,
+		WireFlavorFeatureVector{
+			ModelID:              model,
+			WireProfile:          "",
+			RequestClass:         "",
+			IsThreadContinuation: false,
+			HasTools:             false,
+			HasThinking:          false,
+			HasStructuredOutput:  false,
+			IsSubagent:           false,
+		},
+	)
 	if err != nil {
 		return headers
 	}

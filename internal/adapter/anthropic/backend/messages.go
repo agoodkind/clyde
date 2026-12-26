@@ -121,7 +121,8 @@ func applyNativeResolution(
 		req.MaxTokens = resolved.MaxOutputTokens
 	}
 
-	req.FeatureVector = resolvedRequestFeatureVector(*req, resolved.WireProfile)
+	req.FeatureVector.ModelID = req.Model
+	req.FeatureVector.WireProfile = resolved.WireProfile
 }
 
 func prependNativeInstructions(req *anthropic.Request, instructions string) {

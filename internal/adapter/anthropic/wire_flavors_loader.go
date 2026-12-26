@@ -257,6 +257,8 @@ func projectFlavorShape(shape mitm.FlavorShape) WireFlavor {
 	return WireFlavor{
 		Slug:               shape.Slug,
 		UserAgent:          userAgent,
+		CLIVersion:         VersionFromUserAgent(userAgent),
+		RecordCount:        shape.RecordCount,
 		AnthropicVersion:   anthropicVersion,
 		AnthropicBeta:      anthropicBeta,
 		BetaFlags:          splitBetaFlags(anthropicBeta),
@@ -273,18 +275,93 @@ func featureVectorsFromShape(shape mitm.FlavorShape) []WireFlavorFeatureVector {
 		return nil
 	}
 
+	requestClass := requestClassFromShape(shape)
+	isThreadContinuation := shapeHasThreadContinuation(shape)
+	hasTools := slices.Contains(shape.Signature.BodyKeys, "tools")
+	hasThinking := slices.Contains(shape.Signature.BodyKeys, "thinking")
+	hasStructuredOutput := shapeHasStructuredOutput(shape)
+	isSubagent := requestClass == requestClassSubagent
+
 	out := make([]WireFlavorFeatureVector, 0, len(shape.FeatureVectors))
 	for _, feature := range shape.FeatureVectors {
 		out = append(
 			out,
 			WireFlavorFeatureVector{
-				ModelID:     feature.ModelID,
-				WireProfile: "",
+				ModelID:              feature.ModelID,
+				WireProfile:          "",
+				RequestClass:         requestClass,
+				IsThreadContinuation: isThreadContinuation,
+				HasTools:             hasTools,
+				HasThinking:          hasThinking,
+				HasStructuredOutput:  hasStructuredOutput,
+				IsSubagent:           isSubagent,
 			},
 		)
 	}
 
 	return out
+}
+
+func requestClassFromShape(shape mitm.FlavorShape) string {
+	class := strings.ToLower(
+		strings.TrimSpace(constantHeaderValueFromShape(shape, "x-claude-code-request-class")),
+	)
+	if class != "" {
+		return class
+	}
+
+	if constantHeaderValueFromShape(shape, "x-claude-code-compaction") != "" ||
+		constantHeaderValueFromShape(shape, "x-cc-compaction-request") != "" {
+		return requestClassCompaction
+	}
+
+	return normalizeFirstPartyRequestClass(
+		constantHeaderValueFromShape(shape, "x-claude-1p-request-class"),
+	)
+}
+
+func shapeHasStructuredOutput(shape mitm.FlavorShape) bool {
+	for _, field := range shape.Body.Fields {
+		if field.Name != "output_config" {
+			continue
+		}
+
+		if len(field.SubFields) == 0 {
+			return true
+		}
+
+		for _, sub := range field.SubFields {
+			if sub.Name == "format" {
+				return true
+			}
+		}
+
+		return false
+	}
+
+	return slices.Contains(shape.Signature.BodyKeys, "output_config")
+}
+
+func shapeHasThreadContinuation(shape mitm.FlavorShape) bool {
+	for _, field := range shape.Body.Fields {
+		if field.Name != "thread" {
+			continue
+		}
+
+		if len(field.SubFields) == 0 {
+			return true
+		}
+
+		for _, sub := range field.SubFields {
+			if sub.Name == "previous_message_id" {
+				return true
+			}
+		}
+
+		return false
+	}
+
+	return slices.Contains(shape.Signature.BodyKeys, "thread")
 }
 
 // constantHeaderValueFromShape returns the single observed value of a

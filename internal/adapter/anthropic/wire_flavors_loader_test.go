@@ -404,3 +404,171 @@ func TestSelectInteractiveFlavorRejectsBaselineWithoutInteractiveFlavor(t *testi
 		t.Fatalf("error = %v, want ErrBaselineInvalid", err)
 	}
 }
+
+func TestSelectInteractiveFlavorPrefersNewestCLIVersionAndHighestRecordCount(t *testing.T) {
+	t.Parallel()
+
+	const modelID = "claude-opus-4-7"
+	flavors := map[string]WireFlavor{
+		"claude-code-interactive-aaa": {
+			Slug:        "claude-code-interactive-aaa",
+			CLIVersion:  "2.1.348",
+			RecordCount: 100,
+			FeatureVectors: []WireFlavorFeatureVector{
+				{ModelID: modelID},
+			},
+		},
+		"claude-code-interactive-bbb": {
+			Slug:        "claude-code-interactive-bbb",
+			CLIVersion:  "2.1.358",
+			RecordCount: 10,
+			FeatureVectors: []WireFlavorFeatureVector{
+				{ModelID: modelID},
+			},
+		},
+		"claude-code-interactive-ccc": {
+			Slug:        "claude-code-interactive-ccc",
+			CLIVersion:  "2.1.358",
+			RecordCount: 50,
+			FeatureVectors: []WireFlavorFeatureVector{
+				{ModelID: modelID},
+			},
+		},
+	}
+
+	selection, err := selectInteractiveFlavor(
+		flavors,
+		WireFlavorFeatureVector{ModelID: modelID},
+		nil,
+	)
+	if err != nil {
+		t.Fatalf("selectInteractiveFlavor: %v", err)
+	}
+
+	if selection.slug != "claude-code-interactive-ccc" {
+		t.Fatalf("selection.slug = %q, want claude-code-interactive-ccc", selection.slug)
+	}
+}
+
+func TestSelectInteractiveFlavorMatchesFeatureVector(t *testing.T) {
+	t.Parallel()
+
+	const modelID = "claude-opus-4-7"
+	flavors := map[string]WireFlavor{
+		"claude-code-interactive-tools-thinking": {
+			Slug:        "claude-code-interactive-tools-thinking",
+			CLIVersion:  "2.1.358",
+			RecordCount: 25,
+			FeatureVectors: []WireFlavorFeatureVector{
+				{
+					ModelID:     modelID,
+					HasTools:    true,
+					HasThinking: true,
+				},
+			},
+		},
+		"claude-code-interactive-plain": {
+			Slug:        "claude-code-interactive-plain",
+			CLIVersion:  "2.1.358",
+			RecordCount: 25,
+			FeatureVectors: []WireFlavorFeatureVector{
+				{
+					ModelID:     modelID,
+					HasTools:    false,
+					HasThinking: false,
+				},
+			},
+		},
+	}
+
+	toolsThinkingSelection, err := selectInteractiveFlavor(
+		flavors,
+		WireFlavorFeatureVector{
+			ModelID:     modelID,
+			HasTools:    true,
+			HasThinking: true,
+		},
+		nil,
+	)
+	if err != nil {
+		t.Fatalf("selectInteractiveFlavor (tools+thinking): %v", err)
+	}
+
+	if toolsThinkingSelection.slug != "claude-code-interactive-tools-thinking" {
+		t.Fatalf(
+			"tools+thinking selection = %q, want claude-code-interactive-tools-thinking",
+			toolsThinkingSelection.slug,
+		)
+	}
+
+	plainSelection, err := selectInteractiveFlavor(
+		flavors,
+		WireFlavorFeatureVector{
+			ModelID:     modelID,
+			HasTools:    false,
+			HasThinking: false,
+		},
+		nil,
+	)
+	if err != nil {
+		t.Fatalf("selectInteractiveFlavor (plain): %v", err)
+	}
+
+	if plainSelection.slug != "claude-code-interactive-plain" {
+		t.Fatalf("plain selection = %q, want claude-code-interactive-plain", plainSelection.slug)
+	}
+}
+
+func TestLoaderProjectsVersionRecordCountAndInferredFeatures(t *testing.T) {
+	t.Parallel()
+
+	shape := testInteractiveFlavorShape()
+	shape.RecordCount = 42
+	shape.Signature.BodyKeys = append(
+		shape.Signature.BodyKeys,
+		"tools",
+		"thinking",
+		"output_config",
+		"thread",
+	)
+	shape.FeatureVectors = []mitm.RequestFeatures{
+		{ModelID: "claude-opus-4-7"},
+	}
+
+	store := seedStoreWithFlavors(t, []mitm.FlavorShape{shape})
+	flavors, err := newWireFlavorsLoader().Load(context.Background(), store)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+
+	flavor, ok := flavors[shape.Slug]
+	if !ok {
+		t.Fatalf("flavor %q missing", shape.Slug)
+	}
+
+	if flavor.RecordCount != 42 {
+		t.Fatalf("RecordCount = %d, want 42", flavor.RecordCount)
+	}
+
+	if flavor.CLIVersion != "2.1.123" {
+		t.Fatalf("CLIVersion = %q, want 2.1.123", flavor.CLIVersion)
+	}
+
+	if len(flavor.FeatureVectors) != 1 {
+		t.Fatalf("FeatureVectors len = %d, want 1", len(flavor.FeatureVectors))
+	}
+
+	got := flavor.FeatureVectors[0]
+	want := WireFlavorFeatureVector{
+		ModelID:              "claude-opus-4-7",
+		RequestClass:         "main",
+		IsThreadContinuation: true,
+		HasTools:             true,
+		HasThinking:          true,
+		HasStructuredOutput:  true,
+		IsSubagent:           false,
+	}
+	if got != want {
+		t.Fatalf("FeatureVectors[0] = %+v, want %+v", got, want)
+	}
+}
