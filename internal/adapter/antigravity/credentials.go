@@ -11,6 +11,8 @@ type Credential struct {
 	RefreshToken string
 	ExpiresAt    time.Time
 	Fingerprint  string
+	// LoginID identifies the login across access token renewals.
+	LoginID string
 }
 
 // CredentialSource reads the user's existing Antigravity login.

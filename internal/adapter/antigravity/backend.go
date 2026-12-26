@@ -231,6 +231,7 @@ func (p *Provider) Execute(
 	writer provider.EventWriter,
 ) (provider.Result, error) {
 	var result provider.Result
+	order := p.keepAlives.turnOrder()
 
 	body, err := BuildGenerateContent(request, p.includeThoughts)
 	if err != nil {
@@ -242,10 +243,12 @@ func (p *Provider) Execute(
 	applySystemPromptPrefix(&body, p.systemPromptPrefix)
 	p.lastGenerationAt.Store(p.now().UnixNano())
 
-	token, fingerprint, err := p.authorization(ctx)
+	credentials, err := p.authorize(ctx)
 	if err != nil {
 		return result, err
 	}
+
+	token, fingerprint := credentials.token, credentials.fingerprint
 
 	project, err := p.generationProject(ctx, token, fingerprint)
 	if err != nil {
@@ -257,7 +260,7 @@ func (p *Provider) Execute(
 		conversationID = clydeingress.ChatKey(request.Correlation)
 	}
 
-	turn := p.keepAlives.begin(conversationID, fingerprint)
+	turn := p.keepAlives.begin(conversationID, credentials.login, p.loginProfile(ctx), order)
 	if turn != nil {
 		defer turn.finish()
 	}
@@ -303,7 +306,7 @@ func (p *Provider) Execute(
 	}
 
 	if turn != nil {
-		turn.prepare(ctx, p, envelope, token, identity)
+		turn.prepare(ctx, p, envelope, credentials, identity)
 	}
 
 	response, err := p.openStream(ctx, token, envelope, headers)
@@ -335,6 +338,7 @@ func (p *Provider) generationProject(
 			RefreshToken: "",
 			ExpiresAt:    time.Time{},
 			Fingerprint:  fingerprint,
+			LoginID:      "",
 		},
 	)
 }
@@ -542,19 +546,67 @@ func buildLabelsFromIdentity(
 	}
 }
 
+func (p *Provider) loginProfile(ctx context.Context) authprofile.ProfileID {
+	if scoped, ok := p.auth.(*authprofile.ScopedAuth); ok {
+		profile, err := scoped.Profile(ctx)
+		if err != nil {
+			return ""
+		}
+
+		return profile
+	}
+
+	return authprofile.DefaultProfile
+}
+
 func (p *Provider) authorization(ctx context.Context) (string, string, error) {
+	credentials, err := p.authorize(ctx)
+
+	return credentials.token, credentials.fingerprint, err
+}
+
+type authorizedLogin struct {
+	token       string
+	fingerprint string
+	login       string
+}
+
+func (p *Provider) authorize(ctx context.Context) (authorizedLogin, error) {
 	if manager, ok := p.auth.(*AuthManager); ok {
-		return manager.tokenForProject(ctx)
+		return manager.authorize(ctx)
+	}
+
+	if source, ok := p.auth.(authprofile.AccountTokenSource); ok {
+		token, login, err := source.AccountToken(ctx)
+		if err == nil {
+			return authorizedLogin{
+				token:       token,
+				fingerprint: accessTokenFingerprint(token),
+				login:       login,
+			}, nil
+		}
+
+		if !errors.Is(err, authprofile.ErrAccountIDUnavailable) {
+			slog.WarnContext(ctx, "adapter.antigravity.token_unavailable", "provider", p.ID())
+
+			return authorizedLogin{}, fmt.Errorf("get Antigravity account credentials: %w", err)
+		}
 	}
 
 	token, err := p.auth.Token(ctx)
 	if err != nil {
 		slog.WarnContext(ctx, "adapter.antigravity.token_unavailable", "provider", p.ID())
 
-		return "", "", fmt.Errorf("get Antigravity access token: %w", err)
+		return authorizedLogin{}, fmt.Errorf("get Antigravity access token: %w", err)
 	}
 
+	fingerprint := accessTokenFingerprint(token)
+
+	return authorizedLogin{token: token, fingerprint: fingerprint, login: fingerprint}, nil
+}
+
+func accessTokenFingerprint(token string) string {
 	digest := sha256.Sum256([]byte(token))
 
-	return token, hex.EncodeToString(digest[:]), nil
+	return hex.EncodeToString(digest[:])
 }

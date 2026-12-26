@@ -5,9 +5,12 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
+	"goodkind.io/clyde/internal/authprofile"
 	"goodkind.io/clyde/internal/livetrack"
 )
 
@@ -22,19 +25,22 @@ var (
 )
 
 type keepAliveManager struct {
-	mu      sync.Mutex
-	active  map[keepAliveKey]*keepAliveTurn
-	running sync.WaitGroup
+	mu       sync.Mutex
+	active   map[keepAliveKey]*keepAliveTurn
+	running  sync.WaitGroup
+	nextTurn atomic.Uint64
 }
 
 type keepAliveKey struct {
-	chat        string
-	fingerprint string
+	profile authprofile.ProfileID
+	chat    string
+	login   string
 }
 
 type keepAliveTurn struct {
 	manager   *keepAliveManager
 	key       keepAliveKey
+	order     uint64
 	cancel    context.CancelFunc
 	policy    keepAlivePolicy
 	start     func(time.Time)
@@ -91,17 +97,26 @@ func (manager *keepAliveManager) shutdown(ctx context.Context) error {
 //
 // Example:
 //   - A switch to another provider cancels pings when stop-on-close is enabled.
-func (backend *Provider) LeaveChat(chat string) {
+func (backend *Provider) LeaveChat(ctx context.Context, chat string) {
 	manager := backend.keepAlives
 	if manager == nil {
 		return
+	}
+
+	profiles := []authprofile.ProfileID{authprofile.DefaultProfile}
+	if scoped, ok := backend.auth.(*authprofile.ScopedAuth); ok {
+		var err error
+		profiles, err = scoped.Profiles(ctx)
+		if err != nil {
+			return
+		}
 	}
 
 	manager.mu.Lock()
 	defer manager.mu.Unlock()
 
 	for key, turn := range manager.active {
-		if key.chat != chat {
+		if key.chat != chat || !slices.Contains(profiles, key.profile) {
 			continue
 		}
 
@@ -113,10 +128,13 @@ func (backend *Provider) LeaveChat(chat string) {
 	}
 }
 
-// Reserve a chat before the model lookup. A slow response from an older turn
-// must never replace a newer turn's timer.
-func (manager *keepAliveManager) begin(chat, fingerprint string) *keepAliveTurn {
-	if manager == nil || chat == "" || fingerprint == "" {
+func (manager *keepAliveManager) begin(
+	chat string,
+	login string,
+	profile authprofile.ProfileID,
+	order uint64,
+) *keepAliveTurn {
+	if manager == nil || chat == "" || login == "" || profile == "" {
 		return nil
 	}
 
@@ -126,7 +144,23 @@ func (manager *keepAliveManager) begin(chat, fingerprint string) *keepAliveTurn 
 		return nil
 	}
 
-	key := keepAliveKey{chat: chat, fingerprint: fingerprint}
+	key := keepAliveKey{chat: chat, login: login, profile: profile}
+
+	// A delayed credential or project lookup can finish after a newer turn.
+	for activeKey, active := range manager.active {
+		if activeKey.profile == profile && active.order > order &&
+			(activeKey == key || activeKey.login != login) {
+			return nil
+		}
+	}
+
+	for key, active := range manager.active {
+		if key.profile == profile && key.login != login {
+			delete(manager.active, key)
+			active.cancel()
+		}
+	}
+
 	if previous := manager.active[key]; previous != nil {
 		previous.cancel()
 		slog.Debug("adapter.antigravity.keepalive_replaced", "conversation_id", chat)
@@ -134,6 +168,7 @@ func (manager *keepAliveManager) begin(chat, fingerprint string) *keepAliveTurn 
 
 	var turn keepAliveTurn
 	turn.key = key
+	turn.order = order
 	turn.manager = manager
 	turn.cancel = func() {}
 	manager.active[key] = &turn
@@ -141,14 +176,28 @@ func (manager *keepAliveManager) begin(chat, fingerprint string) *keepAliveTurn 
 	return &turn
 }
 
+func (manager *keepAliveManager) turnOrder() uint64 {
+	if manager == nil {
+		return 0
+	}
+
+	return manager.nextTurn.Add(1)
+}
+
 func (turn *keepAliveTurn) prepare(
 	ctx context.Context,
 	backend *Provider,
 	request CodeAssistEnvelope,
-	token string,
+	credentials authorizedLogin,
 	identity WireIdentity,
 ) {
-	policy := backend.keepAlivePolicy(ctx, token, turn.key.fingerprint, request.Model, identity)
+	policy := backend.keepAlivePolicy(
+		ctx,
+		credentials.token,
+		credentials.fingerprint,
+		request.Model,
+		identity,
+	)
 	if policy.maxPings <= 0 || ctx.Err() != nil {
 		return
 	}
@@ -254,7 +303,7 @@ func (turn *keepAliveTurn) run(
 			return
 		}
 
-		usage, err := backend.ping(ctx, turn.key.fingerprint, keepAliveRequest(request, sequence))
+		usage, err := backend.ping(ctx, turn.key.login, keepAliveRequest(request, sequence))
 		if err != nil {
 			log.DebugContext(
 				ctx,
@@ -286,16 +335,16 @@ func (turn *keepAliveTurn) run(
 
 func (backend *Provider) ping(
 	ctx context.Context,
-	fingerprint string,
+	login string,
 	request CodeAssistEnvelope,
 ) (streamUsage, error) {
 	var usage streamUsage
-	token, current, err := backend.authorization(ctx)
+	credentials, err := backend.authorize(ctx)
 	if err != nil {
 		return usage, err
 	}
 
-	if current != fingerprint {
+	if credentials.login != login {
 		return usage, errKeepAliveAccount
 	}
 
@@ -304,7 +353,7 @@ func (backend *Provider) ping(
 		return usage, err
 	}
 
-	response, err := backend.client.Stream(ctx, token, request, headers)
+	response, err := backend.client.Stream(ctx, credentials.token, request, headers)
 	if err != nil {
 		if ctx.Err() == nil {
 			slog.WarnContext(
