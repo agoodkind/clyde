@@ -22,6 +22,7 @@ const maxAnthropicMessagesBodyBytes = 8 << 20
 type nativeMessages interface {
 	PrepareMessages(
 		backend adapterprovider.Provider,
+		header http.Header,
 		body []byte,
 		requestID string,
 		resolve func(string, string) (adapterresolver.ResolvedRequest, error),
@@ -57,7 +58,7 @@ func (s *Server) handleAnthropicMessages(ctx context.Context, hctx *handlerCtx) 
 	resolve := func(model, effort string) (adapterresolver.ResolvedRequest, error) {
 		return s.anthropicNativeResolvedRequest(ctx, model, effort)
 	}
-	prepared, err := s.messages.PrepareMessages(backend, body, corr.RequestID, resolve)
+	prepared, err := s.messages.PrepareMessages(backend, r.Header, body, corr.RequestID, resolve)
 	if err != nil {
 		if errors.Is(err, adapterprovider.ErrProviderNotRegistered) {
 			return nativeMessagesUnavailable("anthropic backend is not enabled in [adapter]")

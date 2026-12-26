@@ -195,7 +195,7 @@ func TestOutboundBetaHeaderStripsConfiguredWireFlags(t *testing.T) {
 		Model: "claude-test",
 	}
 
-	cli.applyMessagesHeaders(httpReq, req, "tok", flavor)
+	cli.applyMessagesHeaders(httpReq, req, "tok", flavor, 0)
 
 	want := "keep-a,keep-b,keep-c"
 	if got := httpReq.Header.Get("Anthropic-Beta"); got != want {
@@ -204,7 +204,8 @@ func TestOutboundBetaHeaderStripsConfiguredWireFlags(t *testing.T) {
 }
 
 // TestOutboundHeadersAllowNonBetaConfigOverride confirms that
-// non-beta cfg.ClientIdentity.* overrides still take effect when set.
+// non-beta cfg.ClientIdentity.* overrides take effect when they carry a newer
+// version than the learned baseline (or for non-versioned fields like runtime).
 func TestOutboundHeadersAllowNonBetaConfigOverride(t *testing.T) {
 	t.Parallel()
 
@@ -238,9 +239,9 @@ func TestOutboundHeadersAllowNonBetaConfigOverride(t *testing.T) {
 			OAuthAnthropicVersion:   "2023-06-01",
 			BetaHeader:              "override-beta-flag",
 			UserAgent:               "override-cli/9.9.9 (test)",
-			StainlessPackageVersion: "override-pkg",
+			StainlessPackageVersion: "9.9.9",
 			StainlessRuntime:        "override-runtime",
-			StainlessRuntimeVersion: "override-runtime-version",
+			StainlessRuntimeVersion: "v99.0.0",
 			CaptureStore:            seedTestWireBaseline(t),
 		},
 	}
@@ -263,9 +264,9 @@ func TestOutboundHeadersAllowNonBetaConfigOverride(t *testing.T) {
 
 	wants := map[string]string{
 		"User-Agent":                  "override-cli/9.9.9 (test)",
-		"X-Stainless-Package-Version": "override-pkg",
+		"X-Stainless-Package-Version": "9.9.9",
 		"X-Stainless-Runtime":         "override-runtime",
-		"X-Stainless-Runtime-Version": "override-runtime-version",
+		"X-Stainless-Runtime-Version": "v99.0.0",
 	}
 	for name, want := range wants {
 		if v := got.Get(name); v != want {
@@ -275,5 +276,173 @@ func TestOutboundHeadersAllowNonBetaConfigOverride(t *testing.T) {
 
 	if v := got.Get("anthropic-beta"); v != testStandardBetaHeader {
 		t.Errorf("anthropic-beta = %q, want selected flavor beta %q", v, testStandardBetaHeader)
+	}
+}
+
+func TestOutboundHeadersPreferNewerLearnedSDKVersionsOverOlderConfig(t *testing.T) {
+	t.Parallel()
+
+	cli := &Client{
+		http:         &http.Client{},
+		oauth:        &staticToken{},
+		flavorLoader: newWireFlavorsLoader(),
+		cfg: Config{
+			MessagesURL:             "https://REDACTED-UPSTREAM/v1/messages",
+			OAuthAnthropicVersion:   "2023-06-01",
+			UserAgent:               "claude-cli/2.1.330 (external, sdk-cli)",
+			StainlessPackageVersion: "0.81.0",
+			StainlessRuntimeVersion: "v24.3.0",
+		},
+	}
+	httpReq, err := http.NewRequestWithContext(
+		context.Background(),
+		http.MethodPost,
+		cli.cfg.MessagesURL,
+		http.NoBody,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	flavor := WireFlavor{
+		Slug:             "test-newer-learned-sdk",
+		UserAgent:        "claude-cli/2.1.358 (external, sdk-cli)",
+		AnthropicVersion: "2023-06-01",
+		AnthropicBeta:    testStandardBetaHeader,
+		StaticHeaders: []WireHeader{
+			{Name: "X-Stainless-Package-Version", Value: "0.128.0"},
+			{Name: "X-Stainless-Runtime", Value: "node"},
+			{Name: "X-Stainless-Runtime-Version", Value: "v26.12.1"},
+		},
+	}
+
+	cli.applyMessagesHeaders(httpReq, Request{Model: "claude-test"}, "tok", flavor, 0)
+
+	wants := map[string]string{
+		"User-Agent":                  "claude-cli/2.1.358 (external, sdk-cli)",
+		"X-Stainless-Package-Version": "0.128.0",
+		"X-Stainless-Runtime-Version": "v26.12.1",
+	}
+	for name, want := range wants {
+		if got := httpReq.Header.Get(name); got != want {
+			t.Errorf("%s = %q, want %q", name, got, want)
+		}
+	}
+}
+
+func TestOutboundRequestMetadataHeadersAndToolResultGating(t *testing.T) {
+	t.Parallel()
+
+	cli := &Client{
+		http:         &http.Client{},
+		oauth:        &staticToken{},
+		flavorLoader: newWireFlavorsLoader(),
+		cfg: Config{
+			MessagesURL:           "https://REDACTED-UPSTREAM/v1/messages",
+			OAuthAnthropicVersion: "2023-06-01",
+		},
+	}
+	flavor := WireFlavor{
+		Slug:             "test-metadata-headers",
+		UserAgent:        "claude-cli/2.1.358 (external, sdk-cli)",
+		AnthropicVersion: "2023-06-01",
+		AnthropicBeta:    testStandardBetaHeader,
+	}
+
+	buildReq := func(req Request) http.Header {
+		t.Helper()
+		httpReq, err := http.NewRequestWithContext(
+			context.Background(),
+			http.MethodPost,
+			cli.cfg.MessagesURL,
+			http.NoBody,
+		)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		cli.applyMessagesHeaders(httpReq, req, "tok", flavor, 0)
+
+		return httpReq.Header
+	}
+
+	meta := &RequestMetadataHeaders{
+		ClientRequestID:        "client-req-123",
+		PromptID:               "prompt-456",
+		RequestClass:           "subagent",
+		FirstPartyRequestClass: "blocking-subagent",
+		DispatchID:             "dispatch-789",
+		RoutingHint:            "hint-abc",
+		UsageLimit:             "standard",
+		AgentID:                "agent-1",
+		AgentType:              "subagent",
+		ParentAgentID:          "parent-0",
+		PrevToolDurations:      "toolA:120",
+		Compaction:             "true",
+		ContextCompacted:       "auto",
+	}
+
+	noToolResultHeader := buildReq(Request{
+		Model: "claude-test",
+		Messages: []Message{
+			{Role: "user", Content: []ContentBlock{{Type: "text", Text: "hello"}}},
+		},
+		Stream:         false,
+		RequestHeaders: meta,
+	})
+	if got := noToolResultHeader.Get("X-Claude-Code-Prev-Tool-Durations"); got != "" {
+		t.Errorf("X-Claude-Code-Prev-Tool-Durations = %q without tool_result, want empty", got)
+	}
+
+	if got := noToolResultHeader.Get("Anthropic-Dispatch-Id"); got != "" {
+		t.Errorf("Anthropic-Dispatch-Id = %q when Stream=false, want empty", got)
+	}
+
+	if got := noToolResultHeader.Get("Anthropic-Routing-Hint"); got != "" {
+		t.Errorf("Anthropic-Routing-Hint = %q without Thread.PreviousMessageID, want empty", got)
+	}
+
+	withToolResultHeader := buildReq(Request{
+		Model: "claude-test",
+		Messages: []Message{
+			{
+				Role: "user",
+				Content: []ContentBlock{
+					{
+						Type:      "tool_result",
+						ToolUseID: "tu_1",
+						Content:   ToolResultContent{Text: "ok"},
+					},
+				},
+			},
+		},
+		Stream:         true,
+		Thread:         &Thread{Type: "subagent", PreviousMessageID: "msg_prev"},
+		RequestHeaders: meta,
+	})
+
+	wants := map[string]string{
+		"X-Client-Request-Id":               "client-req-123",
+		"X-Stainless-Retry-Count":           "0",
+		"X-Claude-Code-Prompt-Id":           "prompt-456",
+		"X-Claude-Code-Request-Class":       "subagent",
+		"X-Claude-1p-Request-Class":         "blocking-subagent",
+		"Anthropic-Dispatch-Id":             "dispatch-789",
+		"Anthropic-Routing-Hint":            "hint-abc",
+		"Anthropic-Usage-Limit":             "standard",
+		"X-Claude-Code-Agent-Id":            "agent-1",
+		"X-Claude-Code-Agent-Type":          "subagent",
+		"X-Claude-Code-Parent-Agent-Id":     "parent-0",
+		"X-Claude-Code-Prev-Tool-Durations": "toolA:120",
+		"X-Claude-Code-Compaction":          "true",
+		"X-Cc-Compaction-Request":           "true",
+		"X-Claude-Code-Context-Compacted":   "auto",
+		"X-Cc-Context-Compacted":            "auto",
+		"Accept-Encoding":                   "identity",
+	}
+	for name, want := range wants {
+		if got := withToolResultHeader.Get(name); got != want {
+			t.Errorf("%s = %q, want %q", name, got, want)
+		}
 	}
 }

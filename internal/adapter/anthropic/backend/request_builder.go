@@ -109,6 +109,7 @@ func BuildRequest(
 	out.SystemBlocks = sysBlocks
 
 	applySamplingAndStop(&out, req)
+	out.RequestHeaders = requestMetadataHeaders(req, reqID, cfg.IsSubagent)
 
 	// Note: claude-cli does NOT send fine-grained-tool-streaming-2025-05-14
 	// (verified against the local Claude Code MITM baseline). The flavor's
@@ -194,6 +195,37 @@ func buildRequestSystemBlocks(
 		normalizePromptCacheScope(cfg.PromptCacheScope),
 		cachingEnabled,
 	)
+}
+
+func requestMetadataHeaders(
+	req adapteropenai.ChatRequest,
+	reqID string,
+	isSubagent bool,
+) *anthropic.RequestMetadataHeaders {
+	requestClass := "main"
+	firstPartyRequestClass := requestClass
+	if isSubagent {
+		requestClass = "subagent"
+		firstPartyRequestClass = "blocking-subagent"
+	}
+
+	metadata := req.MetadataValues()
+
+	return &anthropic.RequestMetadataHeaders{
+		ClientRequestID:        reqID,
+		PromptID:               reqID,
+		RequestClass:           requestClass,
+		FirstPartyRequestClass: firstPartyRequestClass,
+		DispatchID:             "",
+		RoutingHint:            "",
+		UsageLimit:             "",
+		AgentID:                metadata.FirstString("agent_id", "agentId"),
+		AgentType:              metadata.FirstString("agent_type", "agentType", "agent_role"),
+		ParentAgentID:          metadata.FirstString("parent_agent_id", "parentAgentId"),
+		PrevToolDurations:      "",
+		Compaction:             "",
+		ContextCompacted:       "",
+	}
 }
 
 func applyConversationLineage(out *anthropic.Request, cfg BuildRequestConfig) {

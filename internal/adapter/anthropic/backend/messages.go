@@ -54,6 +54,7 @@ func decodeMessages(body []byte) (anthropic.Request, error) {
 //	{"model":"example","messages":[{"role":"user","content":"Hello"}]}
 func (Messages) PrepareMessages(
 	backend provider.Provider,
+	header http.Header,
 	body []byte,
 	requestID string,
 	resolve func(string, string) (resolver.ResolvedRequest, error),
@@ -79,6 +80,7 @@ func (Messages) PrepareMessages(
 		return execution, err
 	}
 
+	req.RequestHeaders = anthropic.ExtractRequestMetadataHeaders(header)
 	applyNativeResolution(&req, &resolved)
 	var prepared anthropic.PreparedRequest
 	prepared.Request = req

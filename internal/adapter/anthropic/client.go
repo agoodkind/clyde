@@ -15,8 +15,6 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
-	"os"
-	"strconv"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -356,9 +354,7 @@ func (c *Client) applyFlavorCountTokensHeaders(
 		headers.anthropicBeta = beta
 	}
 
-	if headers.userAgent == "" {
-		headers.userAgent = strings.TrimSpace(flavor.UserAgent)
-	}
+	headers.userAgent = preferNewerUserAgent(flavor.UserAgent, headers.userAgent)
 
 	return headers
 }
@@ -497,7 +493,7 @@ func (c *Client) do(ctx context.Context, req Request) (*http.Response, error) {
 		return nil, fmt.Errorf("oauth token: %w", err)
 	}
 
-	httpReq, err := c.buildMessagesRequest(ctx, req, body, token, flavor)
+	httpReq, err := c.buildMessagesRequest(ctx, req, body, token, flavor, 0)
 	if err != nil {
 		return nil, err
 	}
@@ -750,6 +746,7 @@ func (c *Client) buildMessagesRequest(
 	body []byte,
 	token string,
 	flavor WireFlavor,
+	retryCount int,
 ) (*http.Request, error) {
 	log := anthropicRequestLog.Logger()
 	httpReq, err := http.NewRequestWithContext(
@@ -777,7 +774,7 @@ func (c *Client) buildMessagesRequest(
 		return nil, fmt.Errorf("build messages request: %w", err)
 	}
 
-	dropped := c.applyMessagesHeaders(httpReq, req, token, flavor)
+	dropped := c.applyMessagesHeaders(httpReq, req, token, flavor, retryCount)
 	if len(dropped) > 0 {
 		keys := make([]string, 0, len(dropped))
 		for k := range dropped {
@@ -817,84 +814,6 @@ func (c *Client) buildMessagesRequest(
 	)
 
 	return httpReq, nil
-}
-
-// applyMessagesHeaders sets every outbound header /v1/messages requires onto
-// httpReq: bearer auth, protocol version, content negotiation, the captured
-// wire flavor identity headers, and the optional CLYDE_PROBE_DROP exclusion
-// set. The returned drop set is non-nil only when an operator opted into
-// header omission for local debugging. The flavor is resolved by do() and
-// passed in, so a missing or invalid baseline is rejected before this point
-// and the request never goes out with no identity.
-func (c *Client) applyMessagesHeaders(
-	httpReq *http.Request,
-	req Request,
-	token string,
-	flavor WireFlavor,
-) map[string]struct{} {
-	httpReq.Header.Set("Authorization", "Bearer "+token)
-	// Prefer the learned baseline's anthropic-version; the loader
-	// validates it is non-empty so the flavor wins in practice. Fall
-	// back to the configured value only when the flavor carries none.
-	anthropicVersion := strings.TrimSpace(flavor.AnthropicVersion)
-	if anthropicVersion == "" {
-		anthropicVersion = c.cfg.OAuthAnthropicVersion
-	}
-
-	httpReq.Header.Set("Anthropic-Version", anthropicVersion)
-	httpReq.Header.Set("Content-Type", "application/json")
-	httpReq.Header.Set("Accept", "application/json")
-	if req.Stream {
-		// Keep SSE uncompressed. Compressed streaming responses can
-		// coalesce small tool argument deltas inside the upstream
-		// compressor/decompressor even when our downstream SSE writer
-		// flushes every chunk.
-		httpReq.Header.Set("Accept-Encoding", "identity")
-	} else {
-		httpReq.Header.Set("Accept-Encoding", "gzip, deflate, br, zstd")
-	}
-
-	dropped := probeDropSet()
-	setHard := func(key, value string) {
-		if _, skip := dropped[strings.ToLower(key)]; skip {
-			return
-		}
-
-		httpReq.Header.Set(key, value)
-	}
-
-	beta := flavor.AnthropicBeta
-	filtered, removed := wireflags.Suppress(beta, c.cfg.StripWireFlags)
-	if len(removed) > 0 {
-		anthropicRequestLog.Logger().DebugContext(
-			httpReq.Context(),
-			"anthropic.messages.wire_flags_stripped",
-			"concern",
-			"adapter.providers.anthropic.request",
-			"subcomponent",
-			"anthropic",
-			"model",
-			req.Model,
-			"removed",
-			removed,
-		)
-		beta = filtered
-	}
-
-	setHard("Anthropic-Beta", beta)
-
-	userAgent := flavor.UserAgent
-	if v := strings.TrimSpace(c.cfg.UserAgent); v != "" {
-		userAgent = v
-	}
-
-	setHard("User-Agent", userAgent)
-
-	for _, h := range freeIdentityHeaders(c, flavor) {
-		httpReq.Header.Set(h.key, h.value)
-	}
-
-	return dropped
 }
 
 // captureTee is the [io.ReadCloser] shim the egress capture wraps around
@@ -985,30 +904,6 @@ func (t *captureTee) Close() error {
 	return fmt.Errorf("captureTee close: %w", err)
 }
 
-// probeDropSet returns the lowercased set of header names in CLYDE_PROBE_DROP.
-func probeDropSet() map[string]struct{} {
-	raw := strings.TrimSpace(os.Getenv("CLYDE_PROBE_DROP"))
-	if raw == "" {
-		return nil
-	}
-
-	out := map[string]struct{}{}
-
-	for part := range strings.SplitSeq(raw, ",") {
-		name := strings.ToLower(strings.TrimSpace(part))
-		if name != "" {
-			out[name] = struct{}{}
-		}
-	}
-
-	return out
-}
-
-type freeHeader struct {
-	key   string
-	value string
-}
-
 // activeFlavor returns the captured wire flavor we mirror on outbound
 // requests. The learned claude-cli interactive flavor is selected by
 // the request feature vector captured in the baseline. The flavor is
@@ -1070,72 +965,6 @@ func (c *Client) activeFlavor(
 	return selection.flavor, nil
 }
 
-// freeIdentityHeaders returns the per-request identity headers that
-// are not auth or cache-control. Static values come from the resolved
-// WireFlavor; runtime-only fields (per-process session id, timeout
-// derived from c.http.Timeout) override the captured value.
-//
-// cfg.ClientIdentity.* still wins when explicitly set so operators can
-// override for testing without re-seeding the MITM baseline.
-func freeIdentityHeaders(c *Client, flavor WireFlavor) []freeHeader {
-	out := make([]freeHeader, 0, len(flavor.StaticHeaders)+1)
-	for _, h := range flavor.StaticHeaders {
-		val := h.Value
-		switch stainlessHeaderName(strings.ToLower(h.Name)) {
-		case stainlessHeaderPackageVersion:
-			if v := strings.TrimSpace(c.cfg.StainlessPackageVersion); v != "" {
-				val = v
-			}
-		case stainlessHeaderRuntime:
-			if v := strings.TrimSpace(c.cfg.StainlessRuntime); v != "" {
-				val = v
-			}
-		case stainlessHeaderRuntimeVersion:
-			if v := strings.TrimSpace(c.cfg.StainlessRuntimeVersion); v != "" {
-				val = v
-			}
-		case stainlessHeaderTimeout:
-			val = c.stainlessTimeout()
-		}
-
-		out = append(out, freeHeader{key: h.Name, value: val})
-	}
-
-	// Runtime-only header not present in the captured flavor (per-process UUID).
-	out = append(out, freeHeader{key: "X-Claude-Code-Session-Id", value: sessionID})
-
-	return out
-}
-
-func (c *Client) stainlessTimeout() string {
-	if c.http.Timeout == 0 {
-		return "600"
-	}
-
-	return strconv.Itoa(int(c.http.Timeout / time.Second))
-}
-
-// redactedOutboundHeaders returns a flat map[string]string of the
-// headers we set on the outbound messages request, with secret
-// values masked. Keys are lowercased so log diffs are deterministic
-// and friendly to grep. Used by the anthropic.messages.request slog
-// event so debug captures show exactly what we sent.
-// decodeResponseBody swaps resp.Body for a decoding reader matching
-// resp.Header.Get("Content-Encoding"). Stdlib covers gzip and deflate;
-// br and zstd are passed through untouched (the upstream rarely picks
-// them when gzip is also offered). Removes the Content-Encoding
-// header on success so callers don't double-decode.
-// stainlessHeaderName enumerates the lowercase header names the
-// Anthropic client tunes per the configured Stainless identity.
-type stainlessHeaderName string
-
-const (
-	stainlessHeaderPackageVersion stainlessHeaderName = "x-stainless-package-version"
-	stainlessHeaderRuntime        stainlessHeaderName = "x-stainless-runtime"
-	stainlessHeaderRuntimeVersion stainlessHeaderName = "x-stainless-runtime-version"
-	stainlessHeaderTimeout        stainlessHeaderName = "x-stainless-timeout"
-)
-
 // httpContentEncoding enumerates the Content-Encoding values the
 // Anthropic client decodes inline before returning the response body
 // to higher layers.
@@ -1144,18 +973,6 @@ type httpContentEncoding string
 const (
 	httpContentEncodingGzip    httpContentEncoding = "gzip"
 	httpContentEncodingDeflate httpContentEncoding = "deflate"
-)
-
-// redactedHeaderName enumerates the lowercase header names that get
-// scrubbed in [redactedOutboundHeaders] before they reach the log
-// sink.
-type redactedHeaderName string
-
-const (
-	redactedHeaderAuthorization      redactedHeaderName = "authorization"
-	redactedHeaderXAPIKey            redactedHeaderName = "x-api-key"
-	redactedHeaderCookie             redactedHeaderName = "cookie"
-	redactedHeaderProxyAuthorization redactedHeaderName = "proxy-authorization"
 )
 
 func decodeResponseBody(resp *http.Response) {
@@ -1260,22 +1077,4 @@ func readDecodedBody(resp *http.Response) []byte {
 	b, _ := io.ReadAll(resp.Body)
 
 	return b
-}
-
-func redactedOutboundHeaders(h http.Header) map[string]string {
-	out := make(map[string]string, len(h))
-	for key, values := range h {
-		lk := strings.ToLower(key)
-		joined := strings.Join(values, ", ")
-		switch redactedHeaderName(lk) {
-		case redactedHeaderAuthorization:
-			out[lk] = fmt.Sprintf("Bearer <redacted len=%d>", len(joined)-len("Bearer "))
-		case redactedHeaderXAPIKey, redactedHeaderCookie, redactedHeaderProxyAuthorization:
-			out[lk] = "<redacted>"
-		default:
-			out[lk] = joined
-		}
-	}
-
-	return out
 }
