@@ -64,6 +64,8 @@ func ResolveMaxTokens(maxTokensReq *int, resolved *adapterresolver.ResolvedReque
 	return maxTokens
 }
 
+const thinkingTypeDisabled = "disabled"
+
 // ApplyThinkingConfig is part of Clyde's typed adapter surface.
 func ApplyThinkingConfig(
 	req *anthropic.Request,
@@ -109,6 +111,6 @@ func ApplyThinkingConfig(
 			Display:      "summarized",
 		}
 	case adaptermodel.ThinkingDisabled:
-		req.Thinking = &anthropic.Thinking{Type: "disabled", BudgetTokens: 0, Display: ""}
+		req.Thinking = &anthropic.Thinking{Type: thinkingTypeDisabled, BudgetTokens: 0, Display: ""}
 	}
 }

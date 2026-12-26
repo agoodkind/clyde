@@ -226,17 +226,20 @@ func TestBuildRequestCarriesResolvedWireProfile(t *testing.T) {
 }
 
 // TestBuildRequestDerivesFeatureVector asserts the built request's feature
-// vector carries the model id with the [1m] context suffix stripped, which is
-// the whole feature vector now that selection matches on model alone.
+// vector carries the stripped model id and request feature flags used to rank
+// learned flavors.
 func TestBuildRequestDerivesFeatureVector(t *testing.T) {
 	type featureVectorCase struct {
-		name        string
-		model       adaptermodel.ResolvedAlias
-		wantModelID string
+		name       string
+		model      adaptermodel.ResolvedAlias
+		isSubagent bool
+		prevMsgID  string
+		threadType string
+		wantVector anthropic.WireFlavorFeatureVector
 	}
 	cases := []featureVectorCase{
 		{
-			name: "one million context suffix stripped",
+			name: "one million context suffix stripped with thinking",
 			model: adaptermodel.ResolvedAlias{
 				Alias:           "clyde-opus-4-7-1m-thinking-enabled",
 				WireModel:       "claude-opus-4-7[1m]",
@@ -244,7 +247,11 @@ func TestBuildRequestDerivesFeatureVector(t *testing.T) {
 				MaxOutputTokens: 32000,
 				Thinking:        adaptermodel.ThinkingEnabled,
 			},
-			wantModelID: "claude-opus-4-7",
+			wantVector: anthropic.WireFlavorFeatureVector{
+				ModelID:      "claude-opus-4-7",
+				RequestClass: "main",
+				HasThinking:  true,
+			},
 		},
 		{
 			name: "standard context model id verbatim",
@@ -255,7 +262,29 @@ func TestBuildRequestDerivesFeatureVector(t *testing.T) {
 				MaxOutputTokens: 8192,
 				Thinking:        "",
 			},
-			wantModelID: "claude-haiku-4-5",
+			wantVector: anthropic.WireFlavorFeatureVector{
+				ModelID:      "claude-haiku-4-5",
+				RequestClass: "main",
+			},
+		},
+		{
+			name: "subagent thread continuation",
+			model: adaptermodel.ResolvedAlias{
+				Alias:           "clyde-haiku-4-5",
+				WireModel:       "claude-haiku-4-5",
+				Context:         200_000,
+				MaxOutputTokens: 8192,
+				Thinking:        "",
+			},
+			isSubagent: true,
+			prevMsgID:  "msg_01prev",
+			threadType: "subagent",
+			wantVector: anthropic.WireFlavorFeatureVector{
+				ModelID:              "claude-haiku-4-5",
+				RequestClass:         "subagent",
+				IsThreadContinuation: true,
+				IsSubagent:           true,
+			},
 		},
 	}
 
@@ -265,6 +294,9 @@ func TestBuildRequestDerivesFeatureVector(t *testing.T) {
 			func(t *testing.T) {
 				req := requestBuilderChatRequest()
 				cfg := requestBuilderConfig()
+				cfg.IsSubagent = tc.isSubagent
+				cfg.PreviousMessageID = tc.prevMsgID
+				cfg.ThreadType = tc.threadType
 
 				out, err := BuildRequest(
 					context.Background(),
@@ -278,9 +310,8 @@ func TestBuildRequestDerivesFeatureVector(t *testing.T) {
 					t.Fatalf("BuildRequest: %v", err)
 				}
 
-				want := anthropic.WireFlavorFeatureVector{ModelID: tc.wantModelID}
-				if out.FeatureVector != want {
-					t.Fatalf("FeatureVector = %+v, want %+v", out.FeatureVector, want)
+				if out.FeatureVector != tc.wantVector {
+					t.Fatalf("FeatureVector = %+v, want %+v", out.FeatureVector, tc.wantVector)
 				}
 			},
 		)

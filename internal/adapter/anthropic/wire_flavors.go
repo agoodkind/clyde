@@ -15,8 +15,14 @@ type WireHeader struct {
 // learned wire flavor. A configured profile identity takes precedence over
 // model matching.
 type WireFlavorFeatureVector struct {
-	ModelID     string
-	WireProfile string
+	ModelID              string
+	WireProfile          string
+	RequestClass         string
+	IsThreadContinuation bool
+	HasTools             bool
+	HasThinking          bool
+	HasStructuredOutput  bool
+	IsSubagent           bool
 }
 
 // WireFlavor is the captured wire shape for one caller flavor of an
@@ -31,6 +37,8 @@ type WireFlavorFeatureVector struct {
 type WireFlavor struct {
 	Slug               string
 	UserAgent          string
+	CLIVersion         string
+	RecordCount        int
 	AnthropicVersion   string
 	AnthropicBeta      string
 	BetaFlags          []string
