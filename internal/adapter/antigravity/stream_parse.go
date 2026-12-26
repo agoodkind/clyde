@@ -35,7 +35,7 @@ type streamCandidate struct {
 type streamPart struct {
 	Text             string        `json:"text"`
 	Thought          bool          `json:"thought"`
-	FunctionCall     *functionCall `json:"functionCall"`
+	FunctionCall     *streamedCall `json:"functionCall"`
 	ThoughtSignature string        `json:"thoughtSignature"`
 }
 
@@ -81,6 +81,10 @@ func readGeneration(
 		},
 	)
 	if err != nil {
+		return state.result, err
+	}
+
+	if err := state.flushCall(ctx, writer); err != nil {
 		return state.result, err
 	}
 
