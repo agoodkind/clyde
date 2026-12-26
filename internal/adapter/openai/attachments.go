@@ -34,7 +34,7 @@ const chatFilePart = "file"
 // Set Store only for an authenticated listener.
 //
 // Fields:
-//   - Store resolves file IDs, including provider-backed IDs.
+//   - Store resolves local Clyde file IDs.
 //   - AllowMedia permits audio and video files.
 //   - AllowPDF permits PDF documents.
 //   - AllowImages permits images.
