@@ -39,6 +39,38 @@ func (s *Server) dispatchAnthropicProvider(
 	}
 }
 
+func (s *Server) executeAnthropicWithFailover(
+	ctx context.Context,
+	model string,
+	requestID string,
+	writer adapterprovider.EventWriter,
+	run adapterprovider.Execution,
+) (adapterprovider.Result, error) {
+	return s.executeWithProfileFailover(
+		ctx,
+		adapterresolver.ProviderAnthropic,
+		model,
+		requestID,
+		writer,
+		anthropicProviderAdapterError,
+		func(attemptCtx context.Context) (adapterprovider.Result, error) {
+			return run(attemptCtx, writer)
+		},
+	)
+}
+
+func anthropicChatExecution(
+	backend adapterprovider.Provider,
+	req adapterresolver.ResolvedRequest,
+) adapterprovider.Execution {
+	return func(ctx context.Context, writer adapterprovider.EventWriter) (
+		adapterprovider.Result,
+		error,
+	) {
+		return backend.Execute(ctx, req, writer)
+	}
+}
+
 func (s *Server) dispatchAnthropicProviderCollect(
 	ctx context.Context,
 	w http.ResponseWriter,
@@ -55,7 +87,13 @@ func (s *Server) dispatchAnthropicProviderCollect(
 		resolvedReq.Model,
 		false,
 	)
-	result, runErr := backend.Execute(ctx, resolvedReq, collector)
+	result, runErr := s.executeAnthropicWithFailover(
+		ctx,
+		resolvedReq.Model,
+		reqID,
+		collector,
+		anthropicChatExecution(backend, resolvedReq),
+	)
 	lifecycle.terminal(ctx, result, runErr)
 	if runErr != nil {
 		return s.classifyProviderError(resolvedReq, runErr)
@@ -144,7 +182,13 @@ func (s *Server) dispatchAnthropicProviderStream(
 		true,
 	)
 	streamWriter.onStreamOpened = func() { lifecycle.streamOpened(ctx) }
-	result, runErr := backend.Execute(ctx, resolvedReq, streamWriter)
+	result, runErr := s.executeAnthropicWithFailover(
+		ctx,
+		resolvedReq.Model,
+		reqID,
+		streamWriter,
+		anthropicChatExecution(backend, resolvedReq),
+	)
 	lifecycle.terminal(ctx, result, runErr)
 	// Anthropic streams sometimes end with a non-nil runErr after the
 	// answer text has fully streamed (a late SSE error frame, a
@@ -549,6 +593,10 @@ const anthropicOverloadedStatus = 529
 const anthropicOverloadedClientMessage = "anthropic reports its servers are temporarily busy (upstream capacity shed); retry shortly"
 
 func anthropicProviderAdapterError(err error) *adapterError {
+	if mapped, ok := errors.AsType[*adapterError](err); ok {
+		return mapped
+	}
+
 	if aerr := anthropicWireBaselineAdapterError(err); aerr != nil {
 		return aerr
 	}

@@ -585,3 +585,502 @@ func TestFailoverQuarantinesSuspendedProfileAndFailsFastLocally(t *testing.T) {
 		t.Fatalf("second error = %q, want preserved suspension message", secondErr.Error())
 	}
 }
+
+func newAnthropicFailoverServer(
+	t *testing.T,
+	surface config.AdapterIngressSurface,
+	profiles []authprofile.ProfileID,
+	now func() time.Time,
+	tokenForProfile func(authprofile.ProfileID) (string, error),
+	upstream http.Handler,
+) (*Server, *authprofile.Dispatcher) {
+	t.Helper()
+
+	wire := httptest.NewServer(upstream)
+	t.Cleanup(wire.Close)
+
+	dispatcher, err := authprofile.NewDispatcher(authprofile.DispatcherOptions{
+		Loaders: map[authprofile.ProviderKey]authprofile.ProfileLoader{
+			"anthropic": func(profile authprofile.ProfileID) (authprofile.TokenSource, error) {
+				return authprofile.TokenSourceFunc(func(context.Context) (string, error) {
+					return tokenForProfile(profile)
+				}), nil
+			},
+		},
+		PortLogins: map[int]map[authprofile.ProviderKey][]authprofile.ProfileID{
+			failoverPoolPort: {
+				"anthropic": profiles,
+			},
+		},
+		Now: now,
+	})
+	if err != nil {
+		t.Fatalf("NewDispatcher: %v", err)
+	}
+
+	cfg := baseConfig()
+	cfg.Anthropic.Enabled = true
+	cfg.Anthropic.OAuth.MessagesURL = wire.URL + "/v1/messages"
+	cfg.Listeners = map[string]config.AdapterListenerConfig{
+		"anthropic_pool": {
+			Port:    failoverPoolPort,
+			Surface: surface,
+			Logins:  map[string]string{"anthropic": "primary"},
+		},
+	}
+
+	srv, err := New(
+		t.Context(),
+		cfg,
+		config.LoggingConfig{},
+		Deps{
+			GetAuth: func(id adapterresolver.ProviderID) adapterprovider.AuthLookup {
+				if id == adapterresolver.ProviderAnthropic {
+					return dispatcher.ProviderAuth("anthropic")
+				}
+
+				return nil
+			},
+			AuthDispatcher: dispatcher,
+			CaptureStore:   seedClaudeReplayBaseline(t),
+			ReplyStore:     testReplyStore(t),
+		},
+		slog.New(slog.NewTextHandler(io.Discard, nil)),
+	)
+	if err != nil {
+		t.Fatalf("New server: %v", err)
+	}
+
+	return srv, dispatcher
+}
+
+func anthropicSuccessSSE(text string) string {
+	return "event: message_start\n" +
+		`data: {"type":"message_start","message":{"id":"msg_failover","type":"message","role":"assistant","content":[],"usage":{"input_tokens":5,"output_tokens":0,"cache_creation_input_tokens":0,"cache_read_input_tokens":0}}}` + "\n\n" +
+		"event: content_block_start\n" +
+		`data: {"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}` + "\n\n" +
+		"event: content_block_delta\n" +
+		`data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"` + text + `"}}` + "\n\n" +
+		"event: content_block_stop\n" +
+		`data: {"type":"content_block_stop","index":0}` + "\n\n" +
+		"event: message_delta\n" +
+		`data: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":3,"output_tokens_details":{"thinking_tokens":0}}}` + "\n\n" +
+		"event: message_stop\n" +
+		`data: {"type":"message_stop"}` + "\n\n"
+}
+
+func TestAnthropicFailoverOn401And429SwitchesProfile(t *testing.T) {
+	t.Parallel()
+
+	t.Run(
+		"429 records quota cooldown and switches to backup",
+		func(t *testing.T) {
+			t.Parallel()
+
+			var mu sync.Mutex
+			var seenTokens []string
+
+			upstream := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				token := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+				mu.Lock()
+				seenTokens = append(seenTokens, token)
+				mu.Unlock()
+
+				if token == "tok-primary" {
+					w.Header().Set("Retry-After", "120")
+					w.Header().Set("Anthropic-Ratelimit-Unified-Status", "rejected")
+					w.WriteHeader(http.StatusTooManyRequests)
+					_, _ = io.WriteString(
+						w,
+						`{"type":"error","error":{"type":"rate_limit_error","message":"rate limit reached"}}`,
+					)
+
+					return
+				}
+
+				w.Header().Set("Content-Type", "text/event-stream")
+				_, _ = io.WriteString(w, anthropicSuccessSSE("ok-from-"+token))
+			})
+
+			srv, dispatcher := newAnthropicFailoverServer(
+				t,
+				config.AdapterIngressOpenAI,
+				[]authprofile.ProfileID{"primary", "backup"},
+				time.Now,
+				func(p authprofile.ProfileID) (string, error) { return "tok-" + p.String(), nil },
+				upstream,
+			)
+
+			rec1 := servePoolRequest(
+				t,
+				srv,
+				"/v1/chat/completions",
+				config.AdapterIngressOpenAI,
+				`{"model":"clyde-haiku-4.5-medium","messages":[{"role":"user","content":"hi"}]}`,
+			)
+			if rec1.Code != http.StatusOK ||
+				!strings.Contains(rec1.Body.String(), "ok-from-tok-backup") {
+				t.Fatalf(
+					"first 429 request = (%d, %s), want 200 from tok-backup",
+					rec1.Code,
+					rec1.Body.String(),
+				)
+			}
+
+			_, reason, cooled := dispatcher.Cooldowns().IsCooledDown(
+				"anthropic",
+				"primary",
+				"claude-haiku-4-5-20251001",
+			)
+			if !cooled || reason != authprofile.CooldownReasonQuota {
+				t.Fatalf(
+					"primary cooldown = (cooled=%v, reason=%q), want (true, quota)",
+					cooled,
+					reason,
+				)
+			}
+
+			rec2 := servePoolRequest(
+				t,
+				srv,
+				"/v1/chat/completions",
+				config.AdapterIngressOpenAI,
+				`{"model":"clyde-haiku-4.5-medium","messages":[{"role":"user","content":"hi again"}]}`,
+			)
+			if rec2.Code != http.StatusOK ||
+				!strings.Contains(rec2.Body.String(), "ok-from-tok-backup") {
+				t.Fatalf(
+					"second request = (%d, %s), want 200 from tok-backup",
+					rec2.Code,
+					rec2.Body.String(),
+				)
+			}
+
+			mu.Lock()
+			gotTokens := append([]string(nil), seenTokens...)
+			mu.Unlock()
+
+			wantTokens := []string{"tok-primary", "tok-backup", "tok-backup"}
+			if strings.Join(gotTokens, ",") != strings.Join(wantTokens, ",") {
+				t.Fatalf("upstream token sequence = %v, want %v", gotTokens, wantTokens)
+			}
+		},
+	)
+
+	t.Run(
+		"401 records auth cooldown and switches to backup",
+		func(t *testing.T) {
+			t.Parallel()
+
+			var mu sync.Mutex
+			var seenTokens []string
+
+			upstream := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				token := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+				mu.Lock()
+				seenTokens = append(seenTokens, token)
+				mu.Unlock()
+
+				if token == "tok-primary" {
+					w.WriteHeader(http.StatusUnauthorized)
+					_, _ = io.WriteString(
+						w,
+						`{"type":"error","error":{"type":"authentication_error","message":"invalid oauth token"}}`,
+					)
+
+					return
+				}
+
+				w.Header().Set("Content-Type", "text/event-stream")
+				_, _ = io.WriteString(w, anthropicSuccessSSE("ok-from-"+token))
+			})
+
+			srv, dispatcher := newAnthropicFailoverServer(
+				t,
+				config.AdapterIngressOpenAI,
+				[]authprofile.ProfileID{"primary", "backup"},
+				time.Now,
+				func(p authprofile.ProfileID) (string, error) { return "tok-" + p.String(), nil },
+				upstream,
+			)
+
+			rec1 := servePoolRequest(
+				t,
+				srv,
+				"/v1/chat/completions",
+				config.AdapterIngressOpenAI,
+				`{"model":"clyde-haiku-4.5-medium","messages":[{"role":"user","content":"hi"}]}`,
+			)
+			if rec1.Code != http.StatusOK ||
+				!strings.Contains(rec1.Body.String(), "ok-from-tok-backup") {
+				t.Fatalf(
+					"first 401 request = (%d, %s), want 200 from tok-backup",
+					rec1.Code,
+					rec1.Body.String(),
+				)
+			}
+
+			_, reason, cooled := dispatcher.Cooldowns().IsCooledDown(
+				"anthropic",
+				"primary",
+				"claude-haiku-4-5-20251001",
+			)
+			if !cooled || reason != authprofile.CooldownReasonAuth {
+				t.Fatalf(
+					"primary cooldown = (cooled=%v, reason=%q), want (true, auth)",
+					cooled,
+					reason,
+				)
+			}
+
+			rec2 := servePoolRequest(
+				t,
+				srv,
+				"/v1/chat/completions",
+				config.AdapterIngressOpenAI,
+				`{"model":"clyde-haiku-4.5-medium","messages":[{"role":"user","content":"hi again"}]}`,
+			)
+			if rec2.Code != http.StatusOK ||
+				!strings.Contains(rec2.Body.String(), "ok-from-tok-backup") {
+				t.Fatalf(
+					"second request = (%d, %s), want 200 from tok-backup",
+					rec2.Code,
+					rec2.Body.String(),
+				)
+			}
+
+			mu.Lock()
+			gotTokens := append([]string(nil), seenTokens...)
+			mu.Unlock()
+
+			wantTokens := []string{"tok-primary", "tok-backup", "tok-backup"}
+			if strings.Join(gotTokens, ",") != strings.Join(wantTokens, ",") {
+				t.Fatalf("upstream token sequence = %v, want %v", gotTokens, wantTokens)
+			}
+		},
+	)
+}
+
+func TestAnthropicFailoverStopsAfterStreamCommitted(t *testing.T) {
+	t.Parallel()
+
+	var mu sync.Mutex
+	var seenTokens []string
+
+	upstream := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		token := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+		mu.Lock()
+		seenTokens = append(seenTokens, token)
+		mu.Unlock()
+
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = io.WriteString(
+			w,
+			"event: message_start\n"+
+				`data: {"type":"message_start","message":{"id":"msg_stream","type":"message","role":"assistant","content":[],"usage":{"input_tokens":5,"output_tokens":0,"cache_creation_input_tokens":0,"cache_read_input_tokens":0}}}`+"\n\n"+
+				"event: content_block_start\n"+
+				`data: {"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}`+"\n\n"+
+				"event: content_block_delta\n"+
+				`data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"partial-primary"}}`+"\n\n"+
+				"event: error\n"+
+				`data: {"type":"error","error":{"type":"rate_limit_error","message":"mid-stream limit"}}`+"\n\n",
+		)
+	})
+
+	srv, _ := newAnthropicFailoverServer(
+		t,
+		config.AdapterIngressOpenAI,
+		[]authprofile.ProfileID{"primary", "backup"},
+		time.Now,
+		func(p authprofile.ProfileID) (string, error) { return "tok-" + p.String(), nil },
+		upstream,
+	)
+
+	rec := servePoolRequest(
+		t,
+		srv,
+		"/v1/chat/completions",
+		config.AdapterIngressOpenAI,
+		`{"model":"clyde-haiku-4.5-medium","stream":true,"messages":[{"role":"user","content":"hi"}]}`,
+	)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("stream status = %d, want 200 (headers already committed)", rec.Code)
+	}
+
+	if !strings.Contains(rec.Body.String(), "partial-primary") {
+		t.Fatalf("stream body = %q, want partial-primary content", rec.Body.String())
+	}
+
+	mu.Lock()
+	gotTokens := append([]string(nil), seenTokens...)
+	mu.Unlock()
+
+	wantTokens := []string{"tok-primary"}
+	if strings.Join(gotTokens, ",") != strings.Join(wantTokens, ",") {
+		t.Fatalf(
+			"upstream token sequence = %v, want %v (must not retry after commit)",
+			gotTokens,
+			wantTokens,
+		)
+	}
+}
+
+func TestAnthropicNativeMessagesFailoverAndSuspendedError(t *testing.T) {
+	t.Parallel()
+
+	t.Run(
+		"native messages fails over from 429 primary to backup",
+		func(t *testing.T) {
+			t.Parallel()
+
+			var mu sync.Mutex
+			var seenTokens []string
+
+			upstream := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				token := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+				mu.Lock()
+				seenTokens = append(seenTokens, token)
+				mu.Unlock()
+
+				if token == "tok-primary" {
+					w.Header().Set("Retry-After", "90")
+					w.WriteHeader(http.StatusTooManyRequests)
+					_, _ = io.WriteString(
+						w,
+						`{"type":"error","error":{"type":"rate_limit_error","message":"rate limited"}}`,
+					)
+
+					return
+				}
+
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = io.WriteString(
+					w,
+					`{"id":"msg_native","type":"message","role":"assistant","content":[{"type":"text","text":"native-ok-`+token+`"}]}`,
+				)
+			})
+
+			srv, dispatcher := newAnthropicFailoverServer(
+				t,
+				config.AdapterIngressOpenAI,
+				[]authprofile.ProfileID{"primary", "backup"},
+				time.Now,
+				func(p authprofile.ProfileID) (string, error) { return "tok-" + p.String(), nil },
+				upstream,
+			)
+
+			rec := servePoolRequest(
+				t,
+				srv,
+				"/v1/messages",
+				config.AdapterIngressOpenAI,
+				`{"model":"clyde-haiku-4.5-medium","max_tokens":64,"messages":[{"role":"user","content":"hi"}]}`,
+			)
+			if rec.Code != http.StatusOK ||
+				!strings.Contains(rec.Body.String(), "native-ok-tok-backup") {
+				t.Fatalf(
+					"native /v1/messages = (%d, %s), want 200 with native-ok-tok-backup",
+					rec.Code,
+					rec.Body.String(),
+				)
+			}
+
+			_, reason, cooled := dispatcher.Cooldowns().IsCooledDown(
+				"anthropic",
+				"primary",
+				"claude-haiku-4-5-20251001",
+			)
+			if !cooled || reason != authprofile.CooldownReasonQuota {
+				t.Fatalf(
+					"primary cooldown = (cooled=%v, reason=%q), want (true, quota)",
+					cooled,
+					reason,
+				)
+			}
+
+			mu.Lock()
+			gotTokens := append([]string(nil), seenTokens...)
+			mu.Unlock()
+
+			wantTokens := []string{"tok-primary", "tok-backup"}
+			if strings.Join(gotTokens, ",") != strings.Join(wantTokens, ",") {
+				t.Fatalf("upstream token sequence = %v, want %v", gotTokens, wantTokens)
+			}
+		},
+	)
+
+	t.Run(
+		"native messages preserves suspended adapterError",
+		func(t *testing.T) {
+			t.Parallel()
+
+			var calls int
+			upstream := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				calls++
+				w.WriteHeader(http.StatusOK)
+			})
+
+			srv, dispatcher := newAnthropicFailoverServer(
+				t,
+				config.AdapterIngressOpenAI,
+				[]authprofile.ProfileID{"primary", "backup"},
+				time.Now,
+				func(p authprofile.ProfileID) (string, error) { return "tok-" + p.String(), nil },
+				upstream,
+			)
+
+			dispatcher.Cooldowns().RecordSuspended(
+				"anthropic",
+				"primary",
+				"account suspended by policy",
+			)
+			dispatcher.Cooldowns().RecordSuspended(
+				"anthropic",
+				"backup",
+				"account suspended by policy",
+			)
+
+			rec := servePoolRequest(
+				t,
+				srv,
+				"/v1/messages",
+				config.AdapterIngressOpenAI,
+				`{"model":"clyde-haiku-4.5-medium","max_tokens":64,"messages":[{"role":"user","content":"hi"}]}`,
+			)
+			if calls != 0 {
+				t.Fatalf("upstream calls when all profiles suspended = %d, want 0", calls)
+			}
+
+			if rec.Code != http.StatusBadRequest {
+				t.Fatalf(
+					"suspended native /v1/messages status = %d, body = %s, want 400",
+					rec.Code,
+					rec.Body.String(),
+				)
+			}
+
+			var parsed struct {
+				Type  string `json:"type"`
+				Error struct {
+					Type    string `json:"type"`
+					Message string `json:"message"`
+				} `json:"error"`
+			}
+			if err := json.Unmarshal(rec.Body.Bytes(), &parsed); err != nil {
+				t.Fatalf("decode native error body: %v", err)
+			}
+
+			if parsed.Type != "error" || parsed.Error.Type != "authentication_error" {
+				t.Fatalf(
+					"native error envelope = (%q, %q), want (error, authentication_error)",
+					parsed.Type,
+					parsed.Error.Type,
+				)
+			}
+
+			if !strings.Contains(parsed.Error.Message, "account suspended by policy") {
+				t.Fatalf("native error message = %q, want suspension reason", parsed.Error.Message)
+			}
+		},
+	)
+}

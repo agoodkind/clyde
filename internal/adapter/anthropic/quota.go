@@ -5,6 +5,8 @@ import (
 	"net/http"
 	"strings"
 	"time"
+
+	"goodkind.io/clyde/internal/authprofile"
 )
 
 const unifiedStatusRejected = "rejected"
@@ -17,10 +19,6 @@ var usageResetHeaders = [...]string{
 type loginUsage struct {
 	resets       [len(usageResetHeaders)]time.Time
 	blockedUntil time.Time
-}
-
-type usageRecorder interface {
-	recordLoginUsage(token string, usage loginUsage)
 }
 
 func unifiedStatus(header http.Header) string {
@@ -68,14 +66,15 @@ func (u loginUsage) nextReset(now time.Time) time.Time {
 	return next
 }
 
-func (c *Client) recordUsage(resp *http.Response) string {
+func (c *Client) recordUsage(ctx context.Context, resp *http.Response) string {
 	status := unifiedStatus(resp.Header)
 	if status == "" {
 		return ""
 	}
 
-	if recorder, ok := c.oauth.(usageRecorder); ok {
-		recorder.recordLoginUsage(requestToken(resp), loginUsageFromHeaders(resp.Header, status))
+	if recorder, ok := c.oauth.(authprofile.UsageLimitRecorder); ok {
+		usage := loginUsageFromHeaders(resp.Header, status)
+		recorder.RecordUsageLimit(ctx, requestToken(resp), usage.blockedUntil, usage.resets[:])
 	}
 
 	return status

@@ -3,8 +3,11 @@ package authprofile_test
 import (
 	"context"
 	"errors"
+	"slices"
+	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"goodkind.io/clyde/internal/authprofile"
 )
@@ -308,5 +311,161 @@ func TestDispatcherForwardsAccountIDPerPort(t *testing.T) {
 	_, err = codexAuth.AccountID(authprofile.WithIngressPort(context.Background(), 11437))
 	if !errors.Is(err, authprofile.ErrAccountIDUnavailable) {
 		t.Fatalf("plain AccountID error = %v, want ErrAccountIDUnavailable", err)
+	}
+}
+
+type usageLimitCall struct {
+	token        string
+	blockedUntil time.Time
+	resets       []time.Time
+}
+
+type recordingRejectAndUsageSource struct {
+	token       string
+	mu          sync.Mutex
+	rejected    []string
+	usageLimits []usageLimitCall
+}
+
+func (source *recordingRejectAndUsageSource) Token(context.Context) (string, error) {
+	return source.token, nil
+}
+
+func (source *recordingRejectAndUsageSource) RejectToken(_ context.Context, token string) {
+	source.mu.Lock()
+	defer source.mu.Unlock()
+	source.rejected = append(source.rejected, token)
+}
+
+func (source *recordingRejectAndUsageSource) RecordUsageLimit(
+	_ context.Context,
+	token string,
+	blockedUntil time.Time,
+	resets []time.Time,
+) {
+	source.mu.Lock()
+	defer source.mu.Unlock()
+	source.usageLimits = append(
+		source.usageLimits,
+		usageLimitCall{
+			token:        token,
+			blockedUntil: blockedUntil,
+			resets:       slices.Clone(resets),
+		},
+	)
+}
+
+func TestScopedAuthForwardsRejectTokenAndUsageLimit(t *testing.T) {
+	t.Parallel()
+
+	sources := map[authprofile.ProfileID]*recordingRejectAndUsageSource{
+		"default": {token: "tok-default"},
+		"work":    {token: "tok-work"},
+		"alt":     {token: "tok-alt"},
+	}
+
+	dispatcher, err := authprofile.NewDispatcher(authprofile.DispatcherOptions{
+		Loaders: map[authprofile.ProviderKey]authprofile.ProfileLoader{
+			"anthropic": func(profile authprofile.ProfileID) (authprofile.TokenSource, error) {
+				if profile == "plain" {
+					return authprofile.TokenSourceFunc(func(context.Context) (string, error) {
+						return "tok-plain", nil
+					}), nil
+				}
+
+				return sources[profile], nil
+			},
+			"codex": func(profile authprofile.ProfileID) (authprofile.TokenSource, error) {
+				return authprofile.TokenSourceFunc(func(context.Context) (string, error) {
+					return "codex-" + profile.String(), nil
+				}), nil
+			},
+		},
+		PortLogins: map[int]map[authprofile.ProviderKey][]authprofile.ProfileID{
+			11436: {"anthropic": {"work", "alt"}},
+			11437: {"anthropic": {"plain"}},
+			11438: {"codex": {"default"}},
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewDispatcher: %v", err)
+	}
+
+	anthropicAuth := dispatcher.ProviderAuth("anthropic")
+	workBlocked := time.Unix(1700003600, 0).UTC()
+	workResets := []time.Time{
+		time.Unix(1700003600, 0).UTC(),
+		time.Unix(1700090000, 0).UTC(),
+	}
+
+	port11436Ctx := authprofile.WithIngressPort(context.Background(), 11436)
+	anthropicAuth.RejectToken(port11436Ctx, "tok-work")
+	anthropicAuth.RecordUsageLimit(port11436Ctx, "tok-work", workBlocked, workResets)
+
+	altBlocked := time.Unix(1700007200, 0).UTC()
+	altResets := []time.Time{time.Unix(1700007200, 0).UTC()}
+	overrideCtx := authprofile.WithProfileOverride(port11436Ctx, "anthropic", "alt")
+	anthropicAuth.RejectToken(overrideCtx, "tok-alt")
+	anthropicAuth.RecordUsageLimit(overrideCtx, "tok-alt", altBlocked, altResets)
+
+	// Plain source without TokenRejecter/UsageLimitRecorder must be a silent no-op.
+	port11437Ctx := authprofile.WithIngressPort(context.Background(), 11437)
+	anthropicAuth.RejectToken(port11437Ctx, "tok-plain")
+	anthropicAuth.RecordUsageLimit(port11437Ctx, "tok-plain", workBlocked, workResets)
+
+	// Unexposed provider on port 11438 must be a silent no-op.
+	port11438Ctx := authprofile.WithIngressPort(context.Background(), 11438)
+	anthropicAuth.RejectToken(port11438Ctx, "tok-unexposed")
+	anthropicAuth.RecordUsageLimit(port11438Ctx, "tok-unexposed", workBlocked, workResets)
+
+	// Nil ScopedAuth must be a silent no-op.
+	var nilAuth *authprofile.ScopedAuth
+	nilAuth.RejectToken(port11436Ctx, "tok-nil")
+	nilAuth.RecordUsageLimit(port11436Ctx, "tok-nil", workBlocked, workResets)
+
+	if !slices.Equal(sources["work"].rejected, []string{"tok-work"}) {
+		t.Fatalf("work rejected = %v, want [tok-work]", sources["work"].rejected)
+	}
+
+	if len(sources["work"].usageLimits) != 1 {
+		t.Fatalf("work usageLimits count = %d, want 1", len(sources["work"].usageLimits))
+	}
+
+	gotWorkUsage := sources["work"].usageLimits[0]
+	if gotWorkUsage.token != "tok-work" || !gotWorkUsage.blockedUntil.Equal(workBlocked) ||
+		!slices.Equal(gotWorkUsage.resets, workResets) {
+		t.Fatalf(
+			"work usage = %+v, want token=tok-work blocked=%v resets=%v",
+			gotWorkUsage,
+			workBlocked,
+			workResets,
+		)
+	}
+
+	if !slices.Equal(sources["alt"].rejected, []string{"tok-alt"}) {
+		t.Fatalf("alt rejected = %v, want [tok-alt]", sources["alt"].rejected)
+	}
+
+	if len(sources["alt"].usageLimits) != 1 {
+		t.Fatalf("alt usageLimits count = %d, want 1", len(sources["alt"].usageLimits))
+	}
+
+	gotAltUsage := sources["alt"].usageLimits[0]
+	if gotAltUsage.token != "tok-alt" || !gotAltUsage.blockedUntil.Equal(altBlocked) ||
+		!slices.Equal(gotAltUsage.resets, altResets) {
+		t.Fatalf(
+			"alt usage = %+v, want token=tok-alt blocked=%v resets=%v",
+			gotAltUsage,
+			altBlocked,
+			altResets,
+		)
+	}
+
+	if len(sources["default"].rejected) != 0 || len(sources["default"].usageLimits) != 0 {
+		t.Fatalf(
+			"default source should not receive forwarded calls, got rejected=%v usage=%v",
+			sources["default"].rejected,
+			sources["default"].usageLimits,
+		)
 	}
 }

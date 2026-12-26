@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"time"
 
+	"goodkind.io/clyde/internal/authprofile"
 	"goodkind.io/clyde/internal/clock"
 )
 
@@ -22,7 +23,7 @@ func (c *Client) retryWithOtherLogin(
 	resp *http.Response,
 	postStarted time.Time,
 ) (*http.Response, time.Time) {
-	status := c.recordUsage(resp)
+	status := c.recordUsage(ctx, resp)
 	failedToken := requestToken(resp)
 
 	var event, nextToken string
@@ -39,6 +40,21 @@ func (c *Client) retryWithOtherLogin(
 	}
 
 	if nextToken == "" {
+		if authprofile.HasFallbackProfileFromContext(ctx) {
+			anthropicRequestLog.Logger().DebugContext(
+				ctx,
+				event+"_yielded_to_fallback",
+				"concern",
+				"adapter.providers.anthropic.request",
+				"subcomponent",
+				"anthropic",
+				"model",
+				req.Model,
+				"status",
+				resp.StatusCode,
+			)
+		}
+
 		return resp, postStarted
 	}
 
@@ -49,7 +65,7 @@ func (c *Client) retryWithOtherLogin(
 
 	_, _ = io.Copy(io.Discard, resp.Body)
 	_ = resp.Body.Close()
-	c.recordUsage(retried)
+	c.recordUsage(ctx, retried)
 
 	return retried, retryStarted
 }

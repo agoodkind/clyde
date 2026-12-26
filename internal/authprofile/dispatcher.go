@@ -34,6 +34,21 @@ type AccountTokenSource interface {
 	AccountToken(ctx context.Context) (string, string, error)
 }
 
+// TokenRejecter marks a bearer token that an upstream provider rejected.
+type TokenRejecter interface {
+	RejectToken(ctx context.Context, token string)
+}
+
+// UsageLimitRecorder records upstream usage-limit windows for a bearer token.
+type UsageLimitRecorder interface {
+	RecordUsageLimit(
+		ctx context.Context,
+		token string,
+		blockedUntil time.Time,
+		resets []time.Time,
+	)
+}
+
 // TokenSourceFunc adapts a plain function to TokenSource.
 type TokenSourceFunc func(ctx context.Context) (string, error)
 
@@ -568,3 +583,67 @@ func (auth *ScopedAuth) AccountToken(ctx context.Context) (string, string, error
 
 	return token, accountID, nil
 }
+
+// RejectToken forwards a rejected bearer token to the resolved profile's
+// TokenSource when it implements TokenRejecter.
+//
+// Calls return silently when auth is nil, the listener omits the provider,
+// or the resolved TokenSource does not implement TokenRejecter.
+//
+// Effects:
+//   - Marks token as rejected on the profile's TokenSource so a subsequent
+//     ForceRefresh can select an alternate credential.
+func (auth *ScopedAuth) RejectToken(ctx context.Context, token string) {
+	if auth == nil || auth.dispatcher == nil {
+		return
+	}
+
+	cached, err := auth.dispatcher.sourceForContext(ctx, auth.provider)
+	if err != nil {
+		return
+	}
+
+	rejecter, ok := cached.source.(TokenRejecter)
+	if !ok {
+		return
+	}
+
+	rejecter.RejectToken(ctx, token)
+}
+
+// RecordUsageLimit forwards upstream usage-limit windows to the resolved
+// profile's TokenSource when it implements UsageLimitRecorder.
+//
+// Calls return silently when auth is nil, the listener omits the provider,
+// or the resolved TokenSource does not implement UsageLimitRecorder.
+//
+// Effects:
+//   - Records blockedUntil and reset timestamps on the profile's TokenSource
+//     so subsequent Token lookups skip the rate-limited credential.
+func (auth *ScopedAuth) RecordUsageLimit(
+	ctx context.Context,
+	token string,
+	blockedUntil time.Time,
+	resets []time.Time,
+) {
+	if auth == nil || auth.dispatcher == nil {
+		return
+	}
+
+	cached, err := auth.dispatcher.sourceForContext(ctx, auth.provider)
+	if err != nil {
+		return
+	}
+
+	recorder, ok := cached.source.(UsageLimitRecorder)
+	if !ok {
+		return
+	}
+
+	recorder.RecordUsageLimit(ctx, token, blockedUntil, resets)
+}
+
+var (
+	_ TokenRejecter      = (*ScopedAuth)(nil)
+	_ UsageLimitRecorder = (*ScopedAuth)(nil)
+)
