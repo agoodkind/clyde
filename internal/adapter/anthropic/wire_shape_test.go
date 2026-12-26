@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -152,6 +153,116 @@ func TestCheckBodyShapeSilentWhenAllRequiredPresent(t *testing.T) {
 			buf.String(),
 		)
 	}
+}
+
+func TestCheckWireParityDetectsMissingNestedFieldsAndSuppressedBetas(t *testing.T) {
+	var buf bytes.Buffer
+	prev := slog.Default()
+	slog.SetDefault(
+		slog.New(slog.NewJSONHandler(&buf, &slog.HandlerOptions{Level: slog.LevelDebug})),
+	)
+	t.Cleanup(func() { slog.SetDefault(prev) })
+
+	flavor := WireFlavor{
+		Slug:               "claude-code-interactive-test",
+		BodyFieldsRequired: []string{"max_tokens", "messages", "model"},
+		BetaFlags: []string{
+			"claude-code-20250219",
+			"interleaved-thinking-2025-05-14",
+			"oauth-2025-04-20",
+		},
+		StaticHeaders: []WireHeader{
+			{Name: "X-App", Value: "cli", Classification: "constant"},
+			{Name: "X-Stainless-Lang", Value: "js", Classification: "constant"},
+		},
+	}
+
+	t.Run(
+		"clean_match_reports_no_mismatch",
+		func(t *testing.T) {
+			buf.Reset()
+			headers := http.Header{}
+			headers.Set(
+				"Anthropic-Beta",
+				"oauth-2025-04-20, claude-code-20250219, interleaved-thinking-2025-05-14",
+			)
+			headers.Set("X-App", "cli")
+			headers.Set("x-stainless-lang", "js")
+
+			body := []byte(
+				`{"model":"claude-test","messages":[],"max_tokens":10,"data_flow":{"previous_message_ids":[]},"diagnostics":{"previous_message_id":"msg_1"},"thread":{"type":"interactive"}}`,
+			)
+			got := CheckWireParity(context.Background(), "claude-test", headers, body, flavor, nil)
+			if got.HasMismatch() {
+				t.Fatalf("expected clean wire parity, got mismatch: %+v", got)
+			}
+
+			if strings.Contains(buf.String(), "wire_parity_mismatch") {
+				t.Fatalf("unexpected mismatch log on clean parity: %s", buf.String())
+			}
+		},
+	)
+
+	t.Run(
+		"missing_fields_nested_headers_and_suppressed_betas",
+		func(t *testing.T) {
+			buf.Reset()
+			headers := http.Header{}
+			headers.Set("Anthropic-Beta", "claude-code-20250219, extra-beta-flag")
+			headers.Set("X-App", "cli")
+
+			body := []byte(
+				`{"messages":[],"max_tokens":10,"data_flow":{},"diagnostics":{},"thread":{}}`,
+			)
+			got := CheckWireParity(
+				context.Background(),
+				"claude-test",
+				headers,
+				body,
+				flavor,
+				[]string{"interleaved-thinking-2025-05-14"},
+			)
+			if !got.HasMismatch() {
+				t.Fatalf("expected wire parity mismatch, got clean result: %+v", got)
+			}
+
+			if !slices.Equal(got.MissingBodyFields, []string{"model"}) {
+				t.Errorf("MissingBodyFields = %v, want [model]", got.MissingBodyFields)
+			}
+
+			wantNested := []string{
+				"data_flow.previous_message_ids",
+				"diagnostics.previous_message_id",
+				"thread.type",
+			}
+			if !slices.Equal(got.MissingNestedFields, wantNested) {
+				t.Errorf("MissingNestedFields = %v, want %v", got.MissingNestedFields, wantNested)
+			}
+
+			if !slices.Equal(got.MissingBetaFlags, []string{"oauth-2025-04-20"}) {
+				t.Errorf("MissingBetaFlags = %v, want [oauth-2025-04-20]", got.MissingBetaFlags)
+			}
+
+			if !slices.Equal(got.ExtraBetaFlags, []string{"extra-beta-flag"}) {
+				t.Errorf("ExtraBetaFlags = %v, want [extra-beta-flag]", got.ExtraBetaFlags)
+			}
+
+			if !slices.Equal(got.SuppressedBetaFlags, []string{"interleaved-thinking-2025-05-14"}) {
+				t.Errorf(
+					"SuppressedBetaFlags = %v, want [interleaved-thinking-2025-05-14]",
+					got.SuppressedBetaFlags,
+				)
+			}
+
+			if !slices.Equal(got.MissingHeaders, []string{"X-Stainless-Lang"}) {
+				t.Errorf("MissingHeaders = %v, want [X-Stainless-Lang]", got.MissingHeaders)
+			}
+
+			if !strings.Contains(buf.String(), "anthropic.messages.wire_parity_mismatch") {
+				t.Fatalf("expected wire_parity_mismatch warning log, got: %s", buf.String())
+			}
+		},
+	)
 }
 
 // TestAnthropicVersionPrefersFlavor asserts the outbound Anthropic-Version
