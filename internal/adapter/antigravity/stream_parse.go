@@ -1,10 +1,7 @@
 package antigravity
 
 import (
-	"bufio"
-	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -12,12 +9,6 @@ import (
 
 	"goodkind.io/clyde/internal/adapter/finishreason"
 	"goodkind.io/clyde/internal/adapter/provider"
-)
-
-// Code Assist can include a complete function call in one SSE data line.
-const (
-	maxStreamLineBytes     = 8 << 20
-	initialStreamLineBytes = 4 << 10
 )
 
 var errMissingResponse = errors.New("stream data omitted the Gemini response")
@@ -56,7 +47,7 @@ type streamUsage struct {
 	Cached     int  `json:"cachedContentTokenCount"`
 }
 
-// ReadStream translates each Gemini SSE data line into adapter events.
+// ReadStream translates complete Gemini stream events into adapter events.
 //
 // Callers supply a response body that honors ctx while waiting for frames.
 //
@@ -106,50 +97,6 @@ func readGeneration(
 
 func hasPromptUsage(usage *streamUsage) bool {
 	return usage != nil && (usage.Prompt > 0 || usage.Cached > 0)
-}
-
-func scanStream(ctx context.Context, body io.Reader, visit func(streamChunk) (bool, error)) error {
-	scanner := bufio.NewScanner(body)
-	scanner.Buffer(make([]byte, initialStreamLineBytes), maxStreamLineBytes)
-
-	for {
-		if err := ctx.Err(); err != nil {
-			return geminiStreamError(ctx, "read", err)
-		}
-
-		if !scanner.Scan() {
-			break
-		}
-
-		data, ok := bytes.CutPrefix(scanner.Bytes(), []byte("data:"))
-		data = bytes.TrimSpace(data)
-		if !ok || len(data) == 0 {
-			continue
-		}
-
-		var chunk streamChunk
-		if err := json.Unmarshal(data, &chunk); err != nil {
-			return geminiStreamError(ctx, "decode", err)
-		}
-
-		if chunk.Response == nil {
-			return errMissingResponse
-		}
-
-		if done, err := visit(chunk); done || err != nil {
-			return err
-		}
-	}
-
-	if err := scanner.Err(); err != nil {
-		return geminiStreamError(ctx, "scan", err)
-	}
-
-	if err := ctx.Err(); err != nil {
-		return geminiStreamError(ctx, "read", err)
-	}
-
-	return nil
 }
 
 func geminiStreamError(ctx context.Context, operation string, err error) error {
