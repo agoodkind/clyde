@@ -39,6 +39,8 @@ const (
 	// ResponsesInputTypeReasoning is the Responses input item type for a prior
 	// model reasoning summary or plain-text reasoning block.
 	ResponsesInputTypeReasoning = "reasoning"
+	// ResponsesInputTypeCompaction identifies a provider's context checkpoint.
+	ResponsesInputTypeCompaction = "compaction"
 	// ResponsesInputTypeAdditionalTools is the Responses input item type for
 	// dynamically injected tool definitions.
 	ResponsesInputTypeAdditionalTools = "additional_tools"

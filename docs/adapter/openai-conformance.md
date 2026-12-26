@@ -85,6 +85,14 @@ references before sending the new request. Clients can send the same
 prior ID more than once to start separate branches. Each new request
 supplies its own top-level `instructions`.
 
+When the prior response requested tools, send one result per `call_id`.
+Results can arrive in any order. Clyde rejects unknown or duplicate IDs
+before generation. A different provider receives the calls and results
+without the original provider's private reasoning or tool signatures.
+Codex can reuse its own encrypted reasoning when the configured replay
+policy permits it. Gemini checks the conversation and the original calls
+before reusing its tool signatures.
+
 Translated Responses include the local ID in the response object. Native
 Codex Responses report the local ID in the `X-Clyde-Response-ID` header and
 keep the upstream ID in the original response body. For an uncompressed

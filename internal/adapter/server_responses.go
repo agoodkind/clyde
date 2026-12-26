@@ -169,16 +169,9 @@ func (s *Server) dispatchResponsesInput(
 		hctx.Correlation = corr
 	}
 
-	if validateErr := s.validateResponsesDispatch(
-		ctx,
-		request,
-		&req,
-		&responseRequest,
-		droppedTools,
-		&resolvedReq,
-		reqID,
-	); validateErr != nil {
-		return validateErr
+	request, err := s.prepareResponseTurn(ctx, request, &req, droppedTools, &resolvedReq, previous)
+	if err != nil {
+		return err
 	}
 
 	if resolvedReq.Provider == adapterresolver.ProviderPassthrough {
