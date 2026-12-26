@@ -70,6 +70,7 @@ type ToolResultBlock struct {
 	ToolUseID     string
 	ResultContent string
 	ResultBlocks  []AnthContentBlock
+	IsError       *bool
 }
 
 func (ToolResultBlock) isAnthContentBlock() {}
@@ -126,6 +127,7 @@ type rawContentBlock struct {
 	Input         json.RawMessage  `json:"input,omitempty"`
 	ToolUseID     string           `json:"tool_use_id,omitempty"`
 	ResultContent string           `json:"content,omitempty"`
+	IsError       *bool            `json:"is_error,omitempty"`
 	Source        *AnthImageSource `json:"source,omitempty"`
 	Thinking      string           `json:"thinking,omitempty"`
 	Signature     string           `json:"signature,omitempty"`
@@ -147,6 +149,7 @@ func (r rawContentBlock) typed() (AnthContentBlock, bool) {
 			ToolUseID:     r.ToolUseID,
 			ResultContent: r.ResultContent,
 			ResultBlocks:  nil,
+			IsError:       r.IsError,
 		}, true
 	case blockTypeThinking:
 		return ThinkingBlock{Thinking: r.Thinking, Signature: r.Signature}, true

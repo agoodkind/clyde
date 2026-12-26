@@ -322,3 +322,192 @@ func TestRequestRoundTripsDataFlowDiagnosticsSafeguardsThreadAndOutputFormat(t *
 		},
 	)
 }
+
+// TestToolCapabilitiesRoundTrip verifies lossless JSON round-tripping for
+// tool_result.is_error, tool_use.caller, tool defer_loading and
+// eager_input_streaming, native advisor_20260301 tool definitions omitting
+// input_schema, and tool_addition content blocks.
+func TestToolCapabilitiesRoundTrip(t *testing.T) {
+	t.Parallel()
+
+	t.Run(
+		"tool_result preserves explicit is_error true and false",
+		func(t *testing.T) {
+			t.Parallel()
+			raw := []byte(
+				`{"role":"user","content":[` +
+					`{"type":"tool_result","tool_use_id":"toolu_err","content":"command failed","is_error":true},` +
+					`{"type":"tool_result","tool_use_id":"toolu_ok","content":"ok","is_error":false},` +
+					`{"type":"tool_result","tool_use_id":"toolu_unset","content":"done"}` +
+					`]}`,
+			)
+
+			var msg Message
+			if err := json.Unmarshal(raw, &msg); err != nil {
+				t.Fatalf("unmarshal: %v", err)
+			}
+
+			if len(msg.Content) != 3 {
+				t.Fatalf("len(Content) = %d, want 3", len(msg.Content))
+			}
+
+			if msg.Content[0].IsError == nil || !*msg.Content[0].IsError {
+				t.Fatalf("Content[0].IsError = %v, want true", msg.Content[0].IsError)
+			}
+
+			if msg.Content[1].IsError == nil || *msg.Content[1].IsError {
+				t.Fatalf("Content[1].IsError = %v, want false", msg.Content[1].IsError)
+			}
+
+			if msg.Content[2].IsError != nil {
+				t.Fatalf("Content[2].IsError = %v, want nil", msg.Content[2].IsError)
+			}
+
+			out, err := json.Marshal(msg)
+			if err != nil {
+				t.Fatalf("marshal: %v", err)
+			}
+
+			if string(out) != string(raw) {
+				t.Fatalf("round-trip mismatch:\ngot:  %s\nwant: %s", out, raw)
+			}
+		},
+	)
+
+	t.Run(
+		"tool_use preserves caller",
+		func(t *testing.T) {
+			t.Parallel()
+			raw := []byte(
+				`{"type":"tool_use","id":"toolu_1","name":"Bash","input":{"command":"ls"},"caller":{"type":"direct"}}`,
+			)
+
+			var block ContentBlock
+			if err := json.Unmarshal(raw, &block); err != nil {
+				t.Fatalf("unmarshal: %v", err)
+			}
+
+			if block.Caller == nil || block.Caller.Type != "direct" || block.Caller.ToolID != "" {
+				t.Fatalf("Caller = %+v, want type=direct", block.Caller)
+			}
+
+			out, err := json.Marshal(block)
+			if err != nil {
+				t.Fatalf("marshal: %v", err)
+			}
+
+			if string(out) != string(raw) {
+				t.Fatalf("round-trip mismatch:\ngot:  %s\nwant: %s", out, raw)
+			}
+		},
+	)
+
+	t.Run(
+		"tool preserves defer_loading and eager_input_streaming",
+		func(t *testing.T) {
+			t.Parallel()
+			raw := []byte(
+				`{"name":"Read","description":"Read file","input_schema":{"type":"object"},"defer_loading":true,"eager_input_streaming":true}`,
+			)
+
+			var tool Tool
+			if err := json.Unmarshal(raw, &tool); err != nil {
+				t.Fatalf("unmarshal: %v", err)
+			}
+
+			if tool.DeferLoading == nil || !*tool.DeferLoading {
+				t.Fatalf("DeferLoading = %v, want true", tool.DeferLoading)
+			}
+
+			if tool.EagerInputStreaming == nil || !*tool.EagerInputStreaming {
+				t.Fatalf("EagerInputStreaming = %v, want true", tool.EagerInputStreaming)
+			}
+
+			out, err := json.Marshal(tool)
+			if err != nil {
+				t.Fatalf("marshal: %v", err)
+			}
+
+			if string(out) != string(raw) {
+				t.Fatalf("round-trip mismatch:\ngot:  %s\nwant: %s", out, raw)
+			}
+		},
+	)
+
+	t.Run(
+		"native advisor_20260301 tool omits input_schema",
+		func(t *testing.T) {
+			t.Parallel()
+			raw := []byte(
+				`{"type":"advisor_20260301","name":"advisor","defer_loading":true,"model":"claude-opus-4-6","max_uses":3}`,
+			)
+
+			var tool Tool
+			if err := json.Unmarshal(raw, &tool); err != nil {
+				t.Fatalf("unmarshal: %v", err)
+			}
+
+			if tool.Type != "advisor_20260301" || tool.Name != "advisor" {
+				t.Fatalf("tool = %+v, want type=advisor_20260301 name=advisor", tool)
+			}
+
+			if tool.Model != "claude-opus-4-6" {
+				t.Fatalf("Model = %q, want claude-opus-4-6", tool.Model)
+			}
+
+			if tool.MaxUses == nil || *tool.MaxUses != 3 {
+				t.Fatalf("MaxUses = %v, want 3", tool.MaxUses)
+			}
+
+			if tool.DeferLoading == nil || !*tool.DeferLoading {
+				t.Fatalf("DeferLoading = %v, want true", tool.DeferLoading)
+			}
+
+			out, err := json.Marshal(tool)
+			if err != nil {
+				t.Fatalf("marshal: %v", err)
+			}
+
+			if strings.Contains(string(out), `"input_schema"`) {
+				t.Fatalf("advisor tool leaked input_schema: %s", out)
+			}
+
+			if string(out) != string(raw) {
+				t.Fatalf("round-trip mismatch:\ngot:  %s\nwant: %s", out, raw)
+			}
+		},
+	)
+
+	t.Run(
+		"tool_addition content block carries tool definition",
+		func(t *testing.T) {
+			t.Parallel()
+			raw := []byte(
+				`{"type":"tool_addition","tool":{"name":"Grep","description":"Search files","input_schema":{"type":"object"},"defer_loading":false}}`,
+			)
+
+			var block ContentBlock
+			if err := json.Unmarshal(raw, &block); err != nil {
+				t.Fatalf("unmarshal: %v", err)
+			}
+
+			if block.Type != "tool_addition" || block.Tool == nil {
+				t.Fatalf("block = %+v, want type=tool_addition with non-nil Tool", block)
+			}
+
+			if block.Tool.Name != "Grep" || block.Tool.DeferLoading == nil ||
+				*block.Tool.DeferLoading {
+				t.Fatalf("block.Tool = %+v, want Grep with defer_loading=false", block.Tool)
+			}
+
+			out, err := json.Marshal(block)
+			if err != nil {
+				t.Fatalf("marshal: %v", err)
+			}
+
+			if string(out) != string(raw) {
+				t.Fatalf("round-trip mismatch:\ngot:  %s\nwant: %s", out, raw)
+			}
+		},
+	)
+}

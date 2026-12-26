@@ -198,6 +198,13 @@ func (c *ToolResultContent) UnmarshalJSON(data []byte) error {
 	}
 }
 
+// ToolUseCaller identifies how a tool_use content block was invoked on
+// /v1/messages.
+type ToolUseCaller struct {
+	Type   string `json:"type"`
+	ToolID string `json:"tool_id,omitempty"`
+}
+
 // ContentBlock is one element in a message content array or a streamed
 // content block start payload subset we reuse for decoding.
 //
@@ -217,8 +224,12 @@ type ContentBlock struct {
 	ID             string            `json:"id,omitempty"`
 	Name           string            `json:"name,omitempty"`
 	Input          json.RawMessage   `json:"input,omitempty"`
+	Caller         *ToolUseCaller    `json:"caller,omitempty"`
 	ToolUseID      string            `json:"tool_use_id,omitempty"`
 	Content        ToolResultContent `json:"content,omitzero"`
+	IsError        *bool             `json:"is_error,omitempty"`
+	Tool           *Tool             `json:"tool,omitempty"`
+	Tools          []Tool            `json:"tools,omitempty"`
 	CacheReference string            `json:"cache_reference,omitempty"`
 	Source         *ImageSource      `json:"source,omitempty"`
 	CacheControl   *CacheControl     `json:"cache_control,omitempty"`
@@ -306,10 +317,15 @@ func (m Message) MarshalJSON() ([]byte, error) {
 
 // Tool is the wire shape for the tools array on /v1/messages.
 type Tool struct {
-	Name         string          `json:"name"`
-	Description  string          `json:"description,omitempty"`
-	InputSchema  json.RawMessage `json:"input_schema"`
-	CacheControl *CacheControl   `json:"cache_control,omitempty"`
+	Type                string          `json:"type,omitempty"`
+	Name                string          `json:"name"`
+	Description         string          `json:"description,omitempty"`
+	InputSchema         json.RawMessage `json:"input_schema,omitempty"`
+	CacheControl        *CacheControl   `json:"cache_control,omitempty"`
+	DeferLoading        *bool           `json:"defer_loading,omitempty"`
+	EagerInputStreaming *bool           `json:"eager_input_streaming,omitempty"`
+	Model               string          `json:"model,omitempty"`
+	MaxUses             *int            `json:"max_uses,omitempty"`
 }
 
 // ToolChoice selects how the model may use tools.
@@ -802,8 +818,12 @@ func decodeContentBlocks(raw json.RawMessage) ([]ContentBlock, error) {
 				ID:             "",
 				Name:           "",
 				Input:          nil,
+				Caller:         nil,
 				ToolUseID:      "",
 				Content:        ToolResultContent{Text: "", Blocks: nil},
+				IsError:        nil,
+				Tool:           nil,
+				Tools:          nil,
 				CacheReference: "",
 				Source:         nil,
 				CacheControl:   nil,

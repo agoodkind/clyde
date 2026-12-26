@@ -507,7 +507,12 @@ func buildToolResultBlock(
 			result = " "
 		}
 
-		return ToolResultBlock{ToolUseID: toolUseID, ResultContent: result, ResultBlocks: nil}
+		return ToolResultBlock{
+			ToolUseID:     toolUseID,
+			ResultContent: result,
+			ResultBlocks:  nil,
+			IsError:       nil,
+		}
 	}
 
 	blocks := make([]AnthContentBlock, 0, len(parts))
@@ -531,10 +536,16 @@ func buildToolResultBlock(
 			ToolUseID:     toolUseID,
 			ResultContent: joinTextBlocks(blocks),
 			ResultBlocks:  nil,
+			IsError:       nil,
 		}
 	}
 
-	return ToolResultBlock{ToolUseID: toolUseID, ResultContent: "", ResultBlocks: blocks}
+	return ToolResultBlock{
+		ToolUseID:     toolUseID,
+		ResultContent: "",
+		ResultBlocks:  blocks,
+		IsError:       nil,
+	}
 }
 
 func mapToolResultPart(
