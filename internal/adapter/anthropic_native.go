@@ -215,6 +215,16 @@ func (s *Server) handleAnthropicCountTokens(ctx context.Context, hctx *handlerCt
 			return nativeMessagesInputError(countErr)
 		}
 
+		if mapped, ok := errors.AsType[*adapterError](countErr); ok {
+			return mapped
+		}
+
+		if _, _, _, ok := s.messages.MessageFailure(countErr); ok {
+			s.writeAnthropicIngressProviderError(w, r, countErr)
+
+			return nil
+		}
+
 		if status == 0 {
 			return nativeMessagesUnavailable(countErr.Error())
 		}
@@ -247,6 +257,43 @@ func (s *Server) handleAnthropicCountTokens(ctx context.Context, hctx *handlerCt
 	writeJSON(w, result)
 
 	return nil
+}
+
+func (s *Server) countTokensViaOAuth(
+	ctx context.Context,
+	model string,
+	body []byte,
+) (int, int, error) {
+	var tokens, status int
+	var emptyResult adapterprovider.Result
+	count := func(attemptCtx context.Context, _ adapterprovider.EventWriter) (
+		adapterprovider.Result,
+		error,
+	) {
+		var err error
+		tokens, status, err = s.anthr.CountTokens(attemptCtx, body)
+		if err != nil {
+			s.log.WarnContext(
+				attemptCtx,
+				"adapter.anthropic.count_tokens_attempt_failed",
+				"status",
+				status,
+			)
+
+			return emptyResult, fmt.Errorf("count Anthropic tokens: %w", err)
+		}
+
+		return emptyResult, nil
+	}
+	_, err := s.executeAnthropicWithFailover(
+		ctx,
+		model,
+		correlation.FromContext(ctx).RequestID,
+		nil,
+		count,
+	)
+
+	return tokens, status, err
 }
 
 // anthropicNativeResolvedRequest resolves a native `/v1/messages` model

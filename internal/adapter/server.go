@@ -333,7 +333,8 @@ func (s *Server) registerProviders(
 	wsReg *livetrack.Registry[adaptercodex.WsSessionMeta],
 	policies logpolicy.PolicySet,
 ) error {
-	s.messages = anthropicbackend.Messages{
+	messages := anthropicbackend.Messages{
+		CountOAuth:  nil,
 		Client:      s.httpClient,
 		MessagesURL: cfg.Anthropic.OAuth.MessagesURL,
 		Version:     cfg.Anthropic.OAuth.AnthropicVersion,
@@ -347,7 +348,10 @@ func (s *Server) registerProviders(
 
 	if cfg.Anthropic.Enabled || cfg.DirectOAuth {
 		s.registerAnthropicProvider(ctx, cfg, deps, log, maxConcurrent, policies)
+		messages.CountOAuth = s.countTokensViaOAuth
 	}
+
+	s.messages = messages
 
 	if cfg.Antigravity.Enabled {
 		return s.registerAntigravityProvider(ctx)
