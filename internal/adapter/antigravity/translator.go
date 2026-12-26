@@ -1,7 +1,9 @@
 package antigravity
 
 import (
+	"cmp"
 	"context"
+	"errors"
 	"slices"
 
 	"goodkind.io/clyde/internal/adapter/finishreason"
@@ -9,6 +11,11 @@ import (
 	"goodkind.io/clyde/internal/adapter/provider"
 	"goodkind.io/clyde/internal/adapter/render"
 	"goodkind.io/clyde/internal/adapter/replay"
+)
+
+var (
+	errMalformedFunctionCall = errors.New("the model returned a malformed function call")
+	errUnexpectedToolCall    = errors.New("the model returned an unexpected tool call")
 )
 
 type streamTranslator struct {
@@ -30,9 +37,28 @@ func (state *streamTranslator) translate(
 		state.result.UpstreamResponseID = chunk.TraceID
 	}
 
+	if feedback := response.PromptFeedback; feedback != nil && feedback.BlockReason != "" &&
+		feedback.BlockReason != "BLOCK_REASON_UNSPECIFIED" {
+		state.result.FinishReason = "content_filter"
+		reason := cmp.Or(feedback.BlockReasonMessage, feedback.BlockReason)
+		if err := writer.WriteEvent(render.RefusalDelta{Text: reason}); err != nil {
+			return geminiStreamError(ctx, "write refusal for", err)
+		}
+
+		return nil
+	}
+
 	for _, candidate := range response.Candidates {
 		if candidate.Index != 0 {
 			continue
+		}
+
+		if candidate.FinishReason == "MALFORMED_FUNCTION_CALL" {
+			return errMalformedFunctionCall
+		}
+
+		if candidate.FinishReason == "UNEXPECTED_TOOL_CALL" {
+			return errUnexpectedToolCall
 		}
 
 		for _, part := range candidate.Content.Parts {

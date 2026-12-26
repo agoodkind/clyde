@@ -19,9 +19,15 @@ type streamChunk struct {
 }
 
 type streamResponse struct {
-	Candidates   []streamCandidate `json:"candidates"`
-	Usage        *streamUsage      `json:"usageMetadata"`
-	ModelVersion string            `json:"modelVersion"`
+	Candidates     []streamCandidate `json:"candidates"`
+	Usage          *streamUsage      `json:"usageMetadata"`
+	ModelVersion   string            `json:"modelVersion"`
+	PromptFeedback *promptFeedback   `json:"promptFeedback"`
+}
+
+type promptFeedback struct {
+	BlockReason        string `json:"blockReason"`
+	BlockReasonMessage string `json:"blockReasonMessage"`
 }
 
 type streamCandidate struct {
