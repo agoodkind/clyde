@@ -15,6 +15,7 @@ import (
 	"goodkind.io/clyde/internal/adapter/openai"
 	"goodkind.io/clyde/internal/adapter/provider"
 	"goodkind.io/clyde/internal/adapter/resolver"
+	"goodkind.io/clyde/internal/clydeingress"
 	"goodkind.io/clyde/internal/config"
 	"goodkind.io/clyde/internal/livetrack"
 )
@@ -84,6 +85,95 @@ func pingTurn(ctx context.Context, p *Provider, chat string) (provider.Result, e
 	}
 
 	return p.Execute(ctx, req, nil)
+}
+
+func TestKeepAliveRequiresAnIdentifiedCompletedGeneration(t *testing.T) {
+	const refusal = `data: {"response":{"promptFeedback":{"blockReason":"SAFETY"}}}` + "\n\n"
+	const limit = `data: {"response":{"candidates":[{"finishReason":"MAX_TOKENS"}]}}` + "\n\n"
+	const secondaryStop = `data: {"response":{"candidates":[{"index":1,"finishReason":"STOP"}]}}` + "\n\n"
+	const explicitStop = `data: {"response":{"candidates":[{"content":{"parts":[{"text":"answer"}]}}]}}` + "\n\ndata: [DONE]\n\n"
+
+	for _, scenario := range []struct {
+		name       string
+		chatSource string
+		finish     string
+		wantPings  int32
+	}{
+		{"named chat", clydeingress.ChatKeySourceNative, generationFinishedFrame, 1},
+		{"new replay", clydeingress.ChatKeySourceAnonymousReplay, generationFinishedFrame, 0},
+		{"stored replay", "reply", generationFinishedFrame, 1},
+		{"explicit terminator after output", clydeingress.ChatKeySourceNative, explicitStop, 1},
+		{"prompt refused", clydeingress.ChatKeySourceNative, refusal, 0},
+		{
+			"prompt refused before a stop frame",
+			clydeingress.ChatKeySourceNative,
+			refusal + generationFinishedFrame,
+			0,
+		},
+		{"token limit", clydeingress.ChatKeySourceNative, limit, 0},
+		{
+			"secondary stop after token limit",
+			clydeingress.ChatKeySourceNative,
+			limit + secondaryStop,
+			0,
+		},
+		{"incomplete", clydeingress.ChatKeySourceNative, "", 0},
+	} {
+		t.Run(
+			scenario.name,
+			func(t *testing.T) {
+				synctest.Test(
+					t,
+					func(t *testing.T) {
+						var pings atomic.Int32
+						backend := newPingProvider(
+							t,
+							func(req *http.Request) (*http.Response, error) {
+								var envelope CodeAssistEnvelope
+								if err := json.NewDecoder(req.Body).Decode(&envelope); err != nil {
+									return nil, err
+								}
+
+								if envelope.Request.Labels != nil {
+									pings.Add(1)
+
+									return keepAliveResponse(equalFrame), nil
+								}
+
+								return keepAliveResponse(promptReadFrame + scenario.finish), nil
+							},
+						)
+						var req resolver.ResolvedRequest
+						req.RequestID = "request-1"
+						req.Model = "model"
+						req.Correlation = clydeingress.WithChatIdentity(
+							req.Correlation,
+							"chat",
+							scenario.chatSource,
+							"chat",
+							"",
+						)
+						req.OpenAI.Messages = []openai.ChatMessage{
+							{Role: "user", Content: json.RawMessage(`"original prompt"`)},
+						}
+						if _, err := backend.Execute(
+							t.Context(),
+							req,
+							noopBaselineEventWriter{},
+						); (err != nil) != (scenario.finish == "") {
+							t.Fatalf("unexpected generation result: %v", err)
+						}
+
+						<-time.After(keepAliveInterval)
+						synctest.Wait()
+						if got := pings.Load(); got != scenario.wantPings {
+							t.Fatalf("got %d pings, want %d", got, scenario.wantPings)
+						}
+					},
+				)
+			},
+		)
+	}
 }
 
 func TestKeepAliveUsageAndLimit(t *testing.T) {

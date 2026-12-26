@@ -78,12 +78,17 @@ func readGeneration(
 	turn *keepAliveTurn,
 ) (streamTranslator, error) {
 	var state streamTranslator
+	if turn != nil {
+		turn.observedStop = false
+		turn.promptBlocked = false
+	}
+
 	terminal, err := scanStream(
 		ctx,
 		body,
 		func(chunk streamChunk) (bool, error) {
-			if turn != nil && hasPromptUsage(chunk.Response.Usage) {
-				turn.promptRead()
+			if turn != nil {
+				turn.observe(chunk.Response)
 			}
 
 			return false, state.translate(ctx, chunk, writer)
@@ -108,10 +113,14 @@ func readGeneration(
 		}
 
 		state.finish("STOP")
+
+		if turn != nil {
+			turn.observedStop = true
+		}
 	}
 
 	if turn != nil {
-		turn.succeeded = true
+		turn.succeeded = turn.observedStop && !turn.promptBlocked
 	}
 
 	return state, nil

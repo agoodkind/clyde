@@ -179,6 +179,11 @@ configuration and uses Code Assist if that lookup fails. Business accounts
 use the enterprise project configuration or the pay-as-you-go default
 configuration according to the account track.
 
+Clyde can schedule keepalives for a named chat or a recognized reply.
+A new anonymous replay record does not start a timer. Clyde cancels
+pending pings when Google blocks or fails the request, when the stream
+ends early, or when generation stops at its token limit.
+
 The first ping runs 4 minutes and 30 seconds after Code Assist reports
 prompt usage, even if the answer is still streaming. If a successful
 stream omits prompt usage, Clyde measures from the request start.

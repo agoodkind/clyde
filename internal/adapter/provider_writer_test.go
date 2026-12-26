@@ -259,8 +259,9 @@ func TestProviderStreamWriterCursorIngressPreservesDualSurfaceReasoning(t *testi
 		ctx,
 		pendingReplyKey{},
 		&pendingReply{
-			ref:   replay.Reference{ConversationID: "conversation", ReplyID: "reply"},
-			store: replay.Store{Path: filepath.Join(t.TempDir(), "replay.db")},
+			ref:        replay.Reference{ConversationID: "conversation", ReplyID: "reply"},
+			store:      replay.Store{Path: filepath.Join(t.TempDir(), "replay.db")},
+			chatSource: "reply",
 		},
 	)
 	writer, err := newProviderStreamWriter(

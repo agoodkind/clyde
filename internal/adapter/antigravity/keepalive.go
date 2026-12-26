@@ -10,7 +10,9 @@ import (
 	"sync/atomic"
 	"time"
 
+	"goodkind.io/clyde/internal/adapter/resolver"
 	"goodkind.io/clyde/internal/authprofile"
+	"goodkind.io/clyde/internal/clydeingress"
 	"goodkind.io/clyde/internal/livetrack"
 )
 
@@ -38,16 +40,28 @@ type keepAliveKey struct {
 }
 
 type keepAliveTurn struct {
-	manager   *keepAliveManager
-	key       keepAliveKey
-	order     uint64
-	cancel    context.CancelFunc
-	policy    keepAlivePolicy
-	start     func(time.Time)
-	startedAt time.Time
-	now       func() time.Time
-	succeeded bool
-	closed    bool
+	manager       *keepAliveManager
+	key           keepAliveKey
+	order         uint64
+	cancel        context.CancelFunc
+	policy        keepAlivePolicy
+	start         func(time.Time)
+	startedAt     time.Time
+	now           func() time.Time
+	succeeded     bool
+	closed        bool
+	observedStop  bool
+	promptBlocked bool
+}
+
+func keepAliveChat(chat string, request resolver.ResolvedRequest) string {
+	if clydeingress.ChatKeySource(
+		request.Correlation,
+	) == clydeingress.ChatKeySourceAnonymousReplay {
+		return ""
+	}
+
+	return chat
 }
 
 func newKeepAliveManager(group *livetrack.Group) *keepAliveManager {
@@ -249,7 +263,27 @@ func (turn *keepAliveTurn) stop() {
 	}
 }
 
-// Only the foreground stream calls promptRead and finish.
+// Only the foreground stream updates the observed generation outcome.
+func (turn *keepAliveTurn) observe(response *streamResponse) {
+	if hasPromptUsage(response.Usage) {
+		turn.promptRead()
+	}
+
+	if feedback := response.PromptFeedback; feedback != nil && feedback.BlockReason != "" &&
+		feedback.BlockReason != "BLOCK_REASON_UNSPECIFIED" {
+		turn.promptBlocked = true
+
+		return
+	}
+
+	for _, candidate := range response.Candidates {
+		if candidate.Index == 0 && candidate.FinishReason != "" &&
+			candidate.FinishReason != "FINISH_REASON_UNSPECIFIED" {
+			turn.observedStop = candidate.FinishReason == "STOP"
+		}
+	}
+}
+
 func (turn *keepAliveTurn) promptRead() {
 	if turn.start != nil {
 		turn.start(turn.now())

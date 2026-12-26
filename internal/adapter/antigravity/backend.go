@@ -260,7 +260,12 @@ func (p *Provider) Execute(
 		conversationID = clydeingress.ChatKey(request.Correlation)
 	}
 
-	turn := p.keepAlives.begin(conversationID, credentials.login, p.loginProfile(ctx), order)
+	turn := p.keepAlives.begin(
+		keepAliveChat(conversationID, request),
+		credentials.login,
+		p.loginProfile(ctx),
+		order,
+	)
 	if turn != nil {
 		defer turn.finish()
 	}

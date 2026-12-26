@@ -296,8 +296,9 @@ func TestCursorReplyDoesNotSaveInterruptedStream(t *testing.T) {
 func TestCollectedReplySavesSignedBlocksAndGeneratedNotices(t *testing.T) {
 	t.Parallel()
 	pending := &pendingReply{
-		ref:   replay.Reference{ConversationID: "chat", ReplyID: "reply"},
-		store: replay.Store{Path: filepath.Join(t.TempDir(), "replay.db")},
+		ref:        replay.Reference{ConversationID: "chat", ReplyID: "reply"},
+		store:      replay.Store{Path: filepath.Join(t.TempDir(), "replay.db")},
+		chatSource: "reply",
 	}
 
 	ctx := context.WithValue(t.Context(), pendingReplyKey{}, pending)

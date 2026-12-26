@@ -13,6 +13,7 @@ import (
 	"goodkind.io/clyde/internal/adapter/ingresscontract"
 	"goodkind.io/clyde/internal/adapter/render"
 	"goodkind.io/clyde/internal/adapter/replay"
+	"goodkind.io/clyde/internal/clydeingress"
 )
 
 var errForwardedMessageCount = errors.New("forwarded chat message count changed")
@@ -92,8 +93,9 @@ type replyReplayIngress interface {
 }
 
 type pendingReply struct {
-	ref   replay.Reference
-	store replay.Store
+	ref        replay.Reference
+	store      replay.Store
+	chatSource string
 }
 
 type pendingReplyKey struct{}
@@ -145,13 +147,23 @@ func (s *Server) prepareGenericAntigravityReplay(
 		}
 	}
 
+	chatSource := "reply"
 	if conversation == "" {
 		conversation = openAIReplayConversationPrefix + replay.NewID()
+		chatSource = clydeingress.ChatKeySourceAnonymousReplay
 	}
 
 	ref := replay.Reference{ConversationID: conversation, ReplyID: replay.NewID()}
 
-	return context.WithValue(ctx, pendingReplyKey{}, &pendingReply{ref: ref, store: store})
+	return context.WithValue(
+		ctx,
+		pendingReplyKey{},
+		&pendingReply{
+			ref:        ref,
+			store:      store,
+			chatSource: chatSource,
+		},
+	)
 }
 
 func (s *Server) restoreGenericAntigravityReply(
@@ -243,5 +255,18 @@ func (s *Server) prepareReplyReplay(
 		return ctx, adapterErrInternal("could not prepare reply replay", err)
 	}
 
-	return context.WithValue(ctx, pendingReplyKey{}, &pendingReply{ref: ref, store: store}), nil
+	chatSource := clydeingress.ChatKeySourceAnonymousReplay
+	if nativeID != "" {
+		chatSource = clydeingress.ChatKeySourceNative
+	}
+
+	return context.WithValue(
+		ctx,
+		pendingReplyKey{},
+		&pendingReply{
+			ref:        ref,
+			store:      store,
+			chatSource: chatSource,
+		},
+	), nil
 }
