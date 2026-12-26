@@ -227,6 +227,7 @@ func emptyMetadata() Metadata {
 		ExpiresAtPresent:    false,
 		ExpiresAt:           0,
 		Expired:             false,
+		HasInferenceScope:   false,
 		Scopes:              nil,
 		Fingerprint:         "",
 		FileMtime:           0,

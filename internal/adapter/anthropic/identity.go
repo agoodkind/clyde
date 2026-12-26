@@ -14,6 +14,7 @@ import (
 	"github.com/google/uuid"
 
 	"goodkind.io/clyde/internal/config"
+	"goodkind.io/clyde/internal/providers/claude/oauthcredentials"
 )
 
 const anthropicDeviceIDFile = "device_id"
@@ -112,12 +113,12 @@ func readOrGenerateDeviceID() (string, error) {
 	return id, nil
 }
 
-// AccountUUIDFromClaudeConfig reads ~/.claude.json (claude-cli's
-// state file) and returns oauthAccount.accountUuid. This mirrors
-// where claude-cli reads its own account_uuid from for the
-// metadata.user_id payload. Returns empty string and a non-nil
-// error when the file is missing, unreadable, or has no
-// oauthAccount entry.
+// AccountUUIDFromClaudeConfig reads the Claude state file
+// (CLAUDE_CONFIG_DIR/.claude.json when CLAUDE_CONFIG_DIR is set, otherwise
+// ~/.claude.json) and returns oauthAccount.accountUuid. This mirrors where
+// claude-cli reads its own account_uuid from for the metadata.user_id payload.
+// Returns empty string and a non-nil error when the file is missing,
+// unreadable, or has no oauthAccount entry.
 func AccountUUIDFromClaudeConfig() (string, error) {
 	home, err := os.UserHomeDir()
 	if err != nil {
@@ -132,8 +133,14 @@ func AccountUUIDFromClaudeConfig() (string, error) {
 		return "", fmt.Errorf("user home dir: %w", err)
 	}
 
-	path := filepath.Join(home, ".claude.json")
-	raw, err := os.ReadFile(path)
+	path := oauthcredentials.ResolveConfigFilePath(home, os.Getenv(claudeConfigDirEnv))
+	root, err := os.OpenRoot(filepath.Dir(path))
+	if err != nil {
+		return "", fmt.Errorf("open claude config dir %s: %w", filepath.Dir(path), err)
+	}
+	defer root.Close()
+
+	raw, err := root.ReadFile(filepath.Base(path))
 	if err != nil {
 		return "", fmt.Errorf("read claude config %s: %w", path, err)
 	}

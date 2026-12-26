@@ -56,6 +56,7 @@ func newAnthropicImportCmd(factory *cli.Factory, deps anthropicDeps) *cobra.Comm
 	var profileName string
 	var fromFile string
 	var useStdin bool
+	var accountUUID string
 
 	cmd := &cobra.Command{
 		Use:   "import",
@@ -76,6 +77,7 @@ func newAnthropicImportCmd(factory *cli.Factory, deps anthropicDeps) *cobra.Comm
 				profileName,
 				fromFile,
 				useStdin,
+				accountUUID,
 			)
 		},
 	}
@@ -96,6 +98,12 @@ func newAnthropicImportCmd(factory *cli.Factory, deps anthropicDeps) *cobra.Comm
 		"stdin",
 		false,
 		"read the Claude credentials JSON payload from stdin",
+	)
+	cmd.Flags().StringVar(
+		&accountUUID,
+		"account-uuid",
+		"",
+		"optional Anthropic account UUID to persist on this named profile",
 	)
 
 	return cmd
@@ -169,6 +177,7 @@ func runAnthropicImport(
 	rawProfile string,
 	fromFile string,
 	useStdin bool,
+	accountUUID string,
 ) error {
 	profile, err := requireNamedProfile(rawProfile, "Anthropic")
 	if err != nil {
@@ -180,7 +189,12 @@ func runAnthropicImport(
 		return err
 	}
 
-	writtenPath, doc, err := claudeoauthcredentials.WriteProfile(deps.stateDir(), profile, payload)
+	writtenPath, doc, err := claudeoauthcredentials.WriteProfileWithAccountUUID(
+		deps.stateDir(),
+		profile,
+		payload,
+		accountUUID,
+	)
 	if err != nil {
 		slog.WarnContext(
 			ctx,
@@ -198,10 +212,14 @@ func runAnthropicImport(
 
 	var expiresAt *time.Time
 	hasRefresh := false
-	if doc != nil && doc.ClaudeAIOauth != nil {
-		hasRefresh = strings.TrimSpace(doc.ClaudeAIOauth.RefreshToken) != ""
-		if doc.ClaudeAIOauth.ExpiresAt != 0 {
-			expiresAt = optionalTime(time.UnixMilli(doc.ClaudeAIOauth.ExpiresAt))
+	resolvedAccountID := ""
+	if doc != nil {
+		resolvedAccountID = doc.AccountUUID
+		if doc.ClaudeAIOauth != nil {
+			hasRefresh = strings.TrimSpace(doc.ClaudeAIOauth.RefreshToken) != ""
+			if doc.ClaudeAIOauth.ExpiresAt != 0 {
+				expiresAt = optionalTime(time.UnixMilli(doc.ClaudeAIOauth.ExpiresAt))
+			}
 		}
 	}
 
@@ -210,7 +228,7 @@ func runAnthropicImport(
 		Status:          statusAuthenticated,
 		Source:          "clyde:" + profile.String(),
 		Path:            writtenPath,
-		AccountID:       "",
+		AccountID:       resolvedAccountID,
 		ExpiresAt:       expiresAt,
 		HasRefreshToken: hasRefresh,
 	}
@@ -307,6 +325,11 @@ func runAnthropicStatus(
 		summary.Source = status.Source
 		summary.ExpiresAt = optionalTime(status.ExpiresAt)
 		summary.HasRefreshToken = status.HasRefreshToken
+		if profile != authprofile.DefaultProfile {
+			if accountID, idErr := manager.AccountID(ctx); idErr == nil {
+				summary.AccountID = accountID
+			}
+		}
 	}
 
 	return writeProviderAuthOutput(ctx, factory, cmd, summary, formatProviderStatusSummary(summary))
@@ -393,10 +416,13 @@ func runAnthropicList(
 		}
 
 		doc, found, readErr := claudeoauthcredentials.ReadProfile(stateDir, profile)
-		if readErr == nil && found && doc != nil && doc.ClaudeAIOauth != nil {
-			entry.HasRefreshToken = strings.TrimSpace(doc.ClaudeAIOauth.RefreshToken) != ""
-			if doc.ClaudeAIOauth.ExpiresAt != 0 {
-				entry.ExpiresAt = optionalTime(time.UnixMilli(doc.ClaudeAIOauth.ExpiresAt))
+		if readErr == nil && found && doc != nil {
+			entry.AccountID = doc.AccountUUID
+			if doc.ClaudeAIOauth != nil {
+				entry.HasRefreshToken = strings.TrimSpace(doc.ClaudeAIOauth.RefreshToken) != ""
+				if doc.ClaudeAIOauth.ExpiresAt != 0 {
+					entry.ExpiresAt = optionalTime(time.UnixMilli(doc.ClaudeAIOauth.ExpiresAt))
+				}
 			}
 		}
 

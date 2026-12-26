@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"goodkind.io/clyde/internal/adapter/wireflags"
+	"goodkind.io/clyde/internal/authprofile"
 	"goodkind.io/clyde/internal/clock"
 	"goodkind.io/clyde/internal/mitm/capture"
 )
@@ -87,6 +88,37 @@ func (c *Client) CCVersion() string { return c.cfg.CCVersion }
 // CCEntrypoint returns the configured cc_entrypoint suffix for the
 // billing line.
 func (c *Client) CCEntrypoint() string { return c.cfg.CCEntrypoint }
+
+// AccountID returns the Anthropic account UUID for the request's active login
+// profile when the configured OAuth source implements AccountIDSource.
+func (c *Client) AccountID(ctx context.Context) (string, error) {
+	if c == nil || c.oauth == nil {
+		return "", nil
+	}
+
+	source, ok := c.oauth.(authprofile.AccountIDSource)
+	if !ok {
+		return "", nil
+	}
+
+	accountID, err := source.AccountID(ctx)
+	if err != nil {
+		slog.WarnContext(
+			ctx,
+			"anthropic.identity.account_id_failed",
+			"concern",
+			"adapter.providers.anthropic.oauth",
+			"subcomponent",
+			"anthropic",
+			"err",
+			err.Error(),
+		)
+
+		return "", fmt.Errorf("anthropic account ID: %w", err)
+	}
+
+	return accountID, nil
+}
 
 // StreamEvents issues a streaming /v1/messages request and invokes sink
 // for each decoded stream event (text, tool-use lifecycle, thinking,
