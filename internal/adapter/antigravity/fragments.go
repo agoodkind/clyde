@@ -84,11 +84,13 @@ func (pending *pendingCall) extend(part streamPart) error {
 
 func (state *streamTranslator) flushCall(ctx context.Context, writer provider.EventWriter) error {
 	pending := state.pending
-	call := pending.header.FunctionCall
-	if call == nil {
+	if pending.header.FunctionCall == nil {
 		return nil
 	}
 
+	// A continuation checkpoint can still reference the original header.
+	call := *pending.header.FunctionCall
+	pending.header.FunctionCall = &call
 	if len(pending.args) > 0 {
 		call.Args = pending.args
 	} else if call.WillContinue {

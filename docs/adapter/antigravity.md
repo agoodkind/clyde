@@ -157,6 +157,13 @@ Clyde sets `include_thoughts` under `[adapter.antigravity.reasoning]` to
 chat and Responses endpoints. Set `include_thoughts = false` to omit
 plaintext thought text.
 
+When Code Assist supplies a continuation token, Clyde can resume from the
+checkpoint while the request still has output tokens and continuation
+attempts available. A checkpoint must cover every event already sent to
+the client. Clyde preserves the original prompt and cache counts and adds
+the generated token counts across streams. If a stream cannot continue
+after Code Assist reaches a token limit, Clyde reports the length limit.
+
 ## Prompt cache keepalives
 
 In `upstream` mode, Clyde can send background requests to keep a chat's

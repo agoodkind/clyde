@@ -31,8 +31,9 @@ type CodeAssistEnvelope struct {
 type CodeAssistRequest struct {
 	GenerateContentRequest
 
-	SessionID string            `json:"sessionId"`
-	Labels    *CodeAssistLabels `json:"labels,omitempty"`
+	SessionID         string            `json:"sessionId"`
+	Labels            *CodeAssistLabels `json:"labels,omitempty"`
+	ContinuationToken string            `json:"continuationToken,omitempty"`
 }
 
 // CodeAssistLabels stores CLI-compatible request labels inside

@@ -36,7 +36,8 @@ type streamCandidate struct {
 	Content struct {
 		Parts []streamPart `json:"parts"`
 	} `json:"content"`
-	FinishReason string `json:"finishReason"`
+	FinishReason      string `json:"finishReason"`
+	ContinuationToken string `json:"continuationToken"`
 }
 
 type streamPart struct {
@@ -66,21 +67,28 @@ func ReadStream(
 	body io.Reader,
 	writer provider.EventWriter,
 ) (provider.Result, error) {
-	state, err := readGeneration(ctx, body, writer, nil)
+	var state streamTranslator
+	terminal, err := state.scanGeneration(ctx, body, writer, nil, nil)
+	if err == nil {
+		err = state.finishGeneration(ctx, writer, nil, terminal)
+	}
 
 	return state.result, err
 }
 
-func readGeneration(
+func (state *streamTranslator) scanGeneration(
 	ctx context.Context,
 	body io.Reader,
 	writer provider.EventWriter,
 	turn *keepAliveTurn,
-) (streamTranslator, error) {
-	var state streamTranslator
+	continuation *streamContinuation,
+) (bool, error) {
 	if turn != nil {
 		turn.observedStop = false
-		turn.promptBlocked = false
+	}
+
+	if continuation != nil && writer != nil {
+		writer = checkpointEventWriter{EventWriter: writer, state: state}
 	}
 
 	terminal, err := scanStream(
@@ -91,25 +99,42 @@ func readGeneration(
 				turn.observe(chunk.Response)
 			}
 
-			return false, state.translate(ctx, chunk, writer)
+			if err := state.translate(ctx, chunk, writer); err != nil {
+				state.translationFailed = true
+
+				return false, err
+			}
+
+			continuation.observe(chunk.Response, state)
+
+			return false, nil
 		},
 	)
 	if err != nil {
 		if errors.Is(err, io.ErrUnexpectedEOF) && !state.wroteEvent &&
 			state.result.FinishReason == "" {
-			return state, incompleteGenerationError(true)
+			return false, incompleteGenerationError(true)
 		}
 
-		return state, err
+		return false, err
 	}
 
+	return terminal, nil
+}
+
+func (state *streamTranslator) finishGeneration(
+	ctx context.Context,
+	writer provider.EventWriter,
+	turn *keepAliveTurn,
+	terminal bool,
+) error {
 	if err := state.flushCall(ctx, writer); err != nil {
-		return state, err
+		return err
 	}
 
 	if state.result.FinishReason == "" {
 		if !terminal || !state.hasOutput {
-			return state, incompleteGenerationError(!state.wroteEvent)
+			return incompleteGenerationError(!state.wroteEvent)
 		}
 
 		state.finish("STOP")
@@ -123,7 +148,7 @@ func readGeneration(
 		turn.succeeded = turn.observedStop && !turn.promptBlocked
 	}
 
-	return state, nil
+	return nil
 }
 
 func incompleteGenerationError(retryable bool) *UpstreamError {

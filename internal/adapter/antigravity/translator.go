@@ -19,10 +19,13 @@ var (
 )
 
 type streamTranslator struct {
-	result     provider.Result
-	pending    pendingCall
-	wroteEvent bool
-	hasOutput  bool
+	result            provider.Result
+	pending           pendingCall
+	wroteEvent        bool
+	hasOutput         bool
+	rawFinish         string
+	events            int
+	translationFailed bool
 }
 
 func (state *streamTranslator) translate(
@@ -42,6 +45,7 @@ func (state *streamTranslator) translate(
 	if feedback := response.PromptFeedback; feedback != nil && feedback.BlockReason != "" &&
 		feedback.BlockReason != "BLOCK_REASON_UNSPECIFIED" {
 		state.result.FinishReason = "content_filter"
+		state.rawFinish = ""
 		reason := cmp.Or(feedback.BlockReasonMessage, feedback.BlockReason)
 		state.wroteEvent = true
 		if err := writer.WriteEvent(render.RefusalDelta{Text: reason}); err != nil {
@@ -71,8 +75,10 @@ func (state *streamTranslator) translate(
 		}
 
 		if candidate.FinishReason != "" && candidate.FinishReason != "FINISH_REASON_UNSPECIFIED" {
-			if err := state.flushCall(ctx, writer); err != nil {
-				return err
+			if !isContinuationReason(candidate.FinishReason) {
+				if err := state.flushCall(ctx, writer); err != nil {
+					return err
+				}
 			}
 
 			state.finish(candidate.FinishReason)
@@ -83,6 +89,11 @@ func (state *streamTranslator) translate(
 }
 
 func (state *streamTranslator) finish(reason string) {
+	state.rawFinish = reason
+	if reason == continuationFinish {
+		reason = tokenLimitFinish
+	}
+
 	state.result.FinishReason = finishreason.FromGemini(reason)
 	if reason == "STOP" && state.result.ToolCallCount > 0 {
 		state.result.FinishReason = "tool_calls"

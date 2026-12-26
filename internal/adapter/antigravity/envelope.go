@@ -56,6 +56,7 @@ func NewCodeAssistEnvelope(
 		Request: CodeAssistRequest{
 			SessionID:              metadata.SessionID,
 			Labels:                 normalizeLabels(metadata),
+			ContinuationToken:      "",
 			GenerateContentRequest: body,
 		},
 	}, nil
@@ -65,6 +66,16 @@ const (
 	labelBoolFalse = "false"
 	labelBoolTrue  = "true"
 )
+
+func generationIdentity(conversationID string, identity WireIdentity) (string, string, string) {
+	if identity.HasRequestLabels {
+		trajectoryID := cliUUID("trajectory:" + conversationID)
+
+		return cliUUID(conversationID), trajectoryID, cliSessionID(conversationID)
+	}
+
+	return conversationID, "", conversationID
+}
 
 func normalizeLabels(metadata EnvelopeMetadata) *CodeAssistLabels {
 	if metadata.Labels == nil {
