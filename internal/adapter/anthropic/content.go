@@ -178,6 +178,7 @@ func emptyPart(wireType string) content.Part {
 	}
 
 	return content.Part{
+		File:      nil,
 		Kind:      "",
 		WireType:  wireType,
 		Text:      "",

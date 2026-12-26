@@ -453,7 +453,11 @@ func (s *Server) validateAndPrepareChatDispatch(
 		return providerErr
 	}
 
-	return s.prepareDocumentedChat(ctx, recorder, body, req, discovery, resolved)
+	if err := s.prepareDocumentedChat(ctx, recorder, body, req, discovery, resolved); err != nil {
+		return err
+	}
+
+	return s.resolveFiles(ctx, req, resolved)
 }
 
 func (s *Server) prepareDocumentedChat(

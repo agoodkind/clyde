@@ -42,6 +42,7 @@ type contentPartType string
 const (
 	contentPartText     contentPartType = "text"
 	contentPartImageURL contentPartType = "image_url"
+	contentPartFile     contentPartType = "file"
 	functionToolType                    = "function"
 )
 
@@ -184,6 +185,23 @@ func mapMessage(
 
 	for _, item := range items {
 		switch contentPartType(item.Type) {
+		case contentPartFile:
+			if role != roleUser || item.File == nil {
+				return content{}, invalid("a file requires a user message")
+			}
+
+			media, data, ok := item.File.Inline()
+			if !ok {
+				return content{}, invalid("supply inline file data")
+			}
+
+			result.Parts = append(
+				result.Parts,
+				inlineDataPart(&inlineData{
+					MIMEType: media,
+					Data:     data,
+				}),
+			)
 		case contentPartText:
 			result.Parts = append(result.Parts, textPart(item.Text))
 		case contentPartImageURL:
@@ -258,6 +276,8 @@ func mapToolMessage(
 
 	for _, item := range parts {
 		switch contentPartType(item.Type) {
+		case contentPartFile:
+			return content{}, invalid("a file requires a user message")
 		case contentPartText:
 			textBuilder.WriteString(item.Text)
 		case contentPartImageURL:

@@ -159,7 +159,7 @@ func segmentOfPart(part content.Part) Segment {
 		return Segment{Kind: SegmentToolUse, Text: string(part.Input), ToolUseID: part.ID}
 	case content.PartToolResult:
 		return Segment{Kind: SegmentToolResult, Text: part.Text, ToolUseID: part.ToolUseID}
-	case content.PartImage, content.PartAudio:
+	case content.PartImage, content.PartAudio, content.PartFile:
 		return Segment{Kind: SegmentImage, Text: "", ToolUseID: ""}
 	case content.PartUnsupported:
 		return Segment{Kind: SegmentOther, Text: part.Text, ToolUseID: ""}

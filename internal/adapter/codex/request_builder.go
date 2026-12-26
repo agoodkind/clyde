@@ -80,13 +80,16 @@ const (
 func MessageContent(role, textType, text string) codexwire.InputItem {
 	return MessageContentItems(
 		role,
-		codexwire.ContentItems{
-			{
-				Type: codexwire.ContentItemType(textType),
-				Text: text,
-			},
-		},
+		codexwire.ContentItems{codexTextItem(codexwire.ContentItemType(textType), text)},
 	)
+}
+
+func codexTextItem(kind codexwire.ContentItemType, text string) codexwire.ContentItem {
+	var item codexwire.ContentItem
+	item.Type = kind
+	item.Text = text
+
+	return item
 }
 
 // MessageContentItems builds a typed Codex `message` input item
@@ -142,22 +145,23 @@ func codexContentFromParts(
 				continue
 			}
 
-			content = append(
-				content,
-				codexwire.ContentItem{
-					Type: textType,
-					Text: text,
-				},
-			)
+			content = append(content, codexTextItem(textType, text))
+		case adaptercontent.PartFile:
+			if part.File != nil {
+				var document codexwire.ContentItem
+				document.Type = codexwire.ContentItemInputFile
+				document.Filename = part.File.Filename
+				document.FileData = part.File.FileData
+				content = append(content, document)
+			}
 		case adaptercontent.PartImage:
 			if part.Image == nil || strings.TrimSpace(part.Image.URL) == "" {
 				continue
 			}
 
-			item := codexwire.ContentItem{
-				Type:     codexwire.ContentItemInputImage,
-				ImageURL: strings.TrimSpace(part.Image.URL),
-			}
+			var item codexwire.ContentItem
+			item.Type = codexwire.ContentItemInputImage
+			item.ImageURL = strings.TrimSpace(part.Image.URL)
 			if detail := strings.TrimSpace(part.Image.Detail); detail != "" {
 				item.Detail = detail
 			}
@@ -171,13 +175,7 @@ func codexContentFromParts(
 				continue
 			}
 
-			content = append(
-				content,
-				codexwire.ContentItem{
-					Type: textType,
-					Text: text,
-				},
-			)
+			content = append(content, codexTextItem(textType, text))
 		// PartThinking never arrives here: NormalizeRaw classifies the OpenAI
 		// content dialect, which has no reasoning wire type, and Codex reasoning
 		// round-trip is owned by the materialization strategy rather than by a

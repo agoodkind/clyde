@@ -226,6 +226,10 @@ func (s *Server) validateResponsesDispatch(
 		}
 	}
 
+	if err := s.resolveFiles(ctx, req, resolvedReq); err != nil {
+		return err
+	}
+
 	if preErr := s.preflightChat(ctx, req, resolvedReq, reqID); preErr != nil {
 		return preErr
 	}
@@ -295,7 +299,8 @@ func (s *Server) tryDispatchNativeCodexResponses(
 		return false, providerErr
 	}
 
-	if resolvedReq.Provider != adapterresolver.ProviderCodex {
+	if resolvedReq.Provider != adapterresolver.ProviderCodex ||
+		adapteropenai.ContainsFile(req.Messages, true) {
 		return false, nil
 	}
 

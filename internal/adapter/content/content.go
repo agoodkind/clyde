@@ -17,6 +17,7 @@ const (
 	contentWireInputText  contentWireType = "input_text"
 	contentWireOutputText contentWireType = "output_text"
 	contentWireImageURL   contentWireType = "image_url"
+	contentWireFile       contentWireType = "file"
 	contentWireInputImage contentWireType = "input_image"
 	contentWireInputAudio contentWireType = "input_audio"
 	contentWireRefusal    contentWireType = "refusal"
@@ -44,6 +45,8 @@ const (
 	PartText PartKind = "text"
 	// PartImage is part of Clyde's typed adapter surface.
 	PartImage PartKind = "image"
+	// PartFile contains a document for a provider with file support.
+	PartFile PartKind = "file"
 	// PartAudio is part of Clyde's typed adapter surface.
 	PartAudio PartKind = "audio"
 	// PartRefusal is part of Clyde's typed adapter surface.
@@ -96,6 +99,7 @@ type Audio struct {
 // tool contracts; provider mappers must not inspect them without first choosing
 // the concrete external contract they are translating.
 type Part struct {
+	File      *FileInput
 	Kind      PartKind
 	WireType  string
 	Text      string
@@ -110,6 +114,7 @@ type Part struct {
 }
 
 type wirePart struct {
+	File      *FileInput      `json:"file,omitempty"`
 	Type      string          `json:"type"`
 	Text      string          `json:"text,omitempty"`
 	ImageURL  *imageURL       `json:"image_url,omitempty"`
@@ -165,6 +170,7 @@ func NormalizeRaw(raw json.RawMessage) ([]Part, Kind) {
 		return []Part{
 			{
 				Kind:      PartText,
+				File:      nil,
 				WireType:  "text",
 				Text:      s,
 				Image:     nil,
@@ -197,6 +203,7 @@ func NormalizeRaw(raw json.RawMessage) ([]Part, Kind) {
 	return []Part{
 		{
 			Kind:      PartText,
+			File:      nil,
 			WireType:  "text",
 			Text:      string(raw),
 			Image:     nil,
@@ -218,6 +225,7 @@ func normalizePart(part wirePart) Part {
 	}
 
 	out := Part{
+		File:      part.File,
 		WireType:  wireType,
 		Text:      part.Text,
 		Refusal:   part.Refusal,
@@ -243,6 +251,8 @@ func normalizePart(part wirePart) Part {
 
 			out.Image = &Image{URL: strings.TrimSpace(part.ImageURL.URL), Detail: detail}
 		}
+	case contentWireFile:
+		out.Kind = PartFile
 	case contentWireInputAudio:
 		out.Kind = PartAudio
 		if part.Audio != nil {
@@ -289,6 +299,8 @@ func FlattenParts(parts []Part) string {
 			b.WriteString(part.Text)
 		case PartImage:
 			b.WriteString("[image]")
+		case PartFile:
+			b.WriteString("[file]")
 		case PartAudio:
 			b.WriteString("[audio]")
 		case PartRefusal:
