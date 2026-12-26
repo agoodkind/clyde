@@ -18,6 +18,8 @@ This document lists only where Clyde adds behavior, rejects unsupported OpenAI f
 
 ## Supported and unsupported endpoints
 
+When a listener advertises zero models, the standard model list returns `{"object":"list","data":[]}`.
+
 Supported OpenAI routes:
 
 - `GET /v1/models` and `GET /v1/models/{model}` (`created` reports the Unix time when Clyde loaded the catalog; fallback-only models query `GET /models/{model}` upstream; `GET /v1/models?client_version=<version>` returns the Codex CLI catalog object with a `models` array on both listeners)

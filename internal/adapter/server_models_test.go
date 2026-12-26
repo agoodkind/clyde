@@ -19,6 +19,27 @@ import (
 	"goodkind.io/clyde/internal/config"
 )
 
+func TestEmptyModelList(t *testing.T) {
+	srv := newAntigravityRoutingServer(t, http.NotFoundHandler())
+
+	for _, surface := range []string{"openai", "cursor"} {
+		req := httptest.NewRequest(http.MethodGet, "/v1/models", nil)
+		req = req.WithContext(context.WithValue(req.Context(), ingressLabelKey{}, surface))
+		rec := httptest.NewRecorder()
+		srv.mux.ServeHTTP(rec, req)
+
+		var list ModelsResponse
+		if err := json.Unmarshal(rec.Body.Bytes(), &list); err != nil {
+			t.Fatal(err)
+		}
+
+		if rec.Code != http.StatusOK || list.Object != "list" || list.Data == nil ||
+			len(list.Data) != 0 {
+			t.Fatalf("%s returned %d %s, want an empty array", surface, rec.Code, rec.Body)
+		}
+	}
+}
+
 func TestHandleModelsIncludesExplicitAntigravityCatalogEntries(t *testing.T) {
 	var discoveryCalls atomic.Int32
 	wire := newLoopbackHTTPServer(
