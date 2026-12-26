@@ -162,7 +162,11 @@ func (cfg AdapterConfig) ValidateSecrets() error {
 		return err
 	}
 
-	if cfg.Antigravity.Enabled {
+	if err := cfg.Antigravity.ValidateTransport(); err != nil {
+		return err
+	}
+
+	if cfg.Antigravity.Enabled && cfg.Antigravity.ResolvedTransport() == AdapterTransportUpstream {
 		if _, _, err := cfg.Antigravity.ResolveOAuthClient(); err != nil {
 			return err
 		}

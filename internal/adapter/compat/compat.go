@@ -119,7 +119,7 @@ func partialWarningFor(
 	column providerColumn,
 	values ResponsesWarningValues,
 ) (CompatibilityWarning, bool) {
-	if column != columnCodex || entry.param != "tool_choice" {
+	if column != columnCodex || entry.param != paramToolChoice {
 		return CompatibilityWarning{Code: "", Param: "", Disposition: "", Message: ""}, false
 	}
 
@@ -130,7 +130,7 @@ func partialWarningFor(
 
 	return CompatibilityWarning{
 		Code:        warningCodeOverridden,
-		Param:       "tool_choice",
+		Param:       paramToolChoice,
 		Disposition: dispositionLabelOverridden,
 		Message:     "tool_choice is not supported by the codex backend and was replaced with auto",
 	}, true

@@ -10,6 +10,10 @@ const defaultAntigravityBaseURL = "https://daily-cloudcode-pa.googleapis.com"
 type AdapterAntigravity struct {
 	// Enabled allows model declarations and routes to select Antigravity.
 	Enabled bool `json:"enabled,omitempty" toml:"enabled,omitempty"`
+	// Transport selects "upstream" (direct Code Assist HTTP) or "cli" (agy acp).
+	Transport AdapterTransportMode `json:"transport,omitempty" toml:"transport,omitempty"`
+	// CLI configures the local agy CLI worker when Transport is "cli".
+	CLI AdapterCLITransportConfig `json:"cli,omitzero" toml:"cli,omitempty"`
 	// BaseURL overrides the default Code Assist API origin.
 	BaseURL string `json:"baseUrl,omitempty" toml:"base_url,omitempty"`
 	// RedirectURI overrides the loopback OAuth callback URL during login.
@@ -76,6 +80,26 @@ func (cfg AdapterAntigravity) ResolveOAuthClient() (string, string, error) {
 	}
 
 	return clientID, secret, nil
+}
+
+// ResolvedTransport returns the configured Antigravity transport mode.
+//
+// Empty values default to AdapterTransportUpstream.
+//
+// Results:
+//   - mode: AdapterTransportCLI or AdapterTransportUpstream.
+func (cfg AdapterAntigravity) ResolvedTransport() AdapterTransportMode {
+	return ResolveTransportMode(cfg.Transport)
+}
+
+// ValidateTransport verifies that the configured transport value is supported.
+//
+// Unrecognized transport values fail configuration loading loudly.
+//
+// Results:
+//   - error: nil when valid, or an error naming the invalid transport mode.
+func (cfg AdapterAntigravity) ValidateTransport() error {
+	return ValidateTransportMode("adapter.antigravity.transport", cfg.Transport)
 }
 
 // ResolvedBaseURL returns the configured Code Assist origin or default.

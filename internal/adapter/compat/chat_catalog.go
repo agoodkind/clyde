@@ -132,30 +132,33 @@ func chatFieldChecks(
 	return []chatFieldCheck{
 		{param: "n", unsupported: func() bool { return values.N != nil && *values.N > 1 }},
 		{
-			param:       "temperature",
+			param:       paramTemperature,
 			unsupported: func() bool { return temperatureUnsupported(column, values.Temperature) },
 		},
 		{
-			param:       "top_p",
+			param:       paramTopP,
 			unsupported: func() bool { return codex && numberDiffers(values.TopP, 1) },
 		},
 		{
-			param:       "max_tokens",
-			unsupported: func() bool { return codex && presenceSet(presenceFor("max_tokens")) },
+			param:       paramMaxTokens,
+			unsupported: func() bool { return codex && presenceSet(presenceFor(paramMaxTokens)) },
 		},
 		{
-			param: "max_completion_tokens",
+			param: paramMaxCompletionTokens,
 			unsupported: func() bool {
-				return codex && presenceSet(presenceFor("max_completion_tokens"))
+				return codex && presenceSet(presenceFor(paramMaxCompletionTokens))
 			},
 		},
 		{
-			param: "max_output_tokens",
+			param: paramMaxOutputTokens,
 			unsupported: func() bool {
-				return codex && presenceSet(presenceFor("max_output_tokens"))
+				return codex && presenceSet(presenceFor(paramMaxOutputTokens))
 			},
 		},
-		{param: "stop", unsupported: func() bool { return codex && valueSet(presenceFor("stop")) }},
+		{
+			param:       paramStop,
+			unsupported: func() bool { return codex && valueSet(presenceFor(paramStop)) },
+		},
 		{
 			param:       "presence_penalty",
 			unsupported: func() bool { return numberDiffers(values.PresencePenalty, 0) },
@@ -190,7 +193,7 @@ func chatFieldChecks(
 			},
 		},
 		{
-			param:       "tool_choice",
+			param:       paramToolChoice,
 			unsupported: func() bool { return codex && !choiceIsAuto(values.ToolChoice) },
 		},
 		{

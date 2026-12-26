@@ -182,6 +182,7 @@ func (s *Server) dispatchResponsesInput(
 		responseRequest,
 		resolvedReq.Provider,
 		droppedTools,
+		s.cliCapabilitiesFor(resolvedReq.Provider),
 	)
 	s.dispatchResolvedResponsesWithID(
 		writer,
@@ -195,29 +196,6 @@ func (s *Server) dispatchResponsesInput(
 	)
 
 	return nil
-}
-
-// responsesCompatibilityWarnings computes compatibility warnings for the Cursor
-// listener. The generic OpenAI listener rejects those fields before dispatch.
-func responsesCompatibilityWarnings(
-	ctx context.Context,
-	rr adapteropenai.ResponsesRequest,
-	provider adapterresolver.ProviderID,
-	droppedTools []string,
-) adaptercompat.WarningSet {
-	if listenerFollowsDocumentedContract(ctx) {
-		return adaptercompat.WarningSet{}
-	}
-
-	warningValues := adaptercompat.ResponsesWarningValues{N: rr.N, ToolChoice: rr.ToolChoice}
-
-	return adaptercompat.ComputeWarningsFromResponsesPresence(
-		func(param string) int { return int(rr.Fields.Presence(param)) },
-		warningValues,
-		provider,
-		adaptercompat.EndpointResponses,
-		droppedTools,
-	)
 }
 
 func (s *Server) validateResponsesDispatch(
@@ -242,6 +220,7 @@ func (s *Server) validateResponsesDispatch(
 			*rr,
 			resolvedReq.Provider,
 			droppedTools,
+			s.cliCapabilitiesFor(resolvedReq.Provider),
 		); rejectErr != nil {
 			return rejectErr
 		}
@@ -252,41 +231,6 @@ func (s *Server) validateResponsesDispatch(
 	}
 
 	return nil
-}
-
-// handleResponses runs documentedResponsesRejection on the generic OpenAI
-// listener before any provider request starts. The Cursor listener returns
-// compatibility warnings for the same fields instead.
-func documentedResponsesRejection(
-	rr adapteropenai.ResponsesRequest,
-	provider adapterresolver.ProviderID,
-	droppedTools []string,
-) *adapterError {
-	values := adaptercompat.ResponsesRequestValues{
-		N:             rr.N,
-		ToolChoice:    rr.ToolChoice,
-		Temperature:   rr.Temperature,
-		TopP:          rr.TopP,
-		TopLogprobs:   rr.TopLogprobs,
-		Background:    rr.Background,
-		Store:         rr.Store,
-		ParallelTools: rr.ParallelTools,
-		Truncation:    rr.Truncation,
-		ServiceTier:   rr.ServiceTier,
-		UnknownKeys:   rr.Fields.UnknownResponsesKeys(),
-	}
-	presenceFor := func(param string) int { return int(rr.Fields.Presence(param)) }
-	rejection, rejected := adaptercompat.ResponsesRejection(
-		presenceFor,
-		values,
-		provider,
-		droppedTools,
-	)
-	if !rejected {
-		return nil
-	}
-
-	return adapterErrRejectedParameter(rejection)
 }
 
 func (s *Server) tryDispatchNativeCodexResponses(
