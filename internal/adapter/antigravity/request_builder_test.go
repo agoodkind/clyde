@@ -25,6 +25,11 @@ func TestBuildGenerateContent(t *testing.T) {
 			expected: `{"systemInstruction":{"role":"user","parts":[{"text":"policy"},{"text":"tone"}]},"contents":[{"role":"user","parts":[{"text":"start"}]},{"role":"model","parts":[{"text":"checking"},{"functionCall":{"id":"lookup-1","name":"lookup","args":{"id":7}},"thoughtSignature":"skip_thought_signature_validator"}]},{"role":"user","parts":[{"functionResponse":{"id":"lookup-1","name":"lookup","response":{"output":"done"}}}]}],"tools":[{"functionDeclarations":[{"name":"lookup","parameters":{"type":"OBJECT"}}]}],"toolConfig":{"functionCallingConfig":{"mode":"ANY","allowedFunctionNames":["lookup"]}}}`,
 		},
 		{
+			name:     "ordered parallel results and a follow-up",
+			input:    `{"messages":[{"role":"assistant","tool_calls":[{"id":"a","type":"function","function":{"name":"one","arguments":"{}"}},{"id":"b","type":"function","function":{"name":"two","arguments":"{}"}}]},{"role":"tool","tool_call_id":"b","content":[{"type":"text","text":"B"},{"type":"image_url","image_url":{"url":"data:image/png;base64,AQ=="}}]},{"role":"tool","tool_call_id":"a","content":"A"},{"role":"user","content":"next"}]}`,
+			expected: `{"contents":[{"role":"model","parts":[{"functionCall":{"id":"a","name":"one","args":{}},"thoughtSignature":"skip_thought_signature_validator"},{"functionCall":{"id":"b","name":"two","args":{}}}]},{"role":"user","parts":[{"functionResponse":{"id":"b","name":"two","response":{"output":"B"}}},{"inlineData":{"mimeType":"image/png","data":"AQ=="}},{"functionResponse":{"id":"a","name":"one","response":{"output":"A"}}}]},{"role":"user","parts":[{"text":"next"}]}]}`,
+		},
+		{
 			name:     "image and schema",
 			input:    `{"messages":[{"role":"user","content":[{"type":"image_url","image_url":{"url":"data:image/png;base64,AQ=="}}]}],"tool_choice":"none","max_tokens":32,"temperature":0,"top_p":0.8,"stop":"end","response_format":{"type":"json_schema","json_schema":{"schema":{"type":"array"}}}}`,
 			expected: `{"contents":[{"role":"user","parts":[{"inlineData":{"mimeType":"image/png","data":"AQ=="}}]}],"toolConfig":{"functionCallingConfig":{"mode":"NONE"}},"generationConfig":{"maxOutputTokens":32,"stopSequences":["end"],"temperature":0,"topP":0.8,"responseMimeType":"application/json","responseJsonSchema":{"type":"array"}}}`,
