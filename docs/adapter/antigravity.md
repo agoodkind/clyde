@@ -16,6 +16,10 @@ starting at 500 milliseconds. Terminal errors such as `QUOTA_EXHAUSTED`,
 On the generic OpenAI listener, Clyde forwards upstream retry delays in
 the `Retry-After` HTTP header.
 
+Code Assist can report an error in the body of an HTTP 200 response.
+Clyde applies the same error mapping to those errors. If Clyde already
+started the client stream, it reports the failure in the stream.
+
 ## Group models by reasoning effort
 
 Advertise one model and map each effort to its provider model ID in
