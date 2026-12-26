@@ -75,6 +75,8 @@ type ExportConfig struct {
 // effort matrix live here. User defined entries under Models let
 // callers add custom aliases without recompiling.
 type AdapterConfig struct {
+	OpenAIFileKeyEnv  string  `json:"openAIFileKeyEnv,omitempty"  toml:"openai_file_key_env,omitempty"`
+	OpenAIFileKeyFile *string `json:"openAIFileKeyFile,omitempty" toml:"openai_file_key_file,omitempty"`
 	// Enabled toggles the HTTP listener. Default is false so the
 	// daemon stays headless until the user opts in.
 	Enabled bool `json:"enabled,omitempty" toml:"enabled,omitempty"`

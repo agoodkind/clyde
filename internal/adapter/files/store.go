@@ -63,7 +63,8 @@ var (
 
 // Store shares a file catalog across listeners and daemon generations.
 type Store struct {
-	Dir string
+	Dir    string
+	openAI *openAIReader
 }
 
 // File records metadata for one completed upload.
@@ -103,7 +104,7 @@ type Query struct {
 //   - adapter/files/index.db stores metadata.
 //   - adapter/files/file-clyde-* stores the content.
 func DefaultStore() Store {
-	return Store{Dir: filepath.Join(config.DefaultStateDir(), "adapter", "files")}
+	return Store{Dir: filepath.Join(config.DefaultStateDir(), "adapter", "files"), openAI: nil}
 }
 
 func storageError(ctx context.Context, operation string, err error) error {
@@ -210,6 +211,10 @@ func (file *File) finish() {
 //   - file and reader: metadata and contents of a current upload.
 //   - error: unknown identifier, expired upload, or storage failure.
 func (store Store) Resolve(ctx context.Context, fileID string) (File, io.ReadCloser, error) {
+	if store.openAI != nil && !strings.HasPrefix(fileID, Prefix) {
+		return store.openAI.resolve(ctx, fileID)
+	}
+
 	var file File
 	path, err := store.contentPath(fileID)
 	if err != nil {

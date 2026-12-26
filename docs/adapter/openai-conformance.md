@@ -184,3 +184,10 @@ When a request includes a valid `X-Codex-Turn-Metadata` header and its model res
 - Both listeners keep namespaced function tools and prompt cache keys on OpenAI-compatible passthrough.
 - Generic OpenAI listener keeps the upstream error status and body.
 - Cursor BYOK listener converts failures before HTTP headers to HTTP 400.
+
+## OpenAI file IDs
+
+Configure `adapter.openai_file_key_env` or `adapter.openai_file_key_file`
+with an OpenAI project key that can read files. Clyde downloads those files
+from the OpenAI Files API when an authenticated client supplies an OpenAI
+file ID. Clyde lists and deletes only its local uploads.

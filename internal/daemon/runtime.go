@@ -17,9 +17,7 @@ import (
 	"goodkind.io/clyde/internal/adapter/anthropic"
 	adapterantigravity "goodkind.io/clyde/internal/adapter/antigravity"
 	adaptercodex "goodkind.io/clyde/internal/adapter/codex"
-	"goodkind.io/clyde/internal/adapter/files"
 	adapterprovider "goodkind.io/clyde/internal/adapter/provider"
-	"goodkind.io/clyde/internal/adapter/replay"
 	adapterresolver "goodkind.io/clyde/internal/adapter/resolver"
 	"goodkind.io/clyde/internal/agentgateaction"
 	"goodkind.io/clyde/internal/authprofile"
@@ -701,32 +699,9 @@ func startAdapter(
 		return nil, nil, nil, nil, fmt.Errorf("adapter port logins: %w", err)
 	}
 
-	deps := adapter.Deps{
-		ScratchDir:             ensureScratchDir,
-		RequestEvents:          stats.record,
-		RuntimeLogging:         adapter.NewRuntimeLogging(cfg.Logging),
-		GetAuth:                authLookupFromDispatcher(dispatcher),
-		AuthDispatcher:         dispatcher,
-		RawResponsesCompaction: codexCompactionSplitter(cfg),
-		CaptureStore:           store,
-		ReplyStore:             replay.DefaultStore(),
-		Files:                  files.DefaultStore(),
-		Group:                  group,
-	}
-	server, err := adapter.New(ctx, cfg.Adapter, cfg.Logging, deps, log)
+	server, err := initAdapter(ctx, cfg, log, stats, store, group, dispatcher)
 	if err != nil {
-		log.WarnContext(
-			ctx,
-			"daemon.adapter.init_failed",
-			"concern",
-			"process.daemon.lifecycle",
-			"component",
-			"daemon",
-			"err",
-			err,
-		)
-
-		return nil, nil, nil, nil, fmt.Errorf("adapter init: %w", err)
+		return nil, nil, nil, nil, err
 	}
 
 	primary, cursor, extraListeners, listeners, err := bindAdapterListeners(
