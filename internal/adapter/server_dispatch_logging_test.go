@@ -806,7 +806,7 @@ func TestPrepareChatRequestLeavesEffortCanonicalizationToResolver(t *testing.T) 
 		`{"model":"claude-future","reasoning":{"effort":" future-tier "},"messages":[{"role":"user","content":"ping"}]}`,
 	)
 
-	req, err := srv.prepareChatRequest(
+	_, req, err := srv.prepareChatRequest(
 		context.Background(),
 		correlation.Context{},
 		"req-literal-effort",

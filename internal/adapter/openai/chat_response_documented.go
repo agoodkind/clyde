@@ -27,6 +27,7 @@ type documentedChatChoiceWire struct {
 }
 
 type documentedChatMessageWire struct {
+	FunctionCall     *ToolCallFunction   `json:"function_call,omitempty"`
 	Role             string              `json:"role"`
 	Content          json.RawMessage     `json:"content"`
 	Refusal          *string             `json:"refusal"`
@@ -86,6 +87,7 @@ func documentedChatMessage(message ChatMessage) documentedChatMessageWire {
 	}
 
 	return documentedChatMessageWire{
+		FunctionCall:     message.FunctionCall,
 		Role:             message.Role,
 		Content:          message.Content,
 		Refusal:          refusal,

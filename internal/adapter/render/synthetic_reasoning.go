@@ -60,6 +60,7 @@ func (r *EventRenderer) renderReasoningFromDelta(ev ReasoningDelta) *adapteropen
 			Role:             "",
 			Reasoning:        "",
 			ToolCalls:        nil,
+			FunctionCall:     nil,
 			Refusal:          "",
 		}
 		if !r.seenRole {
@@ -90,6 +91,7 @@ func (r *EventRenderer) renderReasoningFromDelta(ev ReasoningDelta) *adapteropen
 		Role:             "",
 		Reasoning:        "",
 		ToolCalls:        nil,
+		FunctionCall:     nil,
 		Refusal:          "",
 	}
 	if !r.seenRole {
@@ -145,6 +147,7 @@ func (r *EventRenderer) renderReasoningOpen() *adapteropenai.StreamChunk {
 		Reasoning:        "",
 		ReasoningContent: "",
 		ToolCalls:        nil,
+		FunctionCall:     nil,
 		Refusal:          "",
 	}
 	if !r.seenRole {
@@ -346,6 +349,7 @@ func (r *EventRenderer) renderReasoningClose() *adapteropenai.StreamChunk {
 		Reasoning:        "",
 		ReasoningContent: "",
 		ToolCalls:        nil,
+		FunctionCall:     nil,
 		Refusal:          "",
 	})
 	if r.reply != nil {

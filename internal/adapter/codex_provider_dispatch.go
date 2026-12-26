@@ -398,7 +398,7 @@ func (s *Server) dispatchCodexProviderCollect(
 		merged.Usage.MaxTokens = usage.MaxTokens
 	}
 
-	mergedBody, err := adapteropenai.MarshalDocumentedChatResponse(merged)
+	mergedBody, err := marshalChat(ctx, merged)
 	if err != nil {
 		s.log.WarnContext(
 			ctx,

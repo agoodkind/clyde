@@ -8,7 +8,6 @@ import (
 	"strconv"
 
 	"goodkind.io/clyde/internal/adapter/content"
-	adapteropenai "goodkind.io/clyde/internal/adapter/openai"
 	adapterprovider "goodkind.io/clyde/internal/adapter/provider"
 	adapterrender "goodkind.io/clyde/internal/adapter/render"
 	adapterresolver "goodkind.io/clyde/internal/adapter/resolver"
@@ -246,7 +245,7 @@ func (s *Server) writeAntigravityCompletion(
 		}
 	}
 
-	body, err := adapteropenai.MarshalDocumentedChatResponse(response)
+	body, err := marshalChat(ctx, response)
 	if err != nil {
 		s.respondAdapterError(
 			responseWriter,

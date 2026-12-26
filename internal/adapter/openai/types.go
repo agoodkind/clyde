@@ -262,6 +262,7 @@ type ChatMessage struct {
 	Content          json.RawMessage     `json:"content,omitempty"`
 	Name             string              `json:"name,omitempty"`
 	ToolCalls        []ToolCall          `json:"tool_calls,omitempty"`
+	FunctionCall     *ToolCallFunction   `json:"function_call,omitempty"`
 	ToolCallID       string              `json:"tool_call_id,omitempty"`
 	Reasoning        string              `json:"reasoning,omitempty"`
 	ReasoningContent string              `json:"reasoning_content,omitempty"`
@@ -423,12 +424,13 @@ type StreamChoice struct {
 
 // StreamDelta is part of Clyde's typed adapter surface.
 type StreamDelta struct {
-	Role             string     `json:"role,omitempty"`
-	Content          string     `json:"content,omitempty"`
-	Reasoning        string     `json:"reasoning,omitempty"`
-	ReasoningContent string     `json:"reasoning_content,omitempty"`
-	ToolCalls        []ToolCall `json:"tool_calls,omitempty"`
-	Refusal          string     `json:"refusal,omitempty"`
+	Role             string            `json:"role,omitempty"`
+	Content          string            `json:"content,omitempty"`
+	Reasoning        string            `json:"reasoning,omitempty"`
+	ReasoningContent string            `json:"reasoning_content,omitempty"`
+	ToolCalls        []ToolCall        `json:"tool_calls,omitempty"`
+	FunctionCall     *ToolCallFunction `json:"function_call,omitempty"`
+	Refusal          string            `json:"refusal,omitempty"`
 }
 
 // Usage encodes Chat Completions usage. PromptTokensDetails and

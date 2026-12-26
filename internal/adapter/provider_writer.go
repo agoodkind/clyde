@@ -152,6 +152,12 @@ func (p *providerStreamWriter) writeRenderedChunk(
 		}
 	}
 
+	if legacyFunctions(ctx) {
+		if err := legacyDelta(chunk); err != nil {
+			return err
+		}
+	}
+
 	if err := p.sse.EmitStreamChunk(p.systemFingerprint, chunk); err != nil {
 		p.log.WarnContext(
 			ctx,
@@ -463,6 +469,7 @@ func (p *providerStreamWriter) finalizeStream(
 					Reasoning:        "",
 					ReasoningContent: "",
 					ToolCalls:        nil,
+					FunctionCall:     nil,
 					Refusal:          "",
 				},
 				FinishReason: &finishReason,
