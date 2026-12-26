@@ -510,6 +510,8 @@ func (c *Client) do(ctx context.Context, req Request) (*http.Response, error) {
 		return nil, err
 	}
 
+	CheckWireParity(ctx, req.Model, httpReq.Header, body, flavor, c.cfg.StripWireFlags)
+
 	postStarted := clock.Now()
 	ex := egressExchange{
 		method:     httpReq.Method,

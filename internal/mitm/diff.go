@@ -180,6 +180,138 @@ func DiffSnapshots(reference, candidate Snapshot) DiffReport {
 	return report
 }
 
+// DiffAdapterSnapshot compares an adapter egress snapshot against a captured
+// upstream client reference snapshot. When an adapter flavor shares a slug
+// with reference, those two flavors are compared directly. When an adapter
+// flavor does not match any reference slug, it is compared against the best
+// reference flavor (preferring a matching model feature vector, then an
+// interactive flavor, then highest RecordCount) so adapter drift always
+// surfaces concrete field, header, and beta differences.
+func DiffAdapterSnapshot(reference, adapter Snapshot) DiffReport {
+	upstream := reference.Upstream.Name
+	if upstream == "" {
+		upstream = adapter.Upstream.Name
+	}
+
+	report := DiffReport{
+		Upstream:       upstream,
+		MissingFlavors: nil,
+		ExtraFlavors:   nil,
+		FlavorReports:  nil,
+	}
+
+	if len(reference.Flavors) == 0 {
+		for _, fl := range adapter.Flavors {
+			report.ExtraFlavors = append(report.ExtraFlavors, fl.Slug)
+		}
+
+		sort.Strings(report.ExtraFlavors)
+
+		return report
+	}
+
+	if len(adapter.Flavors) == 0 {
+		for _, fl := range reference.Flavors {
+			report.MissingFlavors = append(report.MissingFlavors, fl.Slug)
+		}
+
+		sort.Strings(report.MissingFlavors)
+
+		return report
+	}
+
+	refBySlug := make(map[string]FlavorShape, len(reference.Flavors))
+	for _, fl := range reference.Flavors {
+		refBySlug[fl.Slug] = fl
+	}
+
+	adapterFlavors := append([]FlavorShape(nil), adapter.Flavors...)
+	sort.Slice(
+		adapterFlavors,
+		func(i, j int) bool {
+			return adapterFlavors[i].Slug < adapterFlavors[j].Slug
+		},
+	)
+
+	for _, cand := range adapterFlavors {
+		ref, ok := refBySlug[cand.Slug]
+		if !ok {
+			ref = bestReferenceFlavor(reference.Flavors, cand)
+		}
+
+		fr := diffFlavor(ref, cand)
+		if fr.HasDiverged() {
+			report.FlavorReports = append(report.FlavorReports, fr)
+		}
+	}
+
+	return report
+}
+
+func bestReferenceFlavor(refs []FlavorShape, cand FlavorShape) FlavorShape {
+	best := refs[0]
+	for _, candidateRef := range refs[1:] {
+		if referenceFlavorBetter(candidateRef, best, cand) {
+			best = candidateRef
+		}
+	}
+
+	return best
+}
+
+func referenceFlavorBetter(a, b, cand FlavorShape) bool {
+	aModelMatch := sharesModelFeatureVector(a.FeatureVectors, cand.FeatureVectors)
+	bModelMatch := sharesModelFeatureVector(b.FeatureVectors, cand.FeatureVectors)
+	if aModelMatch != bModelMatch {
+		return aModelMatch
+	}
+
+	aInteractive := isInteractiveFlavor(a)
+	bInteractive := isInteractiveFlavor(b)
+	if aInteractive != bInteractive {
+		return aInteractive
+	}
+
+	if a.RecordCount != b.RecordCount {
+		return a.RecordCount > b.RecordCount
+	}
+
+	return a.Slug < b.Slug
+}
+
+func sharesModelFeatureVector(a, b []RequestFeatures) bool {
+	if len(a) == 0 || len(b) == 0 {
+		return false
+	}
+
+	models := make(map[string]bool, len(a))
+	for _, fv := range a {
+		modelID := strings.ToLower(strings.TrimSpace(fv.ModelID))
+		if modelID != "" {
+			models[modelID] = true
+		}
+	}
+
+	for _, fv := range b {
+		modelID := strings.ToLower(strings.TrimSpace(fv.ModelID))
+		if modelID != "" && models[modelID] {
+			return true
+		}
+	}
+
+	return false
+}
+
+func isInteractiveFlavor(flavor FlavorShape) bool {
+	if strings.Contains(strings.ToLower(flavor.Slug), "interactive") {
+		return true
+	}
+
+	keys := flavorBodyKeys(flavor)
+
+	return keys["tools"] || keys["system"]
+}
+
 func diffFlavor(ref, cand FlavorShape) FlavorDiffReport {
 	out := FlavorDiffReport{
 		Slug:                  ref.Slug,
@@ -268,8 +400,8 @@ func diffFlavor(ref, cand FlavorShape) FlavorDiffReport {
 	sort.Strings(out.HeaderMissing)
 	sort.Strings(out.HeaderExtra)
 
-	refKeys := stringSet(ref.Signature.BodyKeys)
-	candKeys := stringSet(cand.Signature.BodyKeys)
+	refKeys := flavorBodyKeys(ref)
+	candKeys := flavorBodyKeys(cand)
 
 	for k := range refKeys {
 		if !candKeys[k] {
@@ -310,6 +442,21 @@ func stringSlicesEqual(a, b []string) bool {
 	}
 
 	return true
+}
+
+func flavorBodyKeys(flavor FlavorShape) map[string]bool {
+	if len(flavor.Signature.BodyKeys) > 0 {
+		return stringSet(flavor.Signature.BodyKeys)
+	}
+
+	out := make(map[string]bool, len(flavor.Body.Fields))
+	for _, field := range flavor.Body.Fields {
+		if field.Name != "" {
+			out[field.Name] = true
+		}
+	}
+
+	return out
 }
 
 func stringSet(s []string) map[string]bool {
