@@ -46,14 +46,15 @@ func LeadingModel(prefix []byte) string {
 
 // ReadResponsesRequest decodes each input item separately.
 //
-// The normal decoder handles the remaining fields and tool definitions.
+// The callback receives the typed item and its original JSON. The decoder
+// reuses the JSON buffer after the callback returns.
 //
 // Results:
 //   - request: request metadata and field presence without the input array.
 //   - error: invalid JSON or a consumer failure.
 func ReadResponsesRequest(
 	reader io.Reader,
-	consume func(ResponsesInputMessage) error,
+	consume func(ResponsesInputMessage, json.RawMessage) error,
 ) (ResponsesRequest, error) {
 	stream := responsesStream{
 		decoder: jsontext.NewDecoder(reader),
@@ -75,7 +76,7 @@ func ReadResponsesRequest(
 
 type responsesStream struct {
 	decoder *jsontext.Decoder
-	consume func(ResponsesInputMessage) error
+	consume func(ResponsesInputMessage, json.RawMessage) error
 	input   ResponsesFieldPresence
 	scalar  json.RawMessage
 }
@@ -190,7 +191,7 @@ func (stream *responsesStream) readInput() error {
 			return fmt.Errorf("invalid input payload: %w", err)
 		}
 
-		if err := stream.consume(item); err != nil {
+		if err := stream.consume(item, raw); err != nil {
 			return err
 		}
 	}

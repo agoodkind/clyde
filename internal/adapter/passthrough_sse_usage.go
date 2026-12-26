@@ -28,6 +28,9 @@ type passthroughSSEUsageParser struct {
 	eventNameTooLong      bool
 	eventTerminal         passthroughTerminalEvent
 	skipFollowingLineFeed bool
+	completedResponse     func([]byte)
+	eventData             []byte
+	eventDataTruncated    bool
 }
 
 func newPassthroughSSEUsageParser() *passthroughSSEUsageParser {
@@ -143,7 +146,7 @@ func (p *passthroughSSEUsageParser) consumeLineValueByte(current byte) {
 
 	switch p.lineKind {
 	case passthroughSSELineData:
-		p.json.consumeByte(current)
+		p.consumeDataByte(current)
 	case passthroughSSELineEvent:
 		p.consumeEventNameByte(current)
 	case passthroughSSELineUnknown:
@@ -174,7 +177,7 @@ func (p *passthroughSSEUsageParser) finishLine() {
 
 	switch p.lineKind {
 	case passthroughSSELineData:
-		p.json.consumeByte('\n')
+		p.consumeDataByte('\n')
 	case passthroughSSELineEvent:
 		if p.eventNameTooLong {
 			p.eventTerminal = passthroughTerminalEventNone
@@ -194,8 +197,16 @@ func (p *passthroughSSEUsageParser) finishEvent() {
 		p.terminalUsage = p.json.usage
 	}
 
+	if p.completedResponse != nil && p.json.Valid() && !p.eventDataTruncated &&
+		p.json.terminal == passthroughTerminalEventCompleted &&
+		p.eventTerminal != passthroughTerminalEventIncomplete {
+		p.completedResponse(p.eventData)
+	}
+
 	p.json.Reset()
 	p.eventTerminal = passthroughTerminalEventNone
+	p.eventData = p.eventData[:0]
+	p.eventDataTruncated = false
 }
 
 func (p *passthroughSSEUsageParser) resetLine() {
@@ -219,6 +230,20 @@ func (p *passthroughSSEUsageParser) Usage() Usage {
 	}
 
 	return p.terminalUsage
+}
+
+func (p *passthroughSSEUsageParser) consumeDataByte(current byte) {
+	p.json.consumeByte(current)
+	if p.completedResponse == nil || p.eventDataTruncated {
+		return
+	}
+
+	if len(p.eventData) == maxResponsesResponseBodyBytes {
+		p.eventDataTruncated = true
+		return
+	}
+
+	p.eventData = append(p.eventData, current)
 }
 
 type passthroughJSONMode uint8

@@ -335,6 +335,27 @@ func (r RawResponsesRequest) MarshalWithModel(model string) (RawResponsesRequest
 	return r, nil
 }
 
+// DisableStore sets the upstream store field to false for a saved turn.
+// The Codex endpoint requires this value for ChatGPT credentials.
+//
+// Results:
+//   - request: current request with only the store field changed.
+//   - error: the request lacks one unambiguous store field.
+func (r RawResponsesRequest) DisableStore() (RawResponsesRequest, error) {
+	start, end, found := jsonObjectFieldValueRange(r.Body, "store")
+	if !found {
+		return RawResponsesRequest{}, errRawResponsesStore
+	}
+
+	r.Body = replaceByteRange(r.Body, start, end, []byte("false"))
+
+	return r, nil
+}
+
+var errRawResponsesStore = errors.New(
+	"native Responses requires one store field to disable upstream storage",
+)
+
 func rawResponsesModelRewriteError(operation string, err error) error {
 	slog.Warn(
 		"adapter.codex.raw_responses.model_rewrite_failed",

@@ -58,6 +58,7 @@ type responsesStreamWriter struct {
 	toolOrder  []int
 
 	requireUsageDetails bool
+	saveCompleted       func(*adapteropenai.ResponsesResponse) error
 	echo                *adapteropenai.ResponsesEcho
 }
 
@@ -191,6 +192,7 @@ func newResponsesStreamWriter(
 		toolStates:           make(map[int]*responsesStreamToolState),
 		toolOrder:            nil,
 		requireUsageDetails:  false,
+		saveCompleted:        nil,
 		echo:                 nil,
 	}, nil
 }
@@ -325,6 +327,12 @@ func (p *responsesStreamWriter) finish(result adapterprovider.Result) error {
 	usage := result.Usage
 	final := p.buildResponse(status, &usage)
 	final.IncompleteDetails = incompleteDetails
+	if status == adapteropenai.ResponsesStatusCompleted && p.saveCompleted != nil {
+		if err := p.saveCompleted(&final); err != nil {
+			return p.fail(adapterErrInternal("save completed response", err))
+		}
+	}
+
 	eventName := adapteropenai.ResponsesEventCompleted
 	if status == adapteropenai.ResponsesStatusIncomplete {
 		eventName = adapteropenai.ResponsesEventIncomplete

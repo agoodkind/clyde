@@ -442,6 +442,16 @@ func (s *Server) copyPassthroughResponse(
 	resp *http.Response,
 	flush bool,
 ) (passthroughCaptureResult, error) {
+	return s.copyObservedPassthroughResponse(ctx, w, resp, flush, nil)
+}
+
+func (s *Server) copyObservedPassthroughResponse(
+	ctx context.Context,
+	w http.ResponseWriter,
+	resp *http.Response,
+	flush bool,
+	storage *nativeResponseStorage,
+) (passthroughCaptureResult, error) {
 	copyPassthroughHeaders(w.Header(), resp.Header)
 	clydeingress.SetHTTPHeaders(correlation.FromContext(ctx), w.Header())
 	w.WriteHeader(resp.StatusCode)
@@ -452,11 +462,23 @@ func (s *Server) copyPassthroughResponse(
 
 	captured := capture.NewCappedBuffer(retainedBytes)
 	usageParser := newPassthroughSSEUsageParser()
+	if storage != nil && storage.wire == nil {
+		// Save the completed response before forwarding the event to the client.
+		usageParser.completedResponse = func(data []byte) {
+			storage.readTerminalEvent(data)
+			s.persistNativeResponse(ctx, storage)
+		}
+	}
+
 	buffer := make([]byte, 32*1024)
 
 	for {
 		count, readErr := resp.Body.Read(buffer)
 		if count > 0 {
+			if storage != nil && storage.wire != nil {
+				_, _ = storage.wire.Write(buffer[:count])
+			}
+
 			writeErr := s.writePassthroughChunk(
 				ctx,
 				w,
@@ -529,6 +551,11 @@ func passthroughStreamCaptureResult(
 	usageParser *passthroughSSEUsageParser,
 	interrupted bool,
 ) passthroughCaptureResult {
+	// A blank line or clean EOF must confirm a saved event boundary.
+	if interrupted {
+		usageParser.completedResponse = nil
+	}
+
 	return passthroughCaptureResult{
 		body:       captured.Bytes(),
 		totalBytes: captured.TotalRead(),
@@ -559,7 +586,8 @@ func copyPassthroughHeaders(dst, src http.Header) {
 		default:
 		}
 
-		if passthroughClydeCorrelationHeader(key) || strings.EqualFold(key, "X-Clyde-Listener") {
+		if passthroughClydeCorrelationHeader(key) || strings.EqualFold(key, "X-Clyde-Listener") ||
+			strings.EqualFold(key, storedResponseHeader) {
 			continue
 		}
 

@@ -6,6 +6,7 @@ import (
 	adapterprovider "goodkind.io/clyde/internal/adapter/provider"
 	"goodkind.io/clyde/internal/adapter/replay"
 	adapterresolver "goodkind.io/clyde/internal/adapter/resolver"
+	"goodkind.io/clyde/internal/adapter/responsestore"
 	adapterruntime "goodkind.io/clyde/internal/adapter/runtime"
 	"goodkind.io/clyde/internal/authprofile"
 	"goodkind.io/clyde/internal/livetrack"
@@ -52,6 +53,8 @@ type Deps struct {
 	ReplyStore replay.Store
 	// Files stores uploads shared by all authenticated listeners.
 	Files files.Store
+	// Responses stores reusable history across authenticated listeners.
+	Responses responsestore.Store
 	// Group is the daemon lifecycle group the adapter attaches its ingress,
 	// egress, and codex websocket session registries to. The daemon sets the
 	// real group; when nil (isolated adapter tests), New constructs a throwaway

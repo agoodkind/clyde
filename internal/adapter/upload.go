@@ -1,6 +1,7 @@
 package adapter
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -50,9 +51,14 @@ func (s *Server) streamResponses(
 ) error {
 	var messages []ChatMessage
 	var discoveredTools []json.RawMessage
+	var savedInput []json.RawMessage
 	request, parseErr := adapteropenai.ReadResponsesRequest(
 		source,
-		func(item adapteropenai.ResponsesInputMessage) error {
+		func(item adapteropenai.ResponsesInputMessage, raw json.RawMessage) error {
+			if s.token != "" && s.deps.Responses.Dir != "" {
+				savedInput = append(savedInput, bytes.Clone(raw))
+			}
+
 			if item.HasDiscoveredTools() {
 				discoveredTools = append(discoveredTools, item.Tools)
 			}
@@ -75,6 +81,15 @@ func (s *Server) streamResponses(
 	}
 
 	request.DiscoveredTools = discoveredTools
+	if savedInput != nil && (request.Store == nil || *request.Store) {
+		data, err := json.Marshal(savedInput)
+		if err != nil {
+			return adapterErrInternal("encode Responses input for storage", err)
+		}
+
+		ctx = context.WithValue(ctx, responsesInputStorageKey{}, json.RawMessage(data))
+		hctx.Request = hctx.Request.WithContext(ctx)
+	}
 
 	if request.Model != model {
 		return adapterErrInvalidRequest("conflicting model fields", nil)
