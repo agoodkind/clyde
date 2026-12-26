@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"strings"
 
 	"goodkind.io/clyde/internal/adapter/finishreason"
 	"goodkind.io/clyde/internal/adapter/openai"
@@ -26,6 +27,8 @@ type streamTranslator struct {
 	rawFinish         string
 	events            int
 	translationFailed bool
+	answer            strings.Builder
+	emitted           map[citation]bool
 }
 
 func (state *streamTranslator) translate(
@@ -72,6 +75,10 @@ func (state *streamTranslator) translate(
 			if err := state.writePart(ctx, part, writer); err != nil {
 				return err
 			}
+		}
+
+		if err := state.writeSources(ctx, candidate, writer); err != nil {
+			return err
 		}
 
 		if candidate.FinishReason != "" && candidate.FinishReason != "FINISH_REASON_UNSPECIFIED" {
@@ -129,6 +136,17 @@ func (state *streamTranslator) writeCompletePart(
 	var event render.Event
 	var metadata *render.ReplayMetadata
 	switch {
+	case part.InlineData != nil:
+		state.wroteEvent = true
+		state.hasOutput = true
+
+		return WriteGenerated(
+			ctx,
+			writer,
+			&state.answer,
+			part.InlineData.MIMEType,
+			part.InlineData.Data,
+		)
 	case part.FunctionCall != nil:
 		call := part.FunctionCall
 		callID := call.ID
@@ -168,6 +186,7 @@ func (state *streamTranslator) writeCompletePart(
 		delta.Text = part.Text
 		event = delta
 	case part.Text != "":
+		state.answer.WriteString(part.Text)
 		event = render.TextDelta{Text: part.Text}
 	default:
 		return nil

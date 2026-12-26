@@ -164,6 +164,22 @@ the client. Clyde preserves the original prompt and cache counts and adds
 the generated token counts across streams. If a stream cannot continue
 after Code Assist reaches a token limit, Clyde reports the length limit.
 
+## Generated files and citations
+
+When Code Assist returns inline media, Clyde saves the original bytes in
+the authenticated file store. The reply includes a download link and a
+`file_path` annotation with the file ID. A later request can reuse that
+ID as an attachment. If Clyde cannot save the file, generation fails.
+
+An image alone counts as output when Code Assist ends the stream with
+`[DONE]`. If the stream breaks after Clyde sends a file or citation,
+Clyde can resume only from a checkpoint that includes that output.
+
+Chat Completions and Responses include `url_citation` annotations for
+web sources. The annotation identifies the cited text using character
+offsets. Streaming Responses also emit
+`response.output_text.annotation.added` for each source or file.
+
 ## Prompt cache keepalives
 
 In `upstream` mode, Clyde can send background requests to keep a chat's

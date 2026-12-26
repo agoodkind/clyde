@@ -8,6 +8,7 @@ import (
 	"strconv"
 
 	"goodkind.io/clyde/internal/adapter/content"
+	"goodkind.io/clyde/internal/adapter/files"
 	adapterprovider "goodkind.io/clyde/internal/adapter/provider"
 	adapterrender "goodkind.io/clyde/internal/adapter/render"
 	adapterresolver "goodkind.io/clyde/internal/adapter/resolver"
@@ -155,6 +156,10 @@ func (s *Server) executeAntigravityProvider(
 	backend adapterprovider.Provider,
 	writer adapterprovider.EventWriter,
 ) (adapterprovider.Result, error) {
+	if s.token != "" {
+		ctx = files.WithOutputStore(ctx, s.deps.Files)
+	}
+
 	egressCtx, _, release := registerEgress(
 		ctx,
 		s.egressRegistry,
@@ -212,6 +217,7 @@ func (s *Server) writeAntigravityCompletion(
 	message.Reasoning = collected.Reasoning
 	message.ReasoningContent = collected.Reasoning
 	message.Refusal = collected.Refusal
+	message.Annotations = adapterrender.ChatAnnotations(events)
 	response := ChatResponse{
 		ID:                resolved.RequestID,
 		Object:            "chat.completion",

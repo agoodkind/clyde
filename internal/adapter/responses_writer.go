@@ -117,8 +117,9 @@ func (p *responsesStreamWriter) startNextReasoningItem() string {
 }
 
 type responsesStreamContentState struct {
-	kind string
-	text strings.Builder
+	kind        string
+	text        strings.Builder
+	annotations []adapteropenai.ResponsesAnnotation
 }
 
 // responsesStreamToolState tracks one streamed function_call output
@@ -281,6 +282,8 @@ func (p *responsesStreamWriter) WriteEvent(ev adapterrender.Event) error {
 		return p.handleRefusal(e.Text)
 	case adapterrender.ToolCallDelta:
 		return p.handleToolCalls(e.ToolCalls)
+	case adapterrender.Reference:
+		return p.handleReference(e.Annotation)
 	}
 
 	return nil
@@ -557,7 +560,7 @@ func (p *responsesStreamWriter) openMessageContentPart(kind string) (int, error)
 
 	p.messageParts = append(
 		p.messageParts,
-		responsesStreamContentState{kind: kind, text: strings.Builder{}},
+		responsesStreamContentState{kind: kind, text: strings.Builder{}, annotations: nil},
 	)
 	contentIndex := len(p.messageParts) - 1
 	part := responsesContentPart(kind, "")
@@ -588,6 +591,7 @@ func (p *responsesStreamWriter) closeMessage(status adapteropenai.ResponsesOutpu
 	for contentIndex, state := range p.messageParts {
 		full := state.text.String()
 		part := responsesContentPart(state.kind, full)
+		part.Annotations = state.annotations
 		if state.kind == "output_text" {
 			textDone := adapteropenai.ResponsesOutputTextDoneEvent{
 				Type:           adapteropenai.ResponsesEventOutputTextDone,
@@ -844,7 +848,9 @@ func (p *responsesStreamWriter) orderedOutput() []adapteropenai.ResponsesOutputI
 	if p.messageItemID != "" {
 		content := make([]adapteropenai.ResponsesContentPart, 0, len(p.messageParts))
 		for _, state := range p.messageParts {
-			content = append(content, responsesContentPart(state.kind, state.text.String()))
+			part := responsesContentPart(state.kind, state.text.String())
+			part.Annotations = state.annotations
+			content = append(content, part)
 		}
 
 		output[p.messageOutputIndex] = adapteropenai.NewResponsesMessageItem(
@@ -950,6 +956,14 @@ func responsesOutputFromEvents(
 
 	for _, event := range events {
 		switch typed := event.(type) {
+		case adapterrender.Reference:
+			if messageIndex >= 0 {
+				parts := output[messageIndex].Content
+				if len(parts) > 0 {
+					last := &parts[len(parts)-1]
+					last.Annotations = append(last.Annotations, typed.Annotation)
+				}
+			}
 		case adapterrender.TextDelta:
 			if typed.Text != "" {
 				reasoning.finish()

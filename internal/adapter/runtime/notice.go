@@ -553,6 +553,7 @@ func OpenAINoticeChunk(
 	includeRole bool,
 ) adapteropenai.StreamChunk {
 	delta := adapteropenai.StreamDelta{
+		Annotations:      nil,
 		Content:          text,
 		Role:             "",
 		Reasoning:        "",

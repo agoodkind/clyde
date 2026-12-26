@@ -275,14 +275,17 @@ type ChatMessage struct {
 
 // MessageAnnotation is part of Clyde's typed adapter surface.
 type MessageAnnotation struct {
+	FilePath    *FilePath    `json:"file_path,omitempty"`
 	Type        string       `json:"type"`
 	URLCitation *URLCitation `json:"url_citation,omitempty"`
 }
 
 // URLCitation is part of Clyde's typed adapter surface.
 type URLCitation struct {
-	URL   string `json:"url"`
-	Title string `json:"title,omitempty"`
+	StartIndex *int   `json:"start_index,omitempty"`
+	EndIndex   *int   `json:"end_index,omitempty"`
+	URL        string `json:"url"`
+	Title      string `json:"title,omitempty"`
 }
 
 // ToolCall is part of Clyde's typed adapter surface.
@@ -425,13 +428,14 @@ type StreamChoice struct {
 
 // StreamDelta is part of Clyde's typed adapter surface.
 type StreamDelta struct {
-	Role             string            `json:"role,omitempty"`
-	Content          string            `json:"content,omitempty"`
-	Reasoning        string            `json:"reasoning,omitempty"`
-	ReasoningContent string            `json:"reasoning_content,omitempty"`
-	ToolCalls        []ToolCall        `json:"tool_calls,omitempty"`
-	FunctionCall     *ToolCallFunction `json:"function_call,omitempty"`
-	Refusal          string            `json:"refusal,omitempty"`
+	Annotations      []MessageAnnotation `json:"annotations,omitempty"`
+	Role             string              `json:"role,omitempty"`
+	Content          string              `json:"content,omitempty"`
+	Reasoning        string              `json:"reasoning,omitempty"`
+	ReasoningContent string              `json:"reasoning_content,omitempty"`
+	ToolCalls        []ToolCall          `json:"tool_calls,omitempty"`
+	FunctionCall     *ToolCallFunction   `json:"function_call,omitempty"`
+	Refusal          string              `json:"refusal,omitempty"`
 }
 
 // Usage encodes Chat Completions usage. PromptTokensDetails and

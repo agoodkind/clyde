@@ -215,6 +215,7 @@ func eventDiagnosticFields(ev Event) (itemType, itemID string, deltaLen int) {
 func (r *EventRenderer) logRender(ev Event, ch adapteropenai.StreamChunk) {
 	kind := ev.eventKind()
 	delta := adapteropenai.StreamDelta{
+		Annotations:      nil,
 		Role:             "",
 		Content:          "",
 		Reasoning:        "",
@@ -402,7 +403,7 @@ func renderPolicyForEvent(kind EventKind) string {
 		return "thinking_inline"
 	case EventToolCallDelta:
 		return "tool_call_delta"
-	case EventAssistantTextDelta, EventAssistantRefusalDelta:
+	case EventAssistantTextDelta, EventAssistantRefusalDelta, EventReference:
 		return "content_delta"
 	case EventReplayMetadata:
 		return "replay_metadata"

@@ -464,6 +464,7 @@ func (p *providerStreamWriter) finalizeStream(
 			{
 				Index: 0,
 				Delta: adapteropenai.StreamDelta{
+					Annotations:      nil,
 					Role:             "",
 					Content:          "",
 					Reasoning:        "",
