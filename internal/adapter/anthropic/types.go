@@ -126,7 +126,12 @@ type SystemBlock struct {
 
 const jsonNullLiteral = "null"
 
-var errUnexpectedToolResultContent = errors.New("unexpected tool_result content JSON token")
+var (
+	errUnexpectedToolResultContent = errors.New("unexpected tool_result content JSON token")
+	errNilSafeguardsTarget         = errors.New(
+		"anthropic: Safeguards.UnmarshalJSON on nil pointer",
+	)
+)
 
 // ToolResultContent stores the content of an Anthropic tool_result block.
 // Text-only results marshal as a JSON string; multimodal results marshal as
@@ -341,6 +346,84 @@ type ContextManagement struct {
 	Edits []ContextManagementEdit `json:"edits,omitempty"`
 }
 
+// DataFlow stores per-request lineage and connector state on /v1/messages.
+// Session, Edges, DerivedFrom, and Connectors store partially opaque
+// Anthropic wire payloads preserved verbatim at the wire boundary.
+type DataFlow struct {
+	Session            json.RawMessage `json:"session,omitempty"`
+	Complete           *bool           `json:"complete,omitempty"`
+	PreviousMessageIDs []string        `json:"previous_message_ids"`
+	Edges              json.RawMessage `json:"edges,omitempty"`
+	DerivedFrom        json.RawMessage `json:"derived_from,omitempty"`
+	Connectors         json.RawMessage `json:"connectors,omitempty"`
+}
+
+// MarshalJSON encodes DataFlow and emits an empty JSON array when
+// PreviousMessageIDs is nil so empty previous_message_ids arrays round-trip
+// cleanly on the wire.
+func (d DataFlow) MarshalJSON() ([]byte, error) {
+	type alias DataFlow
+	out := alias(d)
+	if out.PreviousMessageIDs == nil {
+		out.PreviousMessageIDs = []string{}
+	}
+
+	encoded, err := json.Marshal(out)
+	if err != nil {
+		return nil, fmt.Errorf("marshal anthropic data_flow: %w", err)
+	}
+
+	return encoded, nil
+}
+
+// Diagnostics stores per-request diagnostic linkage on /v1/messages.
+// PreviousMessageID omits the omitempty tag so an explicit null is emitted
+// for new threads when Diagnostics is present.
+type Diagnostics struct {
+	PreviousMessageID *string `json:"previous_message_id"`
+}
+
+// Safeguards is an opaque JSON payload for Anthropic's server-side dangerous
+// tool review contract on /v1/messages. Preserved verbatim at the wire
+// boundary and omitted when empty.
+type Safeguards json.RawMessage
+
+// MarshalJSON returns s as the JSON encoding of s.
+func (s Safeguards) MarshalJSON() ([]byte, error) {
+	if len(s) == 0 {
+		return []byte(jsonNullLiteral), nil
+	}
+
+	encoded, err := json.RawMessage(s).MarshalJSON()
+	if err != nil {
+		return nil, fmt.Errorf("marshal anthropic safeguards: %w", err)
+	}
+
+	return encoded, nil
+}
+
+// UnmarshalJSON sets *s to a copy of data.
+func (s *Safeguards) UnmarshalJSON(data []byte) error {
+	if s == nil {
+		return errNilSafeguardsTarget
+	}
+
+	var raw json.RawMessage
+	if err := raw.UnmarshalJSON(data); err != nil {
+		return fmt.Errorf("unmarshal anthropic safeguards: %w", err)
+	}
+
+	*s = Safeguards(raw)
+
+	return nil
+}
+
+// Thread stores conversation thread linkage on /v1/messages.
+type Thread struct {
+	Type              string `json:"type,omitempty"`
+	PreviousMessageID string `json:"previous_message_id,omitempty"`
+}
+
 // Request is the subset of the /v1/messages body we generate.
 // System and SystemBlocks are mutually exclusive on the wire; the
 // custom MarshalJSON emits SystemBlocks as "system":[...] when
@@ -377,6 +460,10 @@ type Request struct {
 	ToolChoice        *ToolChoice        `json:"tool_choice,omitempty"`
 	Metadata          *RequestMetadata   `json:"metadata,omitempty"`
 	ContextManagement *ContextManagement `json:"context_management,omitempty"`
+	DataFlow          *DataFlow          `json:"data_flow,omitempty"`
+	Diagnostics       *Diagnostics       `json:"diagnostics,omitempty"`
+	Safeguards        Safeguards         `json:"safeguards,omitempty"`
+	Thread            *Thread            `json:"thread,omitempty"`
 	// OnHeaders receives the raw response headers on successful 200 responses.
 	// The callback executes during do() after the /v1/messages request is
 	// committed and before status-specific processing.
@@ -404,6 +491,10 @@ func (r *Request) UnmarshalJSON(raw []byte) error {
 		ToolChoice        *ToolChoice        `json:"tool_choice,omitempty"`
 		Metadata          *RequestMetadata   `json:"metadata,omitempty"`
 		ContextManagement *ContextManagement `json:"context_management,omitempty"`
+		DataFlow          *DataFlow          `json:"data_flow,omitempty"`
+		Diagnostics       *Diagnostics       `json:"diagnostics,omitempty"`
+		Safeguards        Safeguards         `json:"safeguards,omitempty"`
+		Thread            *Thread            `json:"thread,omitempty"`
 	}
 	var wire requestWire
 	if err := json.Unmarshal(raw, &wire); err != nil {
@@ -430,6 +521,10 @@ func (r *Request) UnmarshalJSON(raw []byte) error {
 	r.ToolChoice = wire.ToolChoice
 	r.Metadata = wire.Metadata
 	r.ContextManagement = wire.ContextManagement
+	r.DataFlow = wire.DataFlow
+	r.Diagnostics = wire.Diagnostics
+	r.Safeguards = wire.Safeguards
+	r.Thread = wire.Thread
 
 	return nil
 }
@@ -479,13 +574,16 @@ func (r Request) MarshalJSON() ([]byte, error) {
 	return out, nil
 }
 
-// OutputConfig is the wire shape that wraps effort and (later) other
-// per-request output knobs. Effort must nest under this object for
-// the server to accept it when the beta header allows effort.
+// OutputConfig is the wire shape that wraps effort and other per-request
+// output knobs. Effort must nest under this object for the server to accept
+// it when the beta header allows effort.
 type OutputConfig struct {
 	// Effort is a provider-owned tier validated by an exact model profile or
 	// passed through unchanged for wildcard models.
 	Effort string `json:"effort,omitempty"`
+	// Format stores Anthropic's structured JSON schema output configuration
+	// verbatim at the wire boundary.
+	Format json.RawMessage `json:"format,omitempty"`
 }
 
 // Thinking is the optional extended-thinking knob. BudgetTokens uses
