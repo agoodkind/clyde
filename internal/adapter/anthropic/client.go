@@ -14,6 +14,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"os"
 	"strconv"
 	"strings"
@@ -202,6 +203,265 @@ func (c *Client) StreamEvents(
 // or SSE framing at the adapter boundary.
 func (c *Client) Do(ctx context.Context, req Request) (*http.Response, error) {
 	return c.do(ctx, req)
+}
+
+const (
+	countTokensDefaultTimeout     = 30 * time.Second
+	countTokensMaxErrorBodyBytes  = 4096
+	countTokensMaxErrorMessageLen = 600
+)
+
+var (
+	errMissingOAuthSource      = errors.New("anthropic client missing oauth source")
+	errMessagesURLUnconfigured = errors.New("anthropic messages endpoint is not configured")
+)
+
+type countTokensModelEnvelope struct {
+	Model string `json:"model"`
+}
+
+type countTokensHeaders struct {
+	anthropicVersion string
+	anthropicBeta    string
+	userAgent        string
+}
+
+// CountTokens posts body to Anthropic's /v1/messages/count_tokens?beta=true
+// endpoint using OAuth bearer authentication. On HTTP 401 it attempts a single
+// token refresh via recoverTokenAfter401 and retries once.
+func (c *Client) CountTokens(ctx context.Context, body []byte) (int, int, error) {
+	log := anthropicRequestLog.Logger()
+	if c == nil || c.oauth == nil {
+		return 0, 0, errMissingOAuthSource
+	}
+
+	targetURL, err := c.countTokensURL(ctx)
+	if err != nil {
+		return 0, 0, err
+	}
+
+	model := extractCountTokensModel(body)
+	headers := c.resolveCountTokensHeaders(ctx, model)
+
+	token, err := c.oauth.Token(ctx)
+	if err != nil {
+		log.WarnContext(
+			ctx,
+			"anthropic.count_tokens.auth_lookup_failed",
+			"concern",
+			"adapter.providers.anthropic.request",
+			"subcomponent",
+			"anthropic",
+			"model",
+			model,
+			"err",
+			err.Error(),
+		)
+
+		return 0, 0, fmt.Errorf("oauth token: %w", err)
+	}
+
+	inputTokens, status, err := c.doCountTokensRequest(ctx, targetURL, body, token, headers)
+	if status == http.StatusUnauthorized {
+		if freshToken := c.recoverTokenAfter401(ctx, model, token); freshToken != "" {
+			inputTokens, status, err = c.doCountTokensRequest(
+				ctx,
+				targetURL,
+				body,
+				freshToken,
+				headers,
+			)
+		}
+	}
+
+	return inputTokens, status, err
+}
+
+func (c *Client) countTokensURL(ctx context.Context) (string, error) {
+	messagesURL := strings.TrimSpace(c.cfg.MessagesURL)
+	if messagesURL == "" {
+		return "", errMessagesURLUnconfigured
+	}
+
+	parsed, err := url.Parse(messagesURL)
+	if err != nil {
+		log := anthropicRequestLog.Logger()
+		log.WarnContext(
+			ctx,
+			"anthropic.count_tokens.url_parse_failed",
+			"concern",
+			"adapter.providers.anthropic.request",
+			"subcomponent",
+			"anthropic",
+			"err",
+			err.Error(),
+		)
+
+		return "", fmt.Errorf("parse anthropic messages URL: %w", err)
+	}
+
+	parsed.Path = strings.TrimRight(parsed.Path, "/") + "/count_tokens"
+	query := parsed.Query()
+	query.Set("beta", "true")
+	parsed.RawQuery = query.Encode()
+
+	return parsed.String(), nil
+}
+
+func extractCountTokensModel(body []byte) string {
+	var envelope countTokensModelEnvelope
+	if err := json.Unmarshal(body, &envelope); err != nil {
+		return ""
+	}
+
+	return strings.TrimSpace(envelope.Model)
+}
+
+func (c *Client) resolveCountTokensHeaders(ctx context.Context, model string) countTokensHeaders {
+	headers := countTokensHeaders{
+		anthropicVersion: strings.TrimSpace(c.cfg.OAuthAnthropicVersion),
+		anthropicBeta:    strings.TrimSpace(c.cfg.BetaHeader),
+		userAgent:        strings.TrimSpace(c.cfg.UserAgent),
+	}
+
+	headers = c.applyFlavorCountTokensHeaders(ctx, model, headers)
+
+	if headers.anthropicBeta != "" {
+		filtered, _ := wireflags.Suppress(headers.anthropicBeta, c.cfg.StripWireFlags)
+		headers.anthropicBeta = filtered
+	}
+
+	return headers
+}
+
+func (c *Client) applyFlavorCountTokensHeaders(
+	ctx context.Context,
+	model string,
+	headers countTokensHeaders,
+) countTokensHeaders {
+	if model == "" {
+		return headers
+	}
+
+	flavor, err := c.activeFlavor(ctx, WireFlavorFeatureVector{ModelID: model, WireProfile: ""})
+	if err != nil {
+		return headers
+	}
+
+	if version := strings.TrimSpace(flavor.AnthropicVersion); version != "" {
+		headers.anthropicVersion = version
+	}
+
+	if beta := strings.TrimSpace(flavor.AnthropicBeta); beta != "" {
+		headers.anthropicBeta = beta
+	}
+
+	if headers.userAgent == "" {
+		headers.userAgent = strings.TrimSpace(flavor.UserAgent)
+	}
+
+	return headers
+}
+
+func (c *Client) doCountTokensRequest(
+	ctx context.Context,
+	targetURL string,
+	body []byte,
+	token string,
+	headers countTokensHeaders,
+) (int, int, error) {
+	log := anthropicRequestLog.Logger()
+	httpReq, err := http.NewRequestWithContext(
+		ctx,
+		http.MethodPost,
+		targetURL,
+		bytes.NewReader(body),
+	)
+	if err != nil {
+		log.WarnContext(
+			ctx,
+			"anthropic.count_tokens.request_build_failed",
+			"concern",
+			"adapter.providers.anthropic.request",
+			"subcomponent",
+			"anthropic",
+			"err",
+			err.Error(),
+		)
+
+		return 0, 0, fmt.Errorf("build count_tokens request: %w", err)
+	}
+
+	httpReq.Header.Set("Authorization", "Bearer "+token)
+	httpReq.Header.Set("Content-Type", "application/json")
+	httpReq.Header.Set("Accept", "application/json")
+	if headers.anthropicVersion != "" {
+		httpReq.Header.Set("Anthropic-Version", headers.anthropicVersion)
+	}
+
+	if headers.anthropicBeta != "" {
+		httpReq.Header.Set("Anthropic-Beta", headers.anthropicBeta)
+	}
+
+	if headers.userAgent != "" {
+		httpReq.Header.Set("User-Agent", headers.userAgent)
+	}
+
+	httpClient := c.http
+	if httpClient == nil {
+		httpClient = &http.Client{Timeout: countTokensDefaultTimeout}
+	}
+
+	resp, doErr := httpClient.Do(httpReq)
+	if doErr != nil {
+		return 0, http.StatusBadGateway, &UpstreamError{
+			Classification:  Classify(nil, doErr),
+			OriginalMessage: "",
+			RetryAfter:      "",
+			Status:          0,
+			Message:         fmt.Sprintf("post /v1/messages/count_tokens: %v", doErr),
+			Cause:           doErr,
+			ErrorType:       ErrorKindNone,
+		}
+	}
+
+	decodeResponseBody(resp)
+	defer func() { _ = resp.Body.Close() }()
+
+	if resp.StatusCode != http.StatusOK {
+		errBody, _ := io.ReadAll(io.LimitReader(resp.Body, countTokensMaxErrorBodyBytes))
+		msg := truncate(string(errBody), countTokensMaxErrorMessageLen)
+
+		return 0, resp.StatusCode, &UpstreamError{
+			Classification:  Classify(resp, nil),
+			OriginalMessage: msg,
+			RetryAfter:      resp.Header.Get("Retry-After"),
+			Status:          resp.StatusCode,
+			Message:         msg,
+			Cause:           nil,
+			ErrorType:       ErrorKindNone,
+		}
+	}
+
+	var decoded CountTokensResponse
+	if decodeErr := json.NewDecoder(resp.Body).Decode(&decoded); decodeErr != nil {
+		log.WarnContext(
+			ctx,
+			"anthropic.count_tokens.decode_failed",
+			"concern",
+			"adapter.providers.anthropic.request",
+			"subcomponent",
+			"anthropic",
+			"status",
+			resp.StatusCode,
+			"err",
+			decodeErr.Error(),
+		)
+
+		return 0, resp.StatusCode, fmt.Errorf("count_tokens: decode response: %w", decodeErr)
+	}
+
+	return decoded.InputTokens, resp.StatusCode, nil
 }
 
 func (c *Client) do(ctx context.Context, req Request) (*http.Response, error) {

@@ -18,7 +18,9 @@ import (
 const countKey = "CLYDE_ANTHROPIC_API_KEY"
 
 var (
-	errCountKey       = errors.New("count_tokens requires an Anthropic API key in " + countKey)
+	errCountKey = errors.New(
+		"count_tokens requires Anthropic OAuth or an API key in " + countKey,
+	)
 	errCountEndpoint  = errors.New("anthropic messages endpoint is not configured")
 	errReadMessages   = errors.New("failed to read body")
 	errCountRequest   = errors.New("count_tokens: build request failed")
@@ -29,15 +31,14 @@ var (
 
 // CountTokens returns the exact number of input tokens from Anthropic.
 //
-// This endpoint requires an API key independent of the generation login.
-// Configuration errors take precedence over input validation.
+// An explicit API key can serve requests when OAuth credentials fail.
 //
 // Example output
 //
 //	{"input_tokens":123}
 func (m Messages) CountTokens(ctx context.Context, input io.Reader) (json.RawMessage, int, error) {
 	key := strings.TrimSpace(os.Getenv(countKey))
-	if key == "" {
+	if key == "" && m.CountOAuth == nil {
 		return nil, 0, errCountKey
 	}
 
@@ -50,10 +51,38 @@ func (m Messages) CountTokens(ctx context.Context, input io.Reader) (json.RawMes
 		return nil, 0, &provider.MessageInputError{Cause: errReadMessages, InvalidJSON: false}
 	}
 
-	if _, err := decodeMessages(body); err != nil {
+	message, err := decodeMessages(body)
+	if err != nil {
 		return nil, 0, err
 	}
 
+	if m.CountOAuth != nil {
+		tokens, status, oauthErr := m.CountOAuth(ctx, message.Model, body)
+		if oauthErr == nil {
+			return encodeTokenCount(ctx, anthropic.CountTokensResponse{InputTokens: tokens}, status)
+		}
+
+		var credential *anthropic.AuthCredentialError
+		if key == "" || ctx.Err() != nil || (status != 0 && !errors.As(oauthErr, &credential)) {
+			return nil, status, oauthErr
+		}
+
+		anthropicBackendLog.Logger().WarnContext(
+			ctx,
+			"adapter.anthropic.count_tokens_oauth_fallback",
+			"status",
+			status,
+		)
+	}
+
+	return m.countWithKey(ctx, key, body)
+}
+
+func (m Messages) countWithKey(
+	ctx context.Context,
+	key string,
+	body []byte,
+) (json.RawMessage, int, error) {
 	req, err := http.NewRequestWithContext(
 		ctx,
 		http.MethodPost,
@@ -95,12 +124,21 @@ func (m Messages) CountTokens(ctx context.Context, input io.Reader) (json.RawMes
 		return nil, response.StatusCode, errCountDecode
 	}
 
+	return encodeTokenCount(ctx, result, response.StatusCode)
+}
+
+func encodeTokenCount(
+	ctx context.Context,
+	result anthropic.CountTokensResponse,
+	status int,
+) (json.RawMessage, int, error) {
 	data, err := json.Marshal(result)
 	if err != nil {
+		log := anthropicBackendLog.Logger()
 		log.WarnContext(ctx, "adapter.anthropic.count_tokens_encode_failed", "err", err)
 
-		return nil, response.StatusCode, fmt.Errorf("encode token count: %w", err)
+		return nil, status, fmt.Errorf("encode token count: %w", err)
 	}
 
-	return append(data, '\n'), response.StatusCode, nil
+	return append(data, '\n'), status, nil
 }

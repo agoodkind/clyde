@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"goodkind.io/clyde/internal/mitm/capture"
@@ -919,5 +920,111 @@ func TestStreamEvents_egressCaptureDoesNotAbortScan(t *testing.T) {
 
 	if len(got) == 0 {
 		t.Fatalf("expected at least one stream event, got none")
+	}
+}
+
+func TestClientCountTokensUsesOAuthAndRetriesOn401(t *testing.T) {
+	t.Parallel()
+
+	var (
+		gotPaths    []string
+		gotQueries  []string
+		gotAuths    []string
+		gotVersions []string
+		gotBetas    []string
+		gotUAs      []string
+		calls       atomic.Int64
+	)
+
+	srv := httptest.NewServer(
+		http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			gotPaths = append(gotPaths, r.URL.Path)
+			gotQueries = append(gotQueries, r.URL.RawQuery)
+			gotAuths = append(gotAuths, r.Header.Get("Authorization"))
+			gotVersions = append(gotVersions, r.Header.Get("Anthropic-Version"))
+			gotBetas = append(gotBetas, r.Header.Get("Anthropic-Beta"))
+			gotUAs = append(gotUAs, r.Header.Get("User-Agent"))
+
+			if calls.Add(1) == 1 {
+				w.WriteHeader(http.StatusUnauthorized)
+				_, _ = w.Write(
+					[]byte(
+						`{"type":"error","error":{"type":"authentication_error","message":"expired"}}`,
+					),
+				)
+
+				return
+			}
+
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"input_tokens":456}`))
+		}),
+	)
+	t.Cleanup(srv.Close)
+
+	oauth := &fakeOAuth{
+		initialToken:   "stale-oauth-token",
+		recoveredToken: "fresh-oauth-token",
+		recoverErr:     nil,
+		tokenCalls:     atomic.Int64{},
+		recoverCalls:   atomic.Int64{},
+	}
+
+	cli := New(
+		srv.Client(),
+		oauth,
+		Config{
+			MessagesURL:           srv.URL + "/v1/messages",
+			OAuthAnthropicVersion: "2023-06-01",
+			BetaHeader:            "oauth-2025-04-20",
+			UserAgent:             "clyde-test/1.0",
+		},
+	)
+
+	body := []byte(`{"model":"claude-sonnet-4-6","messages":[{"role":"user","content":"hello"}]}`)
+	tokens, status, err := cli.CountTokens(context.Background(), body)
+	if err != nil {
+		t.Fatalf("CountTokens returned error: %v", err)
+	}
+
+	if status != http.StatusOK {
+		t.Fatalf("status = %d, want 200", status)
+	}
+
+	if tokens != 456 {
+		t.Fatalf("tokens = %d, want 456", tokens)
+	}
+
+	if len(gotAuths) != 2 {
+		t.Fatalf("request count = %d, want 2", len(gotAuths))
+	}
+
+	if gotPaths[0] != "/v1/messages/count_tokens" || gotPaths[1] != "/v1/messages/count_tokens" {
+		t.Fatalf("paths = %v, want /v1/messages/count_tokens", gotPaths)
+	}
+
+	if gotQueries[0] != "beta=true" || gotQueries[1] != "beta=true" {
+		t.Fatalf("queries = %v, want beta=true", gotQueries)
+	}
+
+	if gotAuths[0] != "Bearer stale-oauth-token" || gotAuths[1] != "Bearer fresh-oauth-token" {
+		t.Fatalf("Authorization headers = %v, want stale then fresh bearer", gotAuths)
+	}
+
+	if gotVersions[0] != "2023-06-01" || gotVersions[1] != "2023-06-01" {
+		t.Fatalf("Anthropic-Version headers = %v, want 2023-06-01", gotVersions)
+	}
+
+	if gotBetas[0] != "oauth-2025-04-20" || gotBetas[1] != "oauth-2025-04-20" {
+		t.Fatalf("Anthropic-Beta headers = %v, want oauth-2025-04-20", gotBetas)
+	}
+
+	if gotUAs[0] != "clyde-test/1.0" || gotUAs[1] != "clyde-test/1.0" {
+		t.Fatalf("User-Agent headers = %v, want clyde-test/1.0", gotUAs)
+	}
+
+	if oauth.recoverCalls.Load() != 1 {
+		t.Fatalf("ForceRefresh calls = %d, want 1", oauth.recoverCalls.Load())
 	}
 }

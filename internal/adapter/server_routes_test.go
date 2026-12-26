@@ -17,6 +17,7 @@ import (
 
 	"goodkind.io/clyde/internal/adapter/anthropic"
 	adapterprovider "goodkind.io/clyde/internal/adapter/provider"
+	adapterresolver "goodkind.io/clyde/internal/adapter/resolver"
 	"goodkind.io/clyde/internal/config"
 	"goodkind.io/clyde/internal/livetrack"
 )
@@ -581,6 +582,8 @@ func TestAnthropicCountTokensRouteReturnsRealCount(t *testing.T) {
 
 	cfg := baseConfig()
 	cfg.Enabled = true
+	cfg.Anthropic.Enabled = false
+	cfg.DirectOAuth = false
 	cfg.Anthropic.OAuth.MessagesURL = upstream.URL + "/v1/messages"
 	srv, err := New(
 		context.Background(),
@@ -622,9 +625,182 @@ func TestAnthropicCountTokensRouteReturnsRealCount(t *testing.T) {
 	}
 }
 
+type staticCountTokensAuth struct {
+	token string
+	err   error
+}
+
+func (a staticCountTokensAuth) Token(_ context.Context) (string, error) {
+	return a.token, a.err
+}
+
+func TestAnthropicCountTokensRouteUsesOAuthBearer(t *testing.T) {
+	var (
+		gotPath  string
+		gotQuery string
+		gotKey   string
+		gotAuth  string
+		gotBeta  string
+	)
+	upstream := httptest.NewServer(
+		http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			gotPath = r.URL.Path
+			gotQuery = r.URL.RawQuery
+			gotKey = r.Header.Get("X-Api-Key")
+			gotAuth = r.Header.Get("Authorization")
+			gotBeta = r.Header.Get("Anthropic-Beta")
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"input_tokens":321}`))
+		}),
+	)
+	defer upstream.Close()
+
+	cfg := baseConfig()
+	cfg.Enabled = true
+	cfg.Anthropic.Enabled = true
+	cfg.Anthropic.OAuth.MessagesURL = upstream.URL + "/v1/messages"
+	srv, err := New(
+		context.Background(),
+		cfg,
+		config.LoggingConfig{},
+		Deps{
+			GetAuth: func(id adapterresolver.ProviderID) adapterprovider.AuthLookup {
+				if id == adapterresolver.ProviderAnthropic {
+					return staticCountTokensAuth{token: "oauth-test-token"}
+				}
+
+				return nil
+			},
+		},
+		slog.New(slog.NewTextHandler(io.Discard, nil)),
+	)
+	if err != nil {
+		t.Fatalf("new server: %v", err)
+	}
+
+	t.Setenv("CLYDE_ANTHROPIC_API_KEY", "unused-fallback-key")
+
+	req := httptest.NewRequest(
+		http.MethodPost,
+		"/v1/messages/count_tokens",
+		strings.NewReader(
+			`{"model":"claude-opus-4-8","messages":[{"role":"user","content":"hello"}]}`,
+		),
+	)
+	rec := httptest.NewRecorder()
+	srv.mux.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200; body=%s", rec.Code, rec.Body.String())
+	}
+
+	if !strings.Contains(rec.Body.String(), `"input_tokens":321`) {
+		t.Fatalf("body = %s, want input_tokens 321", rec.Body.String())
+	}
+
+	if gotPath != "/v1/messages/count_tokens" {
+		t.Errorf("upstream path = %q, want /v1/messages/count_tokens", gotPath)
+	}
+
+	if gotQuery != "beta=true" {
+		t.Errorf("upstream query = %q, want beta=true", gotQuery)
+	}
+
+	if gotAuth != "Bearer oauth-test-token" {
+		t.Errorf("upstream Authorization = %q, want %q", gotAuth, "Bearer oauth-test-token")
+	}
+
+	if gotKey != "" {
+		t.Errorf("upstream X-Api-Key = %q, want empty", gotKey)
+	}
+
+	if gotBeta == "" {
+		t.Errorf("upstream Anthropic-Beta is empty, want configured beta header")
+	}
+}
+
+func TestAnthropicCountTokensRouteFallsBackToAPIKey(t *testing.T) {
+	var (
+		gotPath string
+		gotKey  string
+		gotAuth string
+	)
+	upstream := httptest.NewServer(
+		http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			gotPath = r.URL.Path
+			gotKey = r.Header.Get("X-Api-Key")
+			gotAuth = r.Header.Get("Authorization")
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"input_tokens":456}`))
+		}),
+	)
+	defer upstream.Close()
+
+	cfg := baseConfig()
+	cfg.Enabled = true
+	cfg.Anthropic.Enabled = true
+	cfg.Anthropic.OAuth.MessagesURL = upstream.URL + "/v1/messages"
+	srv, err := New(
+		context.Background(),
+		cfg,
+		config.LoggingConfig{},
+		Deps{
+			GetAuth: func(id adapterresolver.ProviderID) adapterprovider.AuthLookup {
+				if id == adapterresolver.ProviderAnthropic {
+					return staticCountTokensAuth{
+						err: &anthropic.AuthCredentialError{
+							Message: "oauth credentials unavailable",
+						},
+					}
+				}
+
+				return nil
+			},
+		},
+		slog.New(slog.NewTextHandler(io.Discard, nil)),
+	)
+	if err != nil {
+		t.Fatalf("new server: %v", err)
+	}
+
+	t.Setenv("CLYDE_ANTHROPIC_API_KEY", "fallback-api-key")
+
+	req := httptest.NewRequest(
+		http.MethodPost,
+		"/v1/messages/count_tokens",
+		strings.NewReader(
+			`{"model":"claude-opus-4-8","messages":[{"role":"user","content":"hello"}]}`,
+		),
+	)
+	rec := httptest.NewRecorder()
+	srv.mux.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200; body=%s", rec.Code, rec.Body.String())
+	}
+
+	if !strings.Contains(rec.Body.String(), `"input_tokens":456`) {
+		t.Fatalf("body = %s, want input_tokens 456", rec.Body.String())
+	}
+
+	if gotPath != "/v1/messages/count_tokens" {
+		t.Errorf("upstream path = %q, want /v1/messages/count_tokens", gotPath)
+	}
+
+	if gotKey != "fallback-api-key" {
+		t.Errorf("upstream X-Api-Key = %q, want %q", gotKey, "fallback-api-key")
+	}
+
+	if gotAuth != "" {
+		t.Errorf("upstream Authorization = %q, want empty", gotAuth)
+	}
+}
+
 func TestAnthropicCountTokensRouteRequiresKey(t *testing.T) {
 	cfg := baseConfig()
 	cfg.Enabled = true
+	cfg.Anthropic.Enabled = false
+	cfg.DirectOAuth = false
 	srv, err := New(
 		context.Background(),
 		cfg,

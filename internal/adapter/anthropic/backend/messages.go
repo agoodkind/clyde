@@ -14,6 +14,7 @@ import (
 
 // Messages implements the native Messages API and its token count endpoint.
 type Messages struct {
+	CountOAuth  func(context.Context, string, []byte) (int, int, error)
 	Client      *http.Client
 	MessagesURL string
 	Version     string
