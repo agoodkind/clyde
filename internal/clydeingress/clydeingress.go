@@ -72,6 +72,8 @@ const (
 	// ChatKeySourceDerived means Clyde inferred the chat key from request
 	// lineage. It groups related requests and names no conversation.
 	ChatKeySourceDerived = "derived"
+	// ChatKeySourceAnonymousReplay identifies a new local replay record.
+	ChatKeySourceAnonymousReplay = "anonymous_replay"
 )
 
 // FromHTTPHeader builds a [correlation.Context] from header using

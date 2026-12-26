@@ -25,12 +25,14 @@ func (s *Server) dispatchAntigravityProvider(
 ) {
 	replayCtx := s.prepareGenericAntigravityReplay(httpRequest.Context(), &resolved.OpenAI)
 	resolved.RequestID = reqID
-	if reply := currentReply(replayCtx); reply != nil && resolved.Cursor.ConversationID == "" {
+	corr := correlation.FromContext(replayCtx)
+	if reply := currentReply(replayCtx); reply != nil && resolved.Cursor.ConversationID == "" &&
+		clydeingress.ChatKeySource(corr) != clydeingress.ChatKeySourceNative {
 		conversation := reply.ref.ConversationID
 		resolved.Correlation = clydeingress.WithChatIdentity(
-			correlation.FromContext(replayCtx),
+			corr,
 			conversation,
-			"reply",
+			reply.chatSource,
 			conversation,
 			"",
 		)

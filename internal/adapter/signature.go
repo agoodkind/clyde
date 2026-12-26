@@ -57,14 +57,16 @@ func (s *Server) prepareResponsesReplay(
 		restoreToolSignatures(group.targets, record)
 	}
 
+	chatSource := "reply"
 	if conversation == "" {
 		conversation = anonymousResponsesPrefix + replay.NewID()
+		chatSource = clydeingress.ChatKeySourceAnonymousReplay
 	}
 
 	req.Correlation = clydeingress.WithChatIdentity(
 		req.Correlation,
 		conversation,
-		"reply",
+		chatSource,
 		conversation,
 		"",
 	)
