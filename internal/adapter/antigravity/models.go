@@ -23,9 +23,10 @@ type availableModelsResponse struct {
 }
 
 type availableModel struct {
-	Model                 string           `json:"model"`
-	ModelExperiments      modelExperiments `json:"modelExperiments"`
-	IgnoreExperimentNames []string         `json:"ignoreExperimentNames"`
+	SupportsMidConversationDeveloperInstructions bool             `json:"supportsMidConversationDeveloperInstructions"`
+	Model                                        string           `json:"model"`
+	ModelExperiments                             modelExperiments `json:"modelExperiments"`
+	IgnoreExperimentNames                        []string         `json:"ignoreExperimentNames"`
 }
 
 func (p *Provider) modelCatalog(
@@ -133,4 +134,31 @@ func (p *Provider) resolveModelEnum(
 	}
 
 	return strings.TrimSpace(models[trimmed].Model)
+}
+
+func (p *Provider) validateDeveloperInstructions(
+	ctx context.Context,
+	token string,
+	fingerprint string,
+	model string,
+	messages []content,
+) error {
+	for _, message := range messages {
+		if message.Role != roleDeveloper {
+			continue
+		}
+
+		models, err := p.modelCatalog(ctx, token, fingerprint, modelEnumCacheTTL)
+		if err != nil {
+			return err
+		}
+
+		if !models[model].SupportsMidConversationDeveloperInstructions {
+			return invalid("the model does not support mid-conversation developer instructions")
+		}
+
+		break
+	}
+
+	return nil
 }

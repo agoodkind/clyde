@@ -139,6 +139,11 @@ that thread. Clyde uses the session ID when the client omits the thread ID.
 Without either identifier, Clyde requires a unique match from an anonymous
 conversation. The match survives a daemon restart.
 
+Clyde includes initial developer instructions in the system prompt. After
+the conversation begins, Clyde preserves the position of a developer
+message if Code Assist advertises support for it. Otherwise, Clyde rejects
+the request before generation.
+
 Clyde keeps reasoning from another provider as plain text.
 
 When Code Assist blocks a prompt, Clyde returns the provider's refusal
