@@ -1028,3 +1028,81 @@ func TestClientCountTokensUsesOAuthAndRetriesOn401(t *testing.T) {
 		t.Fatalf("ForceRefresh calls = %d, want 1", oauth.recoverCalls.Load())
 	}
 }
+
+func TestDoEmitsClientRequestIDAndRetryCountHeaders(t *testing.T) {
+	t.Parallel()
+
+	var (
+		gotClientRequestIDs []string
+		gotRetryCounts      []string
+		calls               atomic.Int64
+	)
+
+	srv := httptest.NewServer(
+		http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			gotClientRequestIDs = append(gotClientRequestIDs, r.Header.Get("X-Client-Request-Id"))
+			gotRetryCounts = append(gotRetryCounts, r.Header.Get("X-Stainless-Retry-Count"))
+
+			if calls.Add(1) == 1 {
+				w.WriteHeader(http.StatusUnauthorized)
+				_, _ = w.Write([]byte(`{"error":"unauthorized"}`))
+
+				return
+			}
+
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{}`))
+		}),
+	)
+	t.Cleanup(srv.Close)
+
+	oauth := &fakeOAuth{
+		initialToken:   "stale-token",
+		recoveredToken: "fresh-token",
+		recoverErr:     nil,
+		tokenCalls:     atomic.Int64{},
+		recoverCalls:   atomic.Int64{},
+	}
+	cli := &Client{
+		http:         srv.Client(),
+		oauth:        oauth,
+		flavorLoader: newWireFlavorsLoader(),
+		cfg: Config{
+			MessagesURL:           srv.URL + "/v1/messages",
+			OAuthAnthropicVersion: "2023-06-01",
+			CaptureStore:          seedTestWireBaseline(t),
+		},
+	}
+
+	resp, err := cli.do(
+		context.Background(),
+		Request{
+			Model: "claude-test",
+			Messages: []Message{
+				{Role: "user", Content: []ContentBlock{{Type: "text", Text: "x"}}},
+			},
+			MaxTokens: 10,
+		},
+	)
+	if err != nil {
+		t.Fatalf("do: %v", err)
+	}
+
+	defer func() { _ = resp.Body.Close() }()
+
+	if len(gotRetryCounts) != 2 {
+		t.Fatalf("request count = %d, want 2", len(gotRetryCounts))
+	}
+
+	if gotRetryCounts[0] != "0" || gotRetryCounts[1] != "1" {
+		t.Fatalf("X-Stainless-Retry-Count = %v, want [0 1]", gotRetryCounts)
+	}
+
+	if gotClientRequestIDs[0] == "" || gotClientRequestIDs[1] == "" {
+		t.Fatalf(
+			"X-Client-Request-Id must be non-empty on all attempts, got %v",
+			gotClientRequestIDs,
+		)
+	}
+}

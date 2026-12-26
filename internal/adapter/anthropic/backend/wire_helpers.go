@@ -92,6 +92,7 @@ func ToAPIRequest(
 		Diagnostics:       nil,
 		Safeguards:        nil,
 		Thread:            nil,
+		RequestHeaders:    nil,
 		OnHeaders:         nil,
 		FeatureVector:     anthropic.WireFlavorFeatureVector{ModelID: "", WireProfile: ""},
 	}, stats

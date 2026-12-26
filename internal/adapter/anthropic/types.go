@@ -440,6 +440,73 @@ type Thread struct {
 	PreviousMessageID string `json:"previous_message_id,omitempty"`
 }
 
+// RequestMetadataHeaders stores per-request correlation, routing, agent, and
+// compaction headers emitted on outbound /v1/messages requests. Not serialized
+// into the JSON body.
+type RequestMetadataHeaders struct {
+	ClientRequestID        string
+	PromptID               string
+	RequestClass           string
+	FirstPartyRequestClass string
+	DispatchID             string
+	RoutingHint            string
+	UsageLimit             string
+	AgentID                string
+	AgentType              string
+	ParentAgentID          string
+	PrevToolDurations      string
+	Compaction             string
+	ContextCompacted       string
+}
+
+// ExtractRequestMetadataHeaders extracts supported Anthropic per-request
+// metadata headers from an inbound HTTP header map. Returns nil when none of
+// the metadata headers are present.
+func ExtractRequestMetadataHeaders(headers http.Header) *RequestMetadataHeaders {
+	if len(headers) == 0 {
+		return nil
+	}
+
+	firstNonEmpty := func(names ...string) string {
+		for _, name := range names {
+			if value := strings.TrimSpace(headers.Get(name)); value != "" {
+				return value
+			}
+		}
+
+		return ""
+	}
+
+	meta := &RequestMetadataHeaders{
+		ClientRequestID:        strings.TrimSpace(headers.Get("X-Client-Request-Id")),
+		PromptID:               strings.TrimSpace(headers.Get("X-Claude-Code-Prompt-Id")),
+		RequestClass:           strings.TrimSpace(headers.Get("X-Claude-Code-Request-Class")),
+		FirstPartyRequestClass: strings.TrimSpace(headers.Get("X-Claude-1p-Request-Class")),
+		DispatchID:             strings.TrimSpace(headers.Get("Anthropic-Dispatch-Id")),
+		RoutingHint:            strings.TrimSpace(headers.Get("Anthropic-Routing-Hint")),
+		UsageLimit:             strings.TrimSpace(headers.Get("Anthropic-Usage-Limit")),
+		AgentID:                strings.TrimSpace(headers.Get("X-Claude-Code-Agent-Id")),
+		AgentType:              strings.TrimSpace(headers.Get("X-Claude-Code-Agent-Type")),
+		ParentAgentID:          strings.TrimSpace(headers.Get("X-Claude-Code-Parent-Agent-Id")),
+		PrevToolDurations:      strings.TrimSpace(headers.Get("X-Claude-Code-Prev-Tool-Durations")),
+		Compaction: firstNonEmpty(
+			"X-Claude-Code-Compaction",
+			"X-Cc-Compaction-Request",
+		),
+		ContextCompacted: firstNonEmpty(
+			"X-Claude-Code-Context-Compacted",
+			"X-Cc-Context-Compacted",
+		),
+	}
+
+	var empty RequestMetadataHeaders
+	if *meta == empty {
+		return nil
+	}
+
+	return meta
+}
+
 // Request is the subset of the /v1/messages body we generate.
 // System and SystemBlocks are mutually exclusive on the wire; the
 // custom MarshalJSON emits SystemBlocks as "system":[...] when
@@ -487,6 +554,9 @@ type Request struct {
 	// FeatureVector carries the resolved request features used for
 	// learned wire flavor matching. Not serialized.
 	FeatureVector WireFlavorFeatureVector `json:"-"`
+	// RequestHeaders carries per-request metadata headers emitted on the
+	// outbound /v1/messages HTTP request. Not serialized.
+	RequestHeaders *RequestMetadataHeaders `json:"-"`
 }
 
 // UnmarshalJSON is part of Clyde's typed adapter surface.

@@ -321,7 +321,7 @@ func TestAnthropicVersionFallsBackToConfig(t *testing.T) {
 		UserAgent:        "claude-cli/0 (test)",
 		AnthropicVersion: "",
 	}
-	cli.applyMessagesHeaders(httpReq, Request{Model: "claude-test"}, "tok", flavor)
+	cli.applyMessagesHeaders(httpReq, Request{Model: "claude-test"}, "tok", flavor, 0)
 	if v := httpReq.Header.Get("Anthropic-Version"); v != "2023-06-01" {
 		t.Fatalf("Anthropic-Version = %q, want cfg fallback 2023-06-01", v)
 	}

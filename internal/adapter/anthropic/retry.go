@@ -80,7 +80,7 @@ func (c *Client) resend(
 ) (*http.Response, time.Time, bool) {
 	log := anthropicRequestLog.Logger()
 
-	retryReq, err := c.buildMessagesRequest(ctx, req, body, token, flavor)
+	retryReq, err := c.buildMessagesRequest(ctx, req, body, token, flavor, 1)
 	if err != nil {
 		return nil, time.Time{}, false
 	}

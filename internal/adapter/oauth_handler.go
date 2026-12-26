@@ -19,6 +19,8 @@ import (
 	"goodkind.io/gklog/correlation"
 )
 
+const anthropicRequestClassMain = "main"
+
 var (
 	anthropicProcessSessionOnce sync.Once
 	anthropicProcessSessionVal  string
@@ -57,7 +59,7 @@ func (s *Server) buildAnthropicWire(
 		if isSubagent {
 			threadType = "subagent"
 		} else {
-			threadType = "main"
+			threadType = anthropicRequestClassMain
 		}
 
 		if snapshot, ok := s.anthropicLineage.Lookup(lineageKey); ok {
