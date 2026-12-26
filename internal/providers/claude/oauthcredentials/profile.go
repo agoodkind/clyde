@@ -8,7 +8,6 @@ import (
 	"strings"
 
 	"goodkind.io/clyde/internal/authprofile"
-	"goodkind.io/clyde/internal/clock"
 )
 
 // ProviderKey identifies Anthropic Claude inside Clyde's shared login profile
@@ -138,20 +137,32 @@ func ReadProfile(
 		return nil, false, nil
 	}
 
-	tokens, _, parseErr := parseBlob(data, clock.Now(), 0)
-	if parseErr != nil {
-		return nil, true, parseErr
+	var rawDoc credentialsDocument
+	if parseErr := json.Unmarshal(data, &rawDoc); parseErr != nil {
+		slog.Warn(
+			"providers.claude.oauth.parse_blob_failed",
+			"concern",
+			"providers.claude.oauth",
+			"err",
+			parseErr,
+		)
+
+		return nil, true, fmt.Errorf("unmarshal credentials: %w", parseErr)
 	}
 
-	return &Document{ClaudeAIOauth: tokens}, true, nil
+	return &Document{
+		ClaudeAIOauth: rawDoc.ClaudeAIOauth.Clone(),
+		AccountUUID:   strings.TrimSpace(rawDoc.AccountUUID),
+	}, true, nil
 }
 
 // WriteProfile validates and atomically persists a named Claude credential
 // payload with 0600 permissions inside 0700 directories.
 //
 // Only payloads matching Claude's standard {"claudeAiOauth": {...}} shape
-// with a non-empty accessToken are accepted. The default profile is rejected
-// so Clyde never mutates Claude Code's credential stores.
+// with a non-empty accessToken are accepted. Any accountUuid already present in
+// payload is preserved. The default profile is rejected so Clyde never mutates
+// Claude Code's credential stores.
 //
 // Results:
 //   - path: final path of the written profile JSON file.
@@ -162,21 +173,57 @@ func WriteProfile(
 	profile authprofile.ProfileID,
 	payload []byte,
 ) (string, *Document, error) {
+	return WriteProfileWithAccountUUID(stateDir, profile, payload, "")
+}
+
+// WriteProfileWithAccountUUID validates and atomically persists a named Claude
+// credential payload with an optional explicit accountUuid override.
+//
+// When accountUUID is non-empty after trimming, it overrides any accountUuid in
+// payload; when empty, any accountUuid already present in payload is preserved.
+//
+// Results:
+//   - path: final path of the written profile JSON file.
+//   - document: parsed credential document written to disk.
+//   - error: validation error, ErrDefaultProfileImmutable, or write failure.
+func WriteProfileWithAccountUUID(
+	stateDir string,
+	profile authprofile.ProfileID,
+	payload []byte,
+	accountUUID string,
+) (string, *Document, error) {
 	store, parsed, err := openNamedProfileStore(stateDir, profile)
 	if err != nil {
 		return "", nil, err
 	}
 
-	tokens, _, parseErr := parseBlob(payload, clock.Now(), 0)
-	if parseErr != nil {
-		return "", nil, parseErr
+	var rawDoc credentialsDocument
+	if parseErr := json.Unmarshal(payload, &rawDoc); parseErr != nil {
+		slog.Warn(
+			"providers.claude.oauth.parse_blob_failed",
+			"concern",
+			"providers.claude.oauth",
+			"err",
+			parseErr,
+		)
+
+		return "", nil, fmt.Errorf("unmarshal credentials: %w", parseErr)
 	}
 
+	tokens := rawDoc.ClaudeAIOauth.Clone()
 	if tokens == nil || strings.TrimSpace(tokens.AccessToken) == "" {
 		return "", nil, ErrMissingAccessToken
 	}
 
-	document := &Document{ClaudeAIOauth: tokens}
+	resolvedAccountUUID := strings.TrimSpace(accountUUID)
+	if resolvedAccountUUID == "" {
+		resolvedAccountUUID = strings.TrimSpace(rawDoc.AccountUUID)
+	}
+
+	document := &Document{
+		ClaudeAIOauth: tokens,
+		AccountUUID:   resolvedAccountUUID,
+	}
 	encoded, marshalErr := json.MarshalIndent(document, "", "  ")
 	if marshalErr != nil {
 		slog.Warn(

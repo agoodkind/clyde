@@ -2,6 +2,8 @@ package oauthcredentials
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"os"
@@ -292,5 +294,112 @@ func writeTestCredentials(t *testing.T, dir string, tokens *Tokens) {
 	encoded := keychainPayload(t, tokens)
 	if err := os.WriteFile(filepath.Join(dir, ".credentials.json"), encoded, 0o600); err != nil {
 		t.Fatalf("write test credentials: %v", err)
+	}
+}
+
+func TestResolveConfigFilePathAndKeychainService(t *testing.T) {
+	home := t.TempDir()
+
+	gotEmptyPath := ResolveConfigFilePath(home, "")
+	wantEmptyPath := filepath.Join(home, ".claude.json")
+	if gotEmptyPath != wantEmptyPath {
+		t.Fatalf("ResolveConfigFilePath(empty) = %q, want %q", gotEmptyPath, wantEmptyPath)
+	}
+
+	gotEmptyService := KeychainServiceForConfigDir(DefaultKeychainService, home, "")
+	if gotEmptyService != DefaultKeychainService {
+		t.Fatalf(
+			"KeychainServiceForConfigDir(empty) = %q, want %q",
+			gotEmptyService,
+			DefaultKeychainService,
+		)
+	}
+
+	if got := KeychainServiceForConfigDir("", home, filepath.Join(home, "custom")); got != "" {
+		t.Fatalf("KeychainServiceForConfigDir(empty service) = %q, want empty", got)
+	}
+
+	absDir := filepath.Join(home, "custom-abs")
+	absSum := sha256.Sum256([]byte(filepath.Clean(absDir)))
+	wantAbsService := DefaultKeychainService + "-" + hex.EncodeToString(absSum[:])[:8]
+
+	gotAbsPath := ResolveConfigFilePath(home, absDir)
+	wantAbsPath := filepath.Join(absDir, ".claude.json")
+	if gotAbsPath != wantAbsPath {
+		t.Fatalf("ResolveConfigFilePath(abs) = %q, want %q", gotAbsPath, wantAbsPath)
+	}
+
+	gotAbsService := KeychainServiceForConfigDir(DefaultKeychainService, home, absDir)
+	if gotAbsService != wantAbsService {
+		t.Fatalf("KeychainServiceForConfigDir(abs) = %q, want %q", gotAbsService, wantAbsService)
+	}
+
+	tildeResolved := filepath.Join(home, "custom")
+	tildeSum := sha256.Sum256([]byte(tildeResolved))
+	wantTildeService := DefaultKeychainService + "-" + hex.EncodeToString(tildeSum[:])[:8]
+
+	gotTildePath := ResolveConfigFilePath(home, "~/custom")
+	wantTildePath := filepath.Join(tildeResolved, ".claude.json")
+	if gotTildePath != wantTildePath {
+		t.Fatalf("ResolveConfigFilePath(tilde) = %q, want %q", gotTildePath, wantTildePath)
+	}
+
+	gotTildeService := KeychainServiceForConfigDir(DefaultKeychainService, home, "~/custom")
+	if gotTildeService != wantTildeService {
+		t.Fatalf(
+			"KeychainServiceForConfigDir(tilde) = %q, want %q",
+			gotTildeService,
+			wantTildeService,
+		)
+	}
+}
+
+func TestHasInferenceScope(t *testing.T) {
+	now := time.Now()
+	cases := []struct {
+		name   string
+		tokens *Tokens
+		want   bool
+	}{
+		{
+			name:   "nil tokens",
+			tokens: nil,
+			want:   false,
+		},
+		{
+			name:   "empty scopes backward compatible",
+			tokens: &Tokens{AccessToken: "tok", Scopes: []string{}},
+			want:   true,
+		},
+		{
+			name:   "includes user:inference",
+			tokens: &Tokens{AccessToken: "tok", Scopes: []string{"user:profile", "user:inference"}},
+			want:   true,
+		},
+		{
+			name:   "missing user:inference",
+			tokens: &Tokens{AccessToken: "tok", Scopes: []string{"user:profile"}},
+			want:   false,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(
+			tc.name,
+			func(t *testing.T) {
+				if got := HasInferenceScope(tc.tokens); got != tc.want {
+					t.Fatalf("HasInferenceScope() = %t, want %t", got, tc.want)
+				}
+
+				meta := NewMetadata(tc.tokens, now, 0)
+				if meta.HasInferenceScope != tc.want {
+					t.Fatalf(
+						"NewMetadata().HasInferenceScope = %t, want %t",
+						meta.HasInferenceScope,
+						tc.want,
+					)
+				}
+			},
+		)
 	}
 }

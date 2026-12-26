@@ -22,6 +22,7 @@ func (s keychainStore) Read(_ context.Context) ReadResult {
 			ExpiresAtPresent:    false,
 			ExpiresAt:           0,
 			Expired:             false,
+			HasInferenceScope:   false,
 			Scopes:              nil,
 			Fingerprint:         "",
 			FileMtime:           0,

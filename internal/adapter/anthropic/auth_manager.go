@@ -2,11 +2,11 @@ package anthropic
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"log/slog"
 	"maps"
 	"os"
-	"path/filepath"
 	"runtime"
 	"strings"
 	"sync"
@@ -18,7 +18,10 @@ import (
 	"goodkind.io/clyde/internal/providers/claude/oauthcredentials"
 )
 
-const authRefreshSafetyWindow = 30 * time.Second
+const (
+	authRefreshSafetyWindow = 30 * time.Second
+	claudeConfigDirEnv      = "CLAUDE_CONFIG_DIR"
+)
 
 // AuthManager reads the operator's normal Claude login credentials. On macOS
 // it reads the Claude Code keychain items, and on other platforms it reads the
@@ -29,6 +32,7 @@ type AuthManager struct {
 	snapshot        authCredentialSnapshot
 	credentialsDir  string
 	credentialsFile string
+	configDirEnv    string
 	profile         authprofile.ProfileID
 	oauthCfg        config.AdapterOAuth
 	platform        string
@@ -76,11 +80,14 @@ func (e *AuthCredentialError) Error() string {
 }
 
 // NewAuthManager builds the Claude auth manager used by the Anthropic adapter
-// provider. credentialsDir defaults to `$HOME/.claude` when empty.
+// provider. When credentialsDir is empty, it honors CLAUDE_CONFIG_DIR if set
+// and otherwise defaults to `$HOME/.claude`.
 func NewAuthManager(oauthCfg config.AdapterOAuth, credentialsDir string) *AuthManager {
+	configDirEnv := ""
 	if credentialsDir == "" {
+		configDirEnv = strings.TrimSpace(os.Getenv(claudeConfigDirEnv))
 		if home, err := os.UserHomeDir(); err == nil {
-			credentialsDir = filepath.Join(home, ".claude")
+			credentialsDir = oauthcredentials.ResolveDirectory(home, configDirEnv)
 		}
 	}
 
@@ -90,6 +97,7 @@ func NewAuthManager(oauthCfg config.AdapterOAuth, credentialsDir string) *AuthMa
 		snapshot:        emptyAuthCredentialSnapshot(),
 		credentialsDir:  credentialsDir,
 		credentialsFile: "",
+		configDirEnv:    configDirEnv,
 		profile:         authprofile.DefaultProfile,
 		oauthCfg:        oauthCfg,
 		platform:        runtime.GOOS,
@@ -155,6 +163,7 @@ func NewProfileAuthManager(
 		snapshot:        emptyAuthCredentialSnapshot(),
 		credentialsDir:  "",
 		credentialsFile: targetPath,
+		configDirEnv:    "",
 		profile:         parsed,
 		oauthCfg:        oauthCfg,
 		platform:        runtime.GOOS,
@@ -224,6 +233,68 @@ func (m *AuthManager) Inspect(ctx context.Context) (CredentialStatus, bool, erro
 	}
 
 	return status, true, nil
+}
+
+// AccountID returns the Anthropic account UUID for the manager's profile.
+//
+// For the default profile, it reads oauthAccount.accountUuid from Claude's
+// config file. For a named profile, it reads accountUuid from the profile's
+// own credential document and never falls back to ~/.claude.json or
+// CLAUDE_CONFIG_DIR/.claude.json.
+func (m *AuthManager) AccountID(ctx context.Context) (string, error) {
+	if m == nil {
+		return "", nil
+	}
+
+	if m.profile == "" || m.profile == authprofile.DefaultProfile {
+		return AccountUUIDFromClaudeConfig()
+	}
+
+	if strings.TrimSpace(m.credentialsFile) == "" {
+		return "", nil
+	}
+
+	raw, err := os.ReadFile(m.credentialsFile)
+	if err != nil {
+		slog.WarnContext(
+			ctx,
+			"adapter.claude.auth.profile_account_id_read_failed",
+			"concern",
+			"adapter.providers.anthropic.oauth",
+			"component",
+			"adapter",
+			"subcomponent",
+			"anthropic_auth",
+			"profile",
+			m.profile.String(),
+			"err",
+			err,
+		)
+
+		return "", fmt.Errorf("read Anthropic profile %s credentials: %w", m.profile, err)
+	}
+
+	var doc oauthcredentials.Document
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		slog.WarnContext(
+			ctx,
+			"adapter.claude.auth.profile_account_id_parse_failed",
+			"concern",
+			"adapter.providers.anthropic.oauth",
+			"component",
+			"adapter",
+			"subcomponent",
+			"anthropic_auth",
+			"profile",
+			m.profile.String(),
+			"err",
+			err,
+		)
+
+		return "", fmt.Errorf("parse Anthropic profile %s credentials: %w", m.profile, err)
+	}
+
+	return strings.TrimSpace(doc.AccountUUID), nil
 }
 
 // Token returns the current Claude access token from the authoritative local
@@ -432,6 +503,14 @@ func (m *AuthManager) readOptions() oauthcredentials.ReadOptions {
 	keychainService := strings.TrimSpace(m.oauthCfg.KeychainService)
 	if keychainService == "" {
 		keychainService = oauthcredentials.DefaultKeychainService
+		if m.configDirEnv != "" {
+			home, _ := os.UserHomeDir()
+			keychainService = oauthcredentials.KeychainServiceForConfigDir(
+				keychainService,
+				home,
+				m.configDirEnv,
+			)
+		}
 	}
 
 	return oauthcredentials.ReadOptions{
@@ -605,6 +684,8 @@ func selectAuthCredential(
 		message := missingCredentialMessage(profile)
 		if fallback != nil {
 			message = rejectedCredentialMessage(profile)
+		} else if hasInsufficientScopeCandidate(results) {
+			message = insufficientScopeMessage(profile)
 		}
 
 		return nil, &AuthCredentialError{
@@ -661,6 +742,36 @@ func expiredCredentialMessage(profile authprofile.ProfileID) string {
 	)
 }
 
+func hasInsufficientScopeCandidate(results []oauthcredentials.ReadResult) bool {
+	for i := range results {
+		candidate := &results[i]
+		if candidate.Err == nil && candidate.Tokens != nil &&
+			candidate.Metadata.AccessTokenPresent && !candidate.Metadata.HasInferenceScope {
+			return true
+		}
+	}
+
+	return false
+}
+
+func insufficientScopeMessage(profile authprofile.ProfileID) string {
+	if profile == "" || profile == authprofile.DefaultProfile {
+		return fmt.Sprintf(
+			"oauth_scope_insufficient: Claude OAuth token is missing required scope %q; "+
+				"run `claude auth login`",
+			oauthcredentials.InferenceScope,
+		)
+	}
+
+	return fmt.Sprintf(
+		"oauth_scope_insufficient: Claude OAuth token for profile %q is missing required scope %q; "+
+			"import credentials with `clyde auth anthropic import --profile %s`",
+		profile,
+		oauthcredentials.InferenceScope,
+		profile,
+	)
+}
+
 func bestAuthCandidate(
 	results []oauthcredentials.ReadResult,
 	selection loginSelection,
@@ -688,7 +799,7 @@ func bestAuthCandidate(
 
 func authCandidateUsable(candidate *oauthcredentials.ReadResult) bool {
 	return candidate != nil && candidate.Err == nil && candidate.Tokens != nil &&
-		candidate.Metadata.AccessTokenPresent
+		candidate.Metadata.AccessTokenPresent && candidate.Metadata.HasInferenceScope
 }
 
 func authCandidateBetter(
@@ -746,12 +857,13 @@ func authResultsSummary(results []oauthcredentials.ReadResult) []string {
 		values = append(
 			values,
 			fmt.Sprintf(
-				"%s:present=%t:access=%t:refresh=%t:expired=%t:fingerprint=%s:error=%s",
+				"%s:present=%t:access=%t:refresh=%t:expired=%t:inference_scope=%t:fingerprint=%s:error=%s",
 				result.Label(),
 				result.Present,
 				result.Metadata.AccessTokenPresent,
 				result.Metadata.RefreshTokenPresent,
 				result.Metadata.Expired,
+				result.Metadata.HasInferenceScope,
 				result.Metadata.Fingerprint,
 				parseError,
 			),
@@ -780,6 +892,7 @@ func authLog() *slog.Logger {
 var (
 	_ OAuthRefresher                 = (*AuthManager)(nil)
 	_ adapterprovider.AuthRefresher  = (*AuthManager)(nil)
+	_ authprofile.AccountIDSource    = (*AuthManager)(nil)
 	_ authprofile.TokenRejecter      = (*AuthManager)(nil)
 	_ authprofile.UsageLimitRecorder = (*AuthManager)(nil)
 )

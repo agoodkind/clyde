@@ -12,6 +12,7 @@ import (
 	"os/user"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -31,6 +32,9 @@ const (
 
 // DefaultKeychainService is the macOS service name Claude uses for OAuth tokens.
 const DefaultKeychainService = "Claude Code-credentials"
+
+// InferenceScope is the OAuth scope required to issue Claude inference requests.
+const InferenceScope = "user:inference"
 
 // Tokens is the claudeAiOauth credential payload written by Claude Code.
 type Tokens struct {
@@ -54,6 +58,21 @@ func (t *Tokens) Clone() *Tokens {
 	return &clone
 }
 
+// HasInferenceScope reports whether tokens are authorized for Claude inference.
+// A nil token returns false. Legacy payloads that omit scopes return true for
+// backward compatibility.
+func HasInferenceScope(tokens *Tokens) bool {
+	if tokens == nil {
+		return false
+	}
+
+	if len(tokens.Scopes) == 0 {
+		return true
+	}
+
+	return slices.Contains(tokens.Scopes, InferenceScope)
+}
+
 // Metadata is safe to log. It never contains token values.
 type Metadata struct {
 	AccessTokenPresent  bool     `json:"accessTokenPresent"`
@@ -61,6 +80,7 @@ type Metadata struct {
 	ExpiresAtPresent    bool     `json:"expiresAtPresent"`
 	ExpiresAt           int64    `json:"expiresAt"`
 	Expired             bool     `json:"expired"`
+	HasInferenceScope   bool     `json:"hasInferenceScope"`
 	Scopes              []string `json:"scopes,omitempty"`
 	Fingerprint         string   `json:"fingerprint,omitempty"`
 	FileMtime           int64    `json:"fileMtime,omitempty"`
@@ -104,14 +124,17 @@ type Store interface {
 
 type credentialsDocument struct {
 	ClaudeAIOauth *Tokens `json:"claudeAiOauth,omitempty"`
+	AccountUUID   string  `json:"accountUuid,omitempty"`
 }
 
 // Document is the Claude `.credentials.json` top-level shape: an object with a
-// single claudeAiOauth key holding the OAuth tokens. It is exported so callers
-// outside this package can round-trip the on-disk encoding through encoding/json
-// with the typed shape rather than hand-rolling the wrapper.
+// claudeAiOauth key holding the OAuth tokens and an optional accountUuid for
+// Clyde-managed named profiles. It is exported so callers outside this package
+// can round-trip the on-disk encoding through encoding/json with the typed
+// shape rather than hand-rolling the wrapper.
 type Document struct {
 	ClaudeAIOauth *Tokens `json:"claudeAiOauth,omitempty"`
+	AccountUUID   string  `json:"accountUuid,omitempty"`
 }
 
 // ReadCandidates reads every configured Claude OAuth credential source.
@@ -148,6 +171,7 @@ func readStore(ctx context.Context, store Store) ReadResult {
 				ExpiresAtPresent:    false,
 				ExpiresAt:           0,
 				Expired:             false,
+				HasInferenceScope:   false,
 				Scopes:              nil,
 				Fingerprint:         "",
 				FileMtime:           0,
@@ -180,6 +204,7 @@ func newMetadata(
 		ExpiresAtPresent:    false,
 		ExpiresAt:           0,
 		Expired:             false,
+		HasInferenceScope:   false,
 		Scopes:              nil,
 		Fingerprint:         "",
 	}
@@ -192,6 +217,7 @@ func newMetadata(
 	metadata.ExpiresAtPresent = tokens.ExpiresAt != 0
 	metadata.ExpiresAt = tokens.ExpiresAt
 	metadata.Expired = tokensExpiredAt(tokens, now)
+	metadata.HasInferenceScope = HasInferenceScope(tokens)
 	metadata.Scopes = append([]string(nil), tokens.Scopes...)
 	metadata.Fingerprint = Fingerprint(tokens)
 
@@ -238,6 +264,32 @@ func ResolveDirectory(home, configured string) string {
 	}
 
 	return filepath.Clean(configured)
+}
+
+// ResolveConfigFilePath returns the Claude config file path for configuredDir,
+// defaulting to ~/.claude.json when configuredDir is empty.
+func ResolveConfigFilePath(home, configuredDir string) string {
+	trimmed := strings.TrimSpace(configuredDir)
+	if trimmed == "" {
+		return filepath.Join(home, ".claude.json")
+	}
+
+	return filepath.Join(ResolveDirectory(home, trimmed), ".claude.json")
+}
+
+// KeychainServiceForConfigDir returns the macOS Keychain service name scoped to
+// configuredDir when non-empty, or baseService unchanged when empty.
+func KeychainServiceForConfigDir(baseService, home, configuredDir string) string {
+	service := strings.TrimSpace(baseService)
+	trimmedDir := strings.TrimSpace(configuredDir)
+	if service == "" || trimmedDir == "" {
+		return service
+	}
+
+	dir := ResolveDirectory(home, trimmedDir)
+	sum := sha256.Sum256([]byte(dir))
+
+	return service + "-" + hex.EncodeToString(sum[:])[:8]
 }
 
 func normalizeReadOptionsWithClock(options ReadOptions, nowFunc func() time.Time) ReadOptions {
@@ -346,6 +398,7 @@ func parseBlob(data []byte, now time.Time, fileMtime int64) (*Tokens, Metadata, 
 			ExpiresAtPresent:    false,
 			ExpiresAt:           0,
 			Expired:             false,
+			HasInferenceScope:   false,
 			Scopes:              nil,
 			Fingerprint:         "",
 		}, fmt.Errorf("unmarshal credentials: %w", err)
@@ -359,6 +412,7 @@ func parseBlob(data []byte, now time.Time, fileMtime int64) (*Tokens, Metadata, 
 			ExpiresAtPresent:    false,
 			ExpiresAt:           0,
 			Expired:             false,
+			HasInferenceScope:   false,
 			Scopes:              nil,
 			Fingerprint:         "",
 		}, nil

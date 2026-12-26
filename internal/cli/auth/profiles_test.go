@@ -114,6 +114,8 @@ func TestAnthropicProfilesCLI(t *testing.T) {
 		"import",
 		"--profile",
 		"work",
+		"--account-uuid",
+		"acct-work-uuid",
 		"--stdin",
 		"--output-format",
 		"json",
@@ -132,7 +134,8 @@ func TestAnthropicProfilesCLI(t *testing.T) {
 		t.Fatalf("decode import summary: %v", err)
 	}
 
-	if imported.Profile != "work" || imported.Source != "clyde:work" || !imported.HasRefreshToken {
+	if imported.Profile != "work" || imported.Source != "clyde:work" ||
+		imported.AccountID != "acct-work-uuid" || !imported.HasRefreshToken {
 		t.Fatalf("unexpected import summary: %+v", imported)
 	}
 
@@ -155,7 +158,8 @@ func TestAnthropicProfilesCLI(t *testing.T) {
 		t.Fatalf("decode status summary: %v", err)
 	}
 
-	if !status.Authenticated || status.Source != "clyde:work" || !status.HasRefreshToken {
+	if !status.Authenticated || status.Source != "clyde:work" ||
+		status.AccountID != "acct-work-uuid" || !status.HasRefreshToken {
 		t.Fatalf("unexpected status summary: %+v", status)
 	}
 
@@ -169,7 +173,8 @@ func TestAnthropicProfilesCLI(t *testing.T) {
 		t.Fatalf("decode list summary: %v", err)
 	}
 
-	if len(listed.Profiles) != 1 || listed.Profiles[0].Profile != "work" {
+	if len(listed.Profiles) != 1 || listed.Profiles[0].Profile != "work" ||
+		listed.Profiles[0].AccountID != "acct-work-uuid" {
 		t.Fatalf("unexpected list summary: %+v", listed)
 	}
 

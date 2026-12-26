@@ -6,9 +6,12 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"runtime"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -279,4 +282,198 @@ func TestAuthManagerClearsRejectionsAfterNewLogin(t *testing.T) {
 	if len(manager.states) != 0 {
 		t.Fatalf("rejected = %d entries, want 0 after a new login", len(manager.states))
 	}
+}
+
+func TestNewAuthManagerHonorsClaudeConfigDir(t *testing.T) {
+	homeDir := t.TempDir()
+	customDir := filepath.Join(t.TempDir(), "claude-custom")
+
+	if err := os.MkdirAll(filepath.Join(homeDir, ".claude"), 0o700); err != nil {
+		t.Fatalf("mkdir home .claude: %v", err)
+	}
+
+	if err := os.MkdirAll(customDir, 0o700); err != nil {
+		t.Fatalf("mkdir custom dir: %v", err)
+	}
+
+	writeCreds := func(dir, accessToken string) {
+		t.Helper()
+
+		encoded, err := json.Marshal(oauthcredentials.Document{
+			ClaudeAIOauth: liveTokens(accessToken, time.Hour),
+		})
+		if err != nil {
+			t.Fatalf("marshal credentials: %v", err)
+		}
+
+		if err := os.WriteFile(
+			filepath.Join(dir, ".credentials.json"),
+			encoded,
+			0o600,
+		); err != nil {
+			t.Fatalf("write .credentials.json: %v", err)
+		}
+	}
+
+	writeCreds(filepath.Join(homeDir, ".claude"), "access-home")
+	writeCreds(customDir, "access-custom")
+
+	if err := os.WriteFile(
+		filepath.Join(homeDir, ".claude.json"),
+		[]byte(`{"oauthAccount":{"accountUuid":"acct-home"}}`),
+		0o600,
+	); err != nil {
+		t.Fatalf("write home .claude.json: %v", err)
+	}
+
+	if err := os.WriteFile(
+		filepath.Join(customDir, ".claude.json"),
+		[]byte(`{"oauthAccount":{"accountUuid":"acct-custom"}}`),
+		0o600,
+	); err != nil {
+		t.Fatalf("write custom .claude.json: %v", err)
+	}
+
+	t.Setenv("HOME", homeDir)
+	t.Setenv("CLAUDE_CONFIG_DIR", customDir)
+
+	manager := NewAuthManager(config.AdapterOAuth{}, "")
+	manager.platform = "linux"
+
+	token, err := manager.Token(t.Context())
+	if err != nil {
+		t.Fatalf("Token err = %v", err)
+	}
+
+	if token != "access-custom" {
+		t.Fatalf("token = %q, want access-custom", token)
+	}
+
+	accountUUID, err := AccountUUIDFromClaudeConfig()
+	if err != nil {
+		t.Fatalf("AccountUUIDFromClaudeConfig err = %v", err)
+	}
+
+	if accountUUID != "acct-custom" {
+		t.Fatalf("accountUUID = %q, want acct-custom", accountUUID)
+	}
+
+	wantService := oauthcredentials.KeychainServiceForConfigDir(
+		oauthcredentials.DefaultKeychainService,
+		homeDir,
+		customDir,
+	)
+	gotService := manager.readOptions().KeychainService
+	if gotService != wantService {
+		t.Fatalf("readOptions().KeychainService = %q, want %q", gotService, wantService)
+	}
+
+	suffix, ok := strings.CutPrefix(gotService, oauthcredentials.DefaultKeychainService+"-")
+	if !ok || len(suffix) != 8 {
+		t.Fatalf("readOptions().KeychainService = %q, want -<8-hex> suffix", gotService)
+	}
+
+	overrideManager := NewAuthManager(
+		config.AdapterOAuth{KeychainService: "explicit-service"},
+		"",
+	)
+	if got := overrideManager.readOptions().KeychainService; got != "explicit-service" {
+		t.Fatalf("override KeychainService = %q, want explicit-service", got)
+	}
+}
+
+func TestAuthManagerRejectsMissingInferenceScope(t *testing.T) {
+	writeTokens := func(t *testing.T, dir string, tokens *oauthcredentials.Tokens) {
+		t.Helper()
+
+		encoded, err := json.Marshal(oauthcredentials.Document{ClaudeAIOauth: tokens})
+		if err != nil {
+			t.Fatalf("marshal credentials: %v", err)
+		}
+
+		if err := os.WriteFile(
+			filepath.Join(dir, ".credentials.json"),
+			encoded,
+			0o600,
+		); err != nil {
+			t.Fatalf("write .credentials.json: %v", err)
+		}
+	}
+
+	t.Run(
+		"missing user:inference returns AuthCredentialError",
+		func(t *testing.T) {
+			dir := t.TempDir()
+			tokens := liveTokens("access-profile-only", time.Hour)
+			tokens.Scopes = []string{"user:profile"}
+			writeTokens(t, dir, tokens)
+
+			manager := NewAuthManager(config.AdapterOAuth{}, dir)
+			manager.platform = "linux"
+
+			_, err := manager.Token(t.Context())
+			var credentialErr *AuthCredentialError
+			if !errors.As(err, &credentialErr) {
+				t.Fatalf("Token err = %v, want *AuthCredentialError", err)
+			}
+
+			if !strings.Contains(credentialErr.Message, "oauth_scope_insufficient") {
+				t.Fatalf(
+					"credentialErr.Message = %q, want oauth_scope_insufficient",
+					credentialErr.Message,
+				)
+			}
+
+			if !strings.Contains(credentialErr.Error(), "inference_scope=false") {
+				t.Fatalf(
+					"credentialErr.Error() = %q, want inference_scope=false",
+					credentialErr.Error(),
+				)
+			}
+		},
+	)
+
+	t.Run(
+		"with user:inference succeeds",
+		func(t *testing.T) {
+			dir := t.TempDir()
+			tokens := liveTokens("access-with-scope", time.Hour)
+			tokens.Scopes = []string{"user:profile", "user:inference"}
+			writeTokens(t, dir, tokens)
+
+			manager := NewAuthManager(config.AdapterOAuth{}, dir)
+			manager.platform = "linux"
+
+			got, err := manager.Token(t.Context())
+			if err != nil {
+				t.Fatalf("Token err = %v", err)
+			}
+
+			if got != "access-with-scope" {
+				t.Fatalf("token = %q, want access-with-scope", got)
+			}
+		},
+	)
+
+	t.Run(
+		"with empty scopes succeeds",
+		func(t *testing.T) {
+			dir := t.TempDir()
+			tokens := liveTokens("access-no-scopes", time.Hour)
+			tokens.Scopes = nil
+			writeTokens(t, dir, tokens)
+
+			manager := NewAuthManager(config.AdapterOAuth{}, dir)
+			manager.platform = "linux"
+
+			got, err := manager.Token(t.Context())
+			if err != nil {
+				t.Fatalf("Token err = %v", err)
+			}
+
+			if got != "access-no-scopes" {
+				t.Fatalf("token = %q, want access-no-scopes", got)
+			}
+		},
+	)
 }

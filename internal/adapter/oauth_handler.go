@@ -55,7 +55,7 @@ func (s *Server) buildAnthropicWire(
 			PromptCacheTTL:                  s.cfg.ClientIdentity.PromptCacheTTL,
 			PromptCacheScope:                s.cfg.ClientIdentity.PromptCacheScope,
 			ToolResultCacheReferenceEnabled: s.cfg.Anthropic.OAuth.ToolResultCacheReferenceEnabled,
-			Identity:                        s.anthropicIdentity(req),
+			Identity:                        s.anthropicIdentity(ctx, req),
 			InboundThinkingMaterialization: adapterrender.MaterializationStrategy(
 				s.cfg.Anthropic.Reasoning.ResolvedInboundThinking(),
 			),
@@ -82,20 +82,22 @@ func (s *Server) buildAnthropicWire(
 }
 
 // anthropicIdentity assembles the metadata.user_id payload claude-cli
-// emits. DeviceID is persisted across runs; AccountUUID is read from
-// claude-cli's ~/.claude.json (Anthropic OAuth tokens are opaque so
-// JWT extraction is not viable). SessionID prefers the inbound
-// metadata.cursorConversationId, falls back to req.User, then to a
-// per-daemon-process UUID so the field is never empty (claude-cli
-// always sends a non-empty session_id).
-func (s *Server) anthropicIdentity(req ChatRequest) anthropic.Identity {
+// emits. DeviceID is persisted across runs; AccountUUID is resolved
+// through the active Anthropic OAuth source for the request context
+// (per-profile for named profiles, or Claude config for default).
+// SessionID prefers the inbound metadata.cursorConversationId, falls
+// back to req.User, then to a per-daemon-process UUID so the field is
+// never empty (claude-cli always sends a non-empty session_id).
+func (s *Server) anthropicIdentity(ctx context.Context, req ChatRequest) anthropic.Identity {
 	id := anthropic.Identity{DeviceID: "", AccountUUID: "", SessionID: ""}
 	if dev, err := anthropic.DeviceID(); err == nil {
 		id.DeviceID = dev
 	}
 
-	if uuid, err := anthropic.AccountUUIDFromClaudeConfig(); err == nil && uuid != "" {
-		id.AccountUUID = uuid
+	if s.anthr != nil {
+		if accountUUID, err := s.anthr.AccountID(ctx); err == nil && accountUUID != "" {
+			id.AccountUUID = accountUUID
+		}
 	}
 
 	switch conversation := ingressContextForRequest(req).ConversationID; {
