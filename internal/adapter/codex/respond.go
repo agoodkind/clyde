@@ -25,6 +25,7 @@ func MergeEventsWithNativePatchRepresentation(
 		Content:          json.RawMessage(strconv.Quote(collected.Text)),
 		Name:             "",
 		ToolCalls:        nil,
+		FunctionCall:     nil,
 		ToolCallID:       "",
 		Reasoning:        "",
 		ReasoningContent: "",

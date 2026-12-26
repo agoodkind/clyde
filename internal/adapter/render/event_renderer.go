@@ -640,6 +640,7 @@ func (r *EventRenderer) renderText(text string) *adapteropenai.StreamChunk {
 		Reasoning:        "",
 		ReasoningContent: "",
 		ToolCalls:        nil,
+		FunctionCall:     nil,
 		Refusal:          "",
 	}
 	if !r.seenRole {
@@ -664,6 +665,7 @@ func (r *EventRenderer) renderRefusal(text string) *adapteropenai.StreamChunk {
 		Reasoning:        "",
 		ReasoningContent: "",
 		ToolCalls:        nil,
+		FunctionCall:     nil,
 	}
 	if !r.seenRole {
 		delta.Role = "assistant"
@@ -684,6 +686,7 @@ func (r *EventRenderer) renderToolCalls(
 
 	delta := adapteropenai.StreamDelta{
 		ToolCalls:        toolCalls,
+		FunctionCall:     nil,
 		Role:             "",
 		Content:          "",
 		Reasoning:        "",

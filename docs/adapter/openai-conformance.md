@@ -144,8 +144,10 @@ Request fields that Codex, Anthropic, and Antigravity handle differently (OpenAI
 | `store: true` | Rejected | Rejected | Rejected |
 | `service_tier` | Forwarded | Rejected unless `auto` or `default` | Rejected unless `auto` or `default` |
 | `tool_choice` | Rejected unless `auto` | Forwarded | Forwarded |
-| `function_call` | Rejected unless `auto` | Rejected unless `auto` | Rejected unless `auto` |
+| `function_call` with `functions` | Accepts `auto` | Translates legacy choices | Translates legacy choices in upstream mode |
 | `response_format` | Maps JSON formats to `text.format` | Forwarded | Forwarded |
+
+For legacy Chat requests, Clyde converts function definitions and earlier results to tools. Clyde returns a single `function_call` in messages and streaming deltas. A response with multiple calls cannot use this format.
 
 ## Listener differences
 

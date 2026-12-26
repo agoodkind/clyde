@@ -220,6 +220,7 @@ func (r *EventRenderer) logRender(ev Event, ch adapteropenai.StreamChunk) {
 		Reasoning:        "",
 		ReasoningContent: "",
 		ToolCalls:        nil,
+		FunctionCall:     nil,
 		Refusal:          "",
 	}
 	if len(ch.Choices) > 0 {

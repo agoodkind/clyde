@@ -121,6 +121,7 @@ func legacyChatRequest(legacy adapteropenai.CompletionRequest, prompt string) Ch
 			Content:          json.RawMessage(strconv.Quote(prompt)),
 			Name:             "",
 			ToolCalls:        nil,
+			FunctionCall:     nil,
 			ToolCallID:       "",
 			Reasoning:        "",
 			ReasoningContent: "",

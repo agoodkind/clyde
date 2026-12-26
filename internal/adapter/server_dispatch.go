@@ -358,7 +358,7 @@ func (s *Server) handleChat(ctx context.Context, hctx *handlerCtx) (err error) {
 	defer s.completeChatLogRecorder(ctx, recorder)
 	discovery := DiscoverRequest(body)
 
-	req, err := s.prepareChatRequest(ctx, corr, reqID, body, len(body), recorder)
+	ctx, req, err := s.prepareChatRequest(ctx, corr, reqID, body, len(body), recorder)
 	if err != nil {
 		return err
 	}
@@ -682,7 +682,7 @@ func (s *Server) prepareChatRequest(
 	body []byte,
 	bodyBytes int,
 	recorder *logevent.Recorder,
-) (ChatRequest, error) {
+) (context.Context, ChatRequest, error) {
 	var req ChatRequest
 	var parseErr error
 	family := ingresscontract.IngressFamily(ingressLabelFromContext(ctx))
@@ -696,8 +696,9 @@ func (s *Server) prepareChatRequest(
 	if parseErr != nil {
 		recorder.EmitError(ctx, "invalid_json", parseErr.Error())
 		s.logChatParseFailed(ctx, corr, reqID, bodyBytes, parseErr)
+		failure := adapterErrInvalidJSON("invalid JSON: "+parseErr.Error(), parseErr)
 
-		return ChatRequest{}, adapterErrInvalidJSON("invalid JSON: "+parseErr.Error(), parseErr)
+		return ctx, ChatRequest{}, failure
 	}
 
 	if !listenerFollowsDocumentedContract(ctx) {
@@ -706,17 +707,19 @@ func (s *Server) prepareChatRequest(
 
 	if normErr := normalizeRequestMessages(&req); normErr != nil {
 		recorder.EmitError(ctx, "message_normalization_failed", normErr.Error())
-		return ChatRequest{}, normErr
+		return ctx, ChatRequest{}, normErr
 	}
 
 	if len(req.Messages) == 0 {
 		s.logMessagesRequired(ctx, corr, reqID, req)
 		recorder.EmitError(ctx, "messages_required", "messages is required")
 
-		return ChatRequest{}, adapterErrInvalidRequest("messages is required", nil)
+		return ctx, ChatRequest{}, adapterErrInvalidRequest("messages is required", nil)
 	}
 
-	return req, nil
+	ctx, err := normalizeFunctions(ctx, &req)
+
+	return ctx, req, err
 }
 
 // logChatParseFailed records a body that did not parse as JSON.
@@ -893,6 +896,7 @@ func appendInputMessage(
 			Content:          content,
 			Name:             "",
 			ToolCalls:        nil,
+			FunctionCall:     nil,
 			ToolCallID:       "",
 			Reasoning:        "",
 			ReasoningContent: "",

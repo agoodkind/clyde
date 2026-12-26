@@ -62,6 +62,7 @@ func MergeCollectedEvents(
 		Content:          jsonRawQuoted(outText),
 		Name:             "",
 		ToolCalls:        nil,
+		FunctionCall:     nil,
 		ToolCallID:       "",
 		Reasoning:        "",
 		ReasoningContent: "",

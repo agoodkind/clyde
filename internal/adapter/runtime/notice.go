@@ -558,6 +558,7 @@ func OpenAINoticeChunk(
 		Reasoning:        "",
 		ReasoningContent: "",
 		ToolCalls:        nil,
+		FunctionCall:     nil,
 		Refusal:          "",
 	}
 	if includeRole {

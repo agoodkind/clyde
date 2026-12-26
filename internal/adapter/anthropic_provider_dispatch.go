@@ -93,7 +93,7 @@ func (s *Server) dispatchAnthropicProviderCollect(
 		finalResponse, _ = adapterruntime.AppendUsageNoticesToResponse(ctx, finalResponse, notices)
 	}
 
-	respBody, err := adapteropenai.MarshalDocumentedChatResponse(finalResponse)
+	respBody, err := marshalChat(ctx, finalResponse)
 	if err != nil {
 		s.log.WarnContext(
 			ctx,
