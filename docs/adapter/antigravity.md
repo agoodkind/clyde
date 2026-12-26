@@ -132,6 +132,12 @@ conversation. The match survives a daemon restart.
 
 Clyde keeps reasoning from another provider as plain text.
 
+When Code Assist blocks a prompt, Clyde returns the provider's refusal
+message or the block reason. Chat Completions reports `content_filter`.
+Responses reports `incomplete` with the same reason. If Code Assist reports
+a malformed or unexpected tool call, Clyde returns a provider error and
+withholds the call.
+
 Clyde sets `include_thoughts` under `[adapter.antigravity.reasoning]` to
 `true` by default so Code Assist returns plaintext thought parts for OpenAI
 chat and Responses endpoints. Set `include_thoughts = false` to omit
