@@ -74,6 +74,7 @@ func (s *Server) emitRequestStarted(
 	if req != nil {
 		backend = req.Provider.String()
 		s.providerRegistry.ReleaseOtherRoutes(
+			ctx,
 			req.Provider,
 			cmp.Or(
 				strings.TrimSpace(req.Cursor.ConversationID),

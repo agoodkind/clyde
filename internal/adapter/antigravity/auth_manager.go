@@ -1,6 +1,7 @@
 package antigravity
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -140,6 +141,7 @@ func NewAuthManager(source CredentialSource, options AuthManagerOptions) *AuthMa
 			RefreshToken: "",
 			ExpiresAt:    time.Time{},
 			Fingerprint:  "",
+			LoginID:      "",
 		},
 		snapshot: "",
 	}
@@ -154,7 +156,7 @@ func NewAuthManager(source CredentialSource, options AuthManagerOptions) *AuthMa
 //   - access token: current cached token or freshly refreshed bearer token.
 //   - error: credential source read failure or OAuth refresh failure.
 func (m *AuthManager) Token(ctx context.Context) (string, error) {
-	token, _, err := m.tokenForProject(ctx)
+	token, _, err := m.AccountToken(ctx)
 
 	return token, err
 }
@@ -184,13 +186,25 @@ func (m *AuthManager) ForceRefresh(ctx context.Context) (string, error) {
 	return m.refresh(ctx, credential)
 }
 
-func (m *AuthManager) tokenForProject(ctx context.Context) (string, string, error) {
+// AccountToken reads the token and its login identity under the same lock.
+//
+// Results:
+//   - token: the current access token after any necessary refresh.
+//   - login: the account digest from the credential source.
+//   - error: credential lookup or token refresh failure.
+func (m *AuthManager) AccountToken(ctx context.Context) (string, string, error) {
+	credentials, err := m.authorize(ctx)
+
+	return credentials.token, credentials.login, err
+}
+
+func (m *AuthManager) authorize(ctx context.Context) (authorizedLogin, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
 	credential, err := m.readCredential(ctx)
 	if err != nil {
-		return "", "", err
+		return authorizedLogin{}, err
 	}
 
 	if m.snapshot != credential.Fingerprint {
@@ -198,13 +212,18 @@ func (m *AuthManager) tokenForProject(ctx context.Context) (string, string, erro
 		m.snapshot = credential.Fingerprint
 	}
 
+	authorization := authorizedLogin{
+		token:       m.cached.AccessToken,
+		fingerprint: m.snapshot,
+		login:       cmp.Or(credential.LoginID, m.snapshot),
+	}
 	if m.cached.AccessToken != "" && m.cached.ExpiresAt.After(m.now().Add(refreshSafetyWindow)) {
-		return m.cached.AccessToken, m.snapshot, nil
+		return authorization, nil
 	}
 
-	token, err := m.refresh(ctx, credential)
+	authorization.token, err = m.refresh(ctx, credential)
 
-	return token, m.snapshot, err
+	return authorization, err
 }
 
 func (m *AuthManager) readCredential(ctx context.Context) (Credential, error) {
@@ -231,6 +250,7 @@ func (m *AuthManager) readCredential(ctx context.Context) (Credential, error) {
 				RefreshToken: "",
 				ExpiresAt:    time.Time{},
 				Fingerprint:  "",
+				LoginID:      "",
 			}, &AuthRefreshError{
 				Permanent: true,
 				Code:      "credentials_unavailable",
@@ -243,6 +263,7 @@ func (m *AuthManager) readCredential(ctx context.Context) (Credential, error) {
 			RefreshToken: "",
 			ExpiresAt:    time.Time{},
 			Fingerprint:  "",
+			LoginID:      "",
 		}, wrapped
 	}
 

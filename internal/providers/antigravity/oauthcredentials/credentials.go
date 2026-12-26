@@ -225,7 +225,25 @@ func (s *Source) Read(ctx context.Context) (antigravity.Credential, error) {
 		RefreshToken: document.Token.RefreshToken,
 		ExpiresAt:    document.Token.Expiry,
 		Fingerprint:  Fingerprint(source, *document),
+		LoginID:      loginID(source, *document),
 	}, nil
+}
+
+// The document fingerprint detects edits to the stored token. A separate
+// login identifier lets the adapter recognize the account after a renewal.
+func loginID(source string, document Document) string {
+	identity := strings.ToLower(strings.TrimSpace(document.Email))
+	if identity == "" {
+		identity = document.Token.RefreshToken
+	}
+
+	if identity == "" {
+		return Fingerprint(source, document)
+	}
+
+	digest := sha256.Sum256([]byte(source + "\x00" + document.ClientIDSHA256 + "\x00" + identity))
+
+	return hex.EncodeToString(digest[:])
 }
 
 // ReadCandidates queries stores in order until one returns a document or fails.

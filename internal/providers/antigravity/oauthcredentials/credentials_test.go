@@ -47,6 +47,21 @@ func TestCredentialFileReadsAntigravityDocument(t *testing.T) {
 	if reloaded.Fingerprint == credential.Fingerprint {
 		t.Fatal("fingerprint did not change after the token changed")
 	}
+
+	if credential.LoginID == "" || credential.LoginID != reloaded.LoginID {
+		t.Fatal("access token renewal changed the login identity")
+	}
+
+	updated = strings.Replace(updated, "fixture-refresh", "another-login", 1)
+	writeTestToken(t, filepath.Dir(path), updated)
+	other, err := source.Read(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if other.LoginID == credential.LoginID {
+		t.Fatal("different logins have the same identity")
+	}
 }
 
 func TestKeychainExit44FallsBackToCredentialFile(t *testing.T) {

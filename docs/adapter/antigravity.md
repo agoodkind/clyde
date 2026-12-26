@@ -186,11 +186,15 @@ Clyde skips a ping more than 15 seconds late. It schedules another only
 if the ping reports more cached than uncached prompt tokens and the
 provider allows another ping.
 
-A newer turn for the same chat and account replaces the previous timer.
-When the chat switches providers, Clyde stops the timer if Code Assist
-enables `claude-keepalive-stop-on-close`. Ending one HTTP response does
-not close the chat. A failed generation, a failed ping, a change of
-credentials, or a daemon restart ends the pending work.
+A newer turn for the same chat and login profile replaces the previous timer.
+Clyde keeps the timer when OAuth renews an access token for the same login.
+Changing accounts stops pending pings for that profile. Separate profiles can
+use the same chat identifier without canceling each other's pings.
+When the chat switches providers, Clyde checks the timers for each Antigravity
+profile configured on that listener, including fallback profiles. Clyde stops
+each timer for which Code Assist enables `claude-keepalive-stop-on-close`.
+Ending one HTTP response does not close the chat. A failed generation, a failed
+ping, or a daemon restart ends the pending work.
 
 ## Local CLI transport (`agy acp`)
 

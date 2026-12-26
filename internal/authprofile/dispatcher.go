@@ -377,6 +377,33 @@ type ScopedAuth struct {
 	provider   ProviderKey
 }
 
+// Profile resolves the request's login without reading its credentials.
+//
+// Results:
+//   - profile: the selected login, including a failover override.
+//   - error: the listener does not expose this provider.
+func (auth *ScopedAuth) Profile(ctx context.Context) (ProfileID, error) {
+	if auth == nil {
+		return "", ErrProviderLoaderMissing
+	}
+
+	return auth.dispatcher.ResolveProfile(ctx, auth.provider)
+}
+
+// Profiles returns the login profiles configured for the request's listener.
+// The list includes fallback profiles from the listener configuration.
+//
+// Results:
+//   - profiles: login profiles in their configured order.
+//   - error: the provider has no loader or the listener omits the provider.
+func (auth *ScopedAuth) Profiles(ctx context.Context) ([]ProfileID, error) {
+	if auth == nil {
+		return nil, ErrProviderLoaderMissing
+	}
+
+	return auth.dispatcher.ResolveProfiles(ctx, auth.provider)
+}
+
 // Token returns the bearer token for the request's resolved login profile.
 //
 // Custom listener ports that omit the provider fail with

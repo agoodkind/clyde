@@ -314,7 +314,7 @@ func TestKeepAliveRouteChange(t *testing.T) {
 							t.Fatal(err)
 						}
 
-						registry.ReleaseOtherRoutes(resolver.ProviderCodex, "chat")
+						registry.ReleaseOtherRoutes(t.Context(), resolver.ProviderCodex, "chat")
 						<-time.After(keepAliveInterval)
 						synctest.Wait()
 						if calls.Load() != tc.want {

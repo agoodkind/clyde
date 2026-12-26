@@ -1,6 +1,7 @@
 package provider
 
 import (
+	"context"
 	"sync"
 
 	adapterresolver "goodkind.io/clyde/internal/adapter/resolver"
@@ -76,12 +77,18 @@ func (r *Registry) IDs() []adapterresolver.ProviderID {
 //
 // Example:
 //   - A chat switches providers while the previous provider still has a timer.
-func (r *Registry) ReleaseOtherRoutes(current adapterresolver.ProviderID, chat string) {
+func (r *Registry) ReleaseOtherRoutes(
+	ctx context.Context,
+	current adapterresolver.ProviderID,
+	chat string,
+) {
 	if chat == "" || r == nil {
 		return
 	}
 
-	type listener interface{ LeaveChat(chat string) }
+	type listener interface {
+		LeaveChat(ctx context.Context, chat string)
+	}
 	var listeners []listener
 	r.mu.RLock()
 
@@ -94,6 +101,6 @@ func (r *Registry) ReleaseOtherRoutes(current adapterresolver.ProviderID, chat s
 	r.mu.RUnlock()
 
 	for _, target := range listeners {
-		target.LeaveChat(chat)
+		target.LeaveChat(ctx, chat)
 	}
 }

@@ -295,6 +295,7 @@ func (p *Provider) projectRequest(
 			RefreshToken: "",
 			ExpiresAt:    time.Time{},
 			Fingerprint:  fingerprint,
+			LoginID:      "",
 		},
 	)
 	if err != nil {
