@@ -69,3 +69,31 @@ func (r *Registry) IDs() []adapterresolver.ProviderID {
 
 	return out
 }
+
+// ReleaseOtherRoutes tells providers when a chat uses another backend.
+//
+// A provider can release work that should end when the chat changes routes.
+//
+// Example:
+//   - A chat switches providers while the previous provider still has a timer.
+func (r *Registry) ReleaseOtherRoutes(current adapterresolver.ProviderID, chat string) {
+	if chat == "" || r == nil {
+		return
+	}
+
+	type listener interface{ LeaveChat(chat string) }
+	var listeners []listener
+	r.mu.RLock()
+
+	for id, backend := range r.providers {
+		if target, ok := backend.(listener); ok && id != current {
+			listeners = append(listeners, target)
+		}
+	}
+
+	r.mu.RUnlock()
+
+	for _, target := range listeners {
+		target.LeaveChat(chat)
+	}
+}

@@ -103,10 +103,11 @@ func (p *Provider) ensureSessionStartup(
 		fetchUserInfoPath,
 		retrieveUserQuotaSummaryPath,
 		fetchAdminControlsPath,
-		listExperimentsPath,
 	} {
 		p.ensureCachedProjectCall(ctx, token, fingerprint, path)
 	}
+
+	p.accountExperiments(ctx, token, fingerprint)
 
 	if p.aicodeBaseURL != "" {
 		for _, path := range []string{fetchConfigPath, fetchLicensesPath} {

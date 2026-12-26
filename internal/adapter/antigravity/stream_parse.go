@@ -68,13 +68,53 @@ func ReadStream(
 	body io.Reader,
 	writer provider.EventWriter,
 ) (provider.Result, error) {
+	return readGeneration(ctx, body, writer, nil)
+}
+
+func readGeneration(
+	ctx context.Context,
+	body io.Reader,
+	writer provider.EventWriter,
+	turn *keepAliveTurn,
+) (provider.Result, error) {
 	var state streamTranslator
+	err := scanStream(
+		ctx,
+		body,
+		func(chunk streamChunk) (bool, error) {
+			if turn != nil && hasPromptUsage(chunk.Response.Usage) {
+				turn.promptRead()
+			}
+
+			return false, state.translate(ctx, chunk, writer)
+		},
+	)
+	if err != nil {
+		return state.result, err
+	}
+
+	if state.result.FinishReason == "" {
+		state.result.FinishReason = finishreason.FromGemini("")
+	}
+
+	if turn != nil {
+		turn.succeeded = true
+	}
+
+	return state.result, nil
+}
+
+func hasPromptUsage(usage *streamUsage) bool {
+	return usage != nil && (usage.Prompt > 0 || usage.Cached > 0)
+}
+
+func scanStream(ctx context.Context, body io.Reader, visit func(streamChunk) (bool, error)) error {
 	scanner := bufio.NewScanner(body)
 	scanner.Buffer(make([]byte, initialStreamLineBytes), maxStreamLineBytes)
 
 	for {
 		if err := ctx.Err(); err != nil {
-			return state.result, geminiStreamError(ctx, "read", err)
+			return geminiStreamError(ctx, "read", err)
 		}
 
 		if !scanner.Scan() {
@@ -89,27 +129,27 @@ func ReadStream(
 
 		var chunk streamChunk
 		if err := json.Unmarshal(data, &chunk); err != nil {
-			return state.result, geminiStreamError(ctx, "decode", err)
+			return geminiStreamError(ctx, "decode", err)
 		}
 
 		if chunk.Response == nil {
-			return state.result, errMissingResponse
+			return errMissingResponse
 		}
 
-		if err := state.translate(ctx, chunk, writer); err != nil {
-			return state.result, err
+		if done, err := visit(chunk); done || err != nil {
+			return err
 		}
 	}
 
 	if err := scanner.Err(); err != nil {
-		return state.result, geminiStreamError(ctx, "scan", err)
+		return geminiStreamError(ctx, "scan", err)
 	}
 
-	if state.result.FinishReason == "" {
-		state.result.FinishReason = finishreason.FromGemini("")
+	if err := ctx.Err(); err != nil {
+		return geminiStreamError(ctx, "read", err)
 	}
 
-	return state.result, nil
+	return nil
 }
 
 func geminiStreamError(ctx context.Context, operation string, err error) error {

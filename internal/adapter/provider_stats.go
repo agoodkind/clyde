@@ -1,11 +1,13 @@
 package adapter
 
 import (
+	"cmp"
 	"context"
 	"strings"
 
 	adapterresolver "goodkind.io/clyde/internal/adapter/resolver"
 	adapterruntime "goodkind.io/clyde/internal/adapter/runtime"
+	"goodkind.io/clyde/internal/clydeingress"
 	"goodkind.io/gklog/correlation"
 )
 
@@ -71,6 +73,14 @@ func (s *Server) emitRequestStarted(
 	backend := ""
 	if req != nil {
 		backend = req.Provider.String()
+		s.providerRegistry.ReleaseOtherRoutes(
+			req.Provider,
+			cmp.Or(
+				strings.TrimSpace(req.Cursor.ConversationID),
+				clydeingress.ChatKey(req.Correlation),
+				clydeingress.ChatKey(correlation.FromContext(ctx)),
+			),
+		)
 	}
 
 	adapterruntime.LogStarted(

@@ -44,6 +44,7 @@ type CodeAssistLabels struct {
 	LastExecutionID        string `json:"last_execution_id,omitempty"`
 	LastStepIndex          string `json:"last_step_index,omitempty"`
 	RequestID              string `json:"request_id,omitempty"`
+	PromptCacheKeepAlive   string `json:"prompt_cache_keep_alive,omitempty"`
 	ModelEnum              string `json:"model_enum,omitempty"`
 	TrajectorySource       string `json:"trajectory_source,omitempty"`
 	UsedClaude             string `json:"used_claude,omitempty"`

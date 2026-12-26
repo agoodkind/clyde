@@ -131,6 +131,31 @@ Clyde sets `include_thoughts` under `[adapter.antigravity.reasoning]` to
 chat and Responses endpoints. Set `include_thoughts = false` to omit
 plaintext thought text.
 
+## Prompt cache keepalives
+
+In `upstream` mode, Clyde can send background requests to keep a chat's
+prompt in the Code Assist cache. Each ping requests one output token.
+Clyde excludes the reply and its token counts from the client response.
+In `cli` mode, only `agy` controls keepalives.
+
+Clyde needs a chat identifier and the provider's settings for the account
+and model. Code Assist must enable `enable-prompt-cache-keep-alive` and
+set a positive `prompt_cache_keep_alive_max_pings`. If a lookup fails,
+Clyde skips keepalives and continues the original request.
+
+The first ping runs 4 minutes and 30 seconds after Code Assist reports
+prompt usage, even if the answer is still streaming. If a successful
+stream omits prompt usage, Clyde measures from the request start.
+Clyde skips a ping more than 15 seconds late. It schedules another only
+if the ping reports more cached than uncached prompt tokens and the
+provider allows another ping.
+
+A newer turn for the same chat and account replaces the previous timer.
+When the chat switches providers, Clyde stops the timer if Code Assist
+enables `claude-keepalive-stop-on-close`. Ending one HTTP response does
+not close the chat. A failed generation, a failed ping, a change of
+credentials, or a daemon restart ends the pending work.
+
 ## Local CLI transport (`agy acp`)
 
 Set `transport = "cli"` under `[adapter.antigravity]` to run Antigravity

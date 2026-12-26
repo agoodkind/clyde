@@ -33,7 +33,7 @@ func newAntigravityFailoverServer(
 ) (*Server, *authprofile.Dispatcher) {
 	t.Helper()
 
-	wire := newLoopbackHTTPServer(t, upstream)
+	wire := newAntigravityTestUpstream(t, upstream)
 
 	dispatcher, err := authprofile.NewDispatcher(authprofile.DispatcherOptions{
 		Loaders: map[authprofile.ProviderKey]authprofile.ProfileLoader{

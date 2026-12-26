@@ -20,6 +20,7 @@ import (
 	"goodkind.io/clyde/internal/authprofile"
 	"goodkind.io/clyde/internal/clock"
 	"goodkind.io/clyde/internal/clydeingress"
+	"goodkind.io/clyde/internal/livetrack"
 	"goodkind.io/clyde/internal/mitm/capture"
 )
 
@@ -64,7 +65,8 @@ type Provider struct {
 	now                func() time.Time
 	includeThoughts    bool
 	usage              quota.Cache
-	modelEnums         modelEnumCache
+	experiments        *experimentCache
+	keepAlives         *keepAliveManager
 	lifecycle          userInfoCache
 	aicodeBaseURL      string
 	systemPromptPrefix string
@@ -77,6 +79,7 @@ var _ provider.Provider = (*Provider)(nil)
 // ProviderOption configures an optional Antigravity dependency.
 type ProviderOption struct {
 	capture *capture.Store
+	group   *livetrack.Group
 }
 
 // WithCaptureStore enables generation HTTP capture when the store records.
@@ -86,7 +89,17 @@ type ProviderOption struct {
 // Results:
 //   - option: attaches the capture store to the Antigravity HTTP client.
 func WithCaptureStore(store *capture.Store) ProviderOption {
-	return ProviderOption{capture: store}
+	return ProviderOption{capture: store, group: nil}
+}
+
+// WithKeepAlives binds prompt cache timers to the adapter lifecycle.
+//
+// The group cancels active pings before the adapter drains its requests.
+//
+// Results:
+//   - option: enables provider-controlled keepalives until shutdown.
+func WithKeepAlives(group *livetrack.Group) ProviderOption {
+	return ProviderOption{capture: nil, group: group}
 }
 
 // NewProvider constructs the Antigravity adapter backend.
@@ -104,9 +117,16 @@ func NewProvider(deps provider.Deps, options ...ProviderOption) (*Provider, erro
 
 	settings := deps.Config.Antigravity
 	var captureStore *capture.Store
+	var keepAlives *keepAliveManager
 
 	for _, option := range options {
-		captureStore = option.capture
+		if option.capture != nil {
+			captureStore = option.capture
+		}
+
+		if option.group != nil {
+			keepAlives = newKeepAliveManager(option.group)
+		}
 	}
 
 	client, err := NewClient(ClientOptions{
@@ -151,12 +171,8 @@ func NewProvider(deps provider.Deps, options ...ProviderOption) (*Provider, erro
 		now:               now,
 		includeThoughts:   settings.Reasoning.ResolvedIncludeThoughts(),
 		usage:             quota.Cache{},
-		modelEnums: modelEnumCache{
-			mu:        sync.Mutex{},
-			enums:     nil,
-			fetchedAt: time.Time{},
-			failedAt:  time.Time{},
-		},
+		experiments:       new(experimentCache),
+		keepAlives:        keepAlives,
 		lifecycle: userInfoCache{
 			mu:      sync.Mutex{},
 			fetched: nil,
@@ -231,15 +247,7 @@ func (p *Provider) Execute(
 		return result, err
 	}
 
-	project, err := p.projects.Project(
-		ctx,
-		Credential{
-			AccessToken:  token,
-			RefreshToken: "",
-			ExpiresAt:    time.Time{},
-			Fingerprint:  fingerprint,
-		},
-	)
+	project, err := p.generationProject(ctx, token, fingerprint)
 	if err != nil {
 		return result, err
 	}
@@ -247,6 +255,11 @@ func (p *Provider) Execute(
 	conversationID := strings.TrimSpace(request.Cursor.ConversationID)
 	if conversationID == "" {
 		conversationID = clydeingress.ChatKey(request.Correlation)
+	}
+
+	turn := p.keepAlives.begin(conversationID, fingerprint)
+	if turn != nil {
+		defer turn.finish()
 	}
 
 	if conversationID == "" {
@@ -289,6 +302,10 @@ func (p *Provider) Execute(
 		return result, err
 	}
 
+	if turn != nil {
+		turn.prepare(ctx, p, envelope, token)
+	}
+
 	response, err := p.openStream(ctx, token, envelope, headers)
 	if err != nil {
 		return result, err
@@ -300,10 +317,26 @@ func (p *Provider) Execute(
 		streamWriter = toolMapper.newEventWriter(writer)
 	}
 
-	streamResult, err := ReadStream(ctx, response.Body, streamWriter)
+	streamResult, err := readGeneration(ctx, response.Body, streamWriter, turn)
 	toolMapper.restoreResult(&streamResult)
 
 	return streamResult, err
+}
+
+func (p *Provider) generationProject(
+	ctx context.Context,
+	token string,
+	fingerprint string,
+) (string, error) {
+	return p.projects.Project(
+		ctx,
+		Credential{
+			AccessToken:  token,
+			RefreshToken: "",
+			ExpiresAt:    time.Time{},
+			Fingerprint:  fingerprint,
+		},
+	)
 }
 
 func (p *Provider) openStream(
@@ -505,6 +538,7 @@ func buildLabelsFromIdentity(
 		UsedClaude:             usedClaude,
 		UsedClaudeConservative: usedClaude,
 		UsedNonGeminiModel:     usedNonGemini,
+		PromptCacheKeepAlive:   "",
 	}
 }
 

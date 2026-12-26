@@ -8,14 +8,12 @@ import (
 	"log/slog"
 	"slices"
 	"strings"
-	"sync"
 	"time"
 )
 
 const (
-	availableModelsPath   = "/v1internal:fetchAvailableModels"
-	modelEnumCacheTTL     = 15 * time.Minute
-	modelEnumRetryBackoff = time.Minute
+	availableModelsPath = "/v1internal:fetchAvailableModels"
+	modelEnumCacheTTL   = 15 * time.Minute
 )
 
 var errMissingModels = errors.New("model response from Code Assist did not include a catalog")
@@ -25,45 +23,22 @@ type availableModelsResponse struct {
 }
 
 type availableModel struct {
-	Model string `json:"model"`
+	Model                 string           `json:"model"`
+	ModelExperiments      modelExperiments `json:"modelExperiments"`
+	IgnoreExperimentNames []string         `json:"ignoreExperimentNames"`
 }
 
-type modelEnumCache struct {
-	mu        sync.Mutex
-	enums     map[string]string
-	fetchedAt time.Time
-	failedAt  time.Time
-}
-
-func (cache *modelEnumCache) lookup(model string, now time.Time) (string, bool) {
-	cache.mu.Lock()
-	defer cache.mu.Unlock()
-
-	if !cache.fetchedAt.IsZero() && now.Sub(cache.fetchedAt) < modelEnumCacheTTL {
-		return cache.enums[model], true
+func (p *Provider) modelCatalog(
+	ctx context.Context,
+	token string,
+	fingerprint string,
+	maxAge time.Duration,
+) (map[string]availableModel, error) {
+	fetch := func() (map[string]availableModel, error) {
+		return p.fetchAvailableModels(ctx, token, fingerprint)
 	}
 
-	if !cache.failedAt.IsZero() && now.Sub(cache.failedAt) < modelEnumRetryBackoff {
-		return cache.enums[model], true
-	}
-
-	return "", false
-}
-
-func (cache *modelEnumCache) store(enums map[string]string, now time.Time) {
-	cache.mu.Lock()
-	defer cache.mu.Unlock()
-
-	cache.enums = enums
-	cache.fetchedAt = now
-	cache.failedAt = time.Time{}
-}
-
-func (cache *modelEnumCache) recordFailure(now time.Time) {
-	cache.mu.Lock()
-	defer cache.mu.Unlock()
-
-	cache.failedAt = now
+	return p.experiments.models.load(ctx, fingerprint, p.now(), maxAge, fetch)
 }
 
 // AvailableModels lists the account's wire model IDs from Code Assist.
@@ -77,27 +52,17 @@ func (p *Provider) AvailableModels(ctx context.Context) ([]string, error) {
 		return nil, err
 	}
 
-	models, err := p.fetchAvailableModels(ctx, token, fingerprint)
+	models, err := p.modelCatalog(ctx, token, fingerprint, 0)
 	if err != nil {
 		return nil, err
 	}
 
 	ids := make([]string, 0, len(models))
-	enums := make(map[string]string, len(models))
 
-	for id, entry := range models {
-		trimmedID := strings.TrimSpace(id)
-		if trimmedID == "" {
-			continue
-		}
-
-		ids = append(ids, trimmedID)
-		if trimmedEnum := strings.TrimSpace(entry.Model); trimmedEnum != "" {
-			enums[trimmedID] = trimmedEnum
-		}
+	for id := range models {
+		ids = append(ids, id)
 	}
 
-	p.modelEnums.store(enums, p.now())
 	slices.Sort(ids)
 
 	return ids, nil
@@ -126,7 +91,15 @@ func (p *Provider) fetchAvailableModels(
 		return nil, errMissingModels
 	}
 
-	return result.Models, nil
+	models := make(map[string]availableModel, len(result.Models))
+
+	for id, entry := range result.Models {
+		if trimmed := strings.TrimSpace(id); trimmed != "" {
+			models[trimmed] = entry
+		}
+	}
+
+	return models, nil
 }
 
 func (p *Provider) resolveModelEnum(
@@ -145,28 +118,10 @@ func (p *Provider) resolveModelEnum(
 		return fromBaseline
 	}
 
-	now := p.now()
-	if cached, hit := p.modelEnums.lookup(trimmed, now); hit {
-		return cached
-	}
-
-	models, err := p.fetchAvailableModels(ctx, token, fingerprint)
+	models, err := p.modelCatalog(ctx, token, fingerprint, modelEnumCacheTTL)
 	if err != nil {
-		p.modelEnums.recordFailure(now)
-
 		return ""
 	}
 
-	enums := make(map[string]string, len(models))
-	for id, entry := range models {
-		trimmedID := strings.TrimSpace(id)
-		trimmedEnum := strings.TrimSpace(entry.Model)
-		if trimmedID != "" && trimmedEnum != "" {
-			enums[trimmedID] = trimmedEnum
-		}
-	}
-
-	p.modelEnums.store(enums, now)
-
-	return enums[trimmed]
+	return strings.TrimSpace(models[trimmed].Model)
 }
