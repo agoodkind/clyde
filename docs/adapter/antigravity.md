@@ -219,6 +219,11 @@ resumes the parked MCP call when the next turn supplies the tool result. If
 Clyde reloads while a tool call is parked, the new generation opens a fresh
 ACP session and replays the conversation history.
 
+Clyde opens a new session when the caller changes the tool declarations,
+system or developer instructions, or workspace directory. It sends the
+history from that request once, including any pending tool results. A
+change to the model or reasoning effort alone reuses the existing session.
+
 ## Wire baseline
 
 Clyde's MITM proxy intercepts native Code Assist requests to

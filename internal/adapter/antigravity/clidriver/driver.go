@@ -40,6 +40,7 @@ type DriverDeps struct {
 
 type activePromptTurn struct {
 	mu          sync.Mutex
+	cancel      context.CancelFunc
 	writer      provider.EventWriter
 	writeErr    error
 	reasoning   strings.Builder
@@ -54,6 +55,7 @@ type promptOutcome struct {
 }
 
 type activeSession struct {
+	inputs     sessionInputs
 	sessionID  string
 	bridge     *clitransport.ToolBridge
 	model      string
@@ -74,6 +76,7 @@ type Driver struct {
 	proc     *clitransport.ManagedProcess
 	client   *ACPClient
 	sessions map[string]*activeSession
+	turns    map[string]*conversationTurn
 }
 
 var (
@@ -116,6 +119,7 @@ func NewDriver(deps DriverDeps) (*Driver, error) {
 		proc:        nil,
 		client:      nil,
 		sessions:    make(map[string]*activeSession),
+		turns:       make(map[string]*conversationTurn),
 	}, nil
 }
 
@@ -195,19 +199,31 @@ func (d *Driver) Execute(
 ) (provider.Result, error) {
 	var zero provider.Result
 
+	convID := conversationKey(req)
+	release, err := d.lockConversation(ctx, convID)
+	if err != nil {
+		return zero, cliUnavailableError("wait for the current agy turn", err)
+	}
+	defer release()
+
 	client, err := d.ensureClient(ctx)
 	if err != nil {
 		return zero, cliUnavailableError("start agy acp worker", err)
 	}
 
-	convID := conversationKey(req)
+	inputs, err := resolveSessionInputs(req)
+	if err != nil {
+		return zero, cliUnavailableError("read agy session inputs", err)
+	}
+
 	trailingResults := extractTrailingToolResults(req.OpenAI.Messages)
 
 	d.mu.Lock()
 	existing := d.sessions[convID]
 	d.mu.Unlock()
 
-	if existing != nil && existing.activeTurn != nil && existing.bridge != nil &&
+	if existing != nil && existing.inputs == inputs && existing.activeTurn != nil &&
+		existing.bridge != nil &&
 		len(trailingResults) > 0 {
 		delivered, delErr := existing.bridge.DeliverToolResults(trailingResults)
 		if delErr == nil && delivered > 0 {
@@ -215,12 +231,17 @@ func (d *Driver) Execute(
 		}
 	}
 
-	session, isNew, err := d.ensureSession(ctx, client, convID, req)
+	session, isNew, err := d.ensureSession(ctx, client, convID, req, inputs)
 	if err != nil {
 		return zero, cliUnavailableError("create agy acp session", err)
 	}
 
 	if err := d.syncSessionOptions(ctx, client, session, req); err != nil {
+		if isNew {
+			d.resetDeadClient(convID, session)
+			_ = session.close(ctx, client)
+		}
+
 		return zero, cliUnavailableError("configure agy acp session", err)
 	}
 
@@ -337,17 +358,22 @@ func (d *Driver) ensureSession(
 	client *ACPClient,
 	convID string,
 	req resolver.ResolvedRequest,
+	inputs sessionInputs,
 ) (*activeSession, bool, error) {
 	d.mu.Lock()
 	existing := d.sessions[convID]
 	d.mu.Unlock()
 
-	if existing != nil && existing.activeTurn == nil {
+	if existing != nil && existing.inputs == inputs && existing.activeTurn == nil {
 		return existing, false, nil
 	}
 
-	if existing != nil && existing.bridge != nil {
-		_ = existing.bridge.Close("antigravity.cli.session_reset")
+	if existing != nil {
+		d.resetDeadClient(convID, existing)
+		err := existing.close(ctx, client)
+		if err != nil {
+			return nil, false, err
+		}
 	}
 
 	var bridge *clitransport.ToolBridge
@@ -379,8 +405,7 @@ func (d *Driver) ensureSession(
 		}
 	}
 
-	cwd := strings.TrimSpace(req.Cursor.WorkspacePath)
-	created, err := client.NewSession(ctx, cwd, servers, extractSystemPrompt(req))
+	created, err := client.NewSession(ctx, inputs.workspace, servers, inputs.instructions)
 	if err != nil {
 		if bridge != nil {
 			_ = bridge.Close("antigravity.cli.session_new_failed")
@@ -390,6 +415,7 @@ func (d *Driver) ensureSession(
 	}
 
 	session := &activeSession{
+		inputs:     inputs,
 		sessionID:  created.SessionID,
 		bridge:     bridge,
 		model:      "",
@@ -449,6 +475,7 @@ func (d *Driver) startPromptTurn(
 ) *activePromptTurn {
 	turn := &activePromptTurn{
 		mu:          sync.Mutex{},
+		cancel:      nil,
 		writer:      writer,
 		writeErr:    nil,
 		reasoning:   strings.Builder{},
@@ -461,6 +488,7 @@ func (d *Driver) startPromptTurn(
 		context.WithoutCancel(ctx),
 		d.cfg.CLI.ResolvedTurnTimeout(),
 	)
+	turn.cancel = cancel
 	go func() {
 		defer func() {
 			if recovered := recover(); recovered != nil {
