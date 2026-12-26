@@ -43,8 +43,10 @@ Clyde accepts files up to 512 MiB.
 
 Uploads expire after 30 days unless the client sets `expires_after[anchor]`
 to `created_at` and specifies `expires_after[seconds]` between 3,600 and
-2,592,000. Clyde removes expired content on the next file operation.
-Listing supports `purpose`, `limit`, `order` and `after`.
+2,592,000. Clyde removes expired content on the next upload, read, or listing.
+Listing supports `purpose`, `limit`, `order` and `after`. If the file in
+`after` expires or a client deletes it, Clyde returns an invalid cursor
+error. Clients can restart the listing without `after`.
 
 ## Account usage
 

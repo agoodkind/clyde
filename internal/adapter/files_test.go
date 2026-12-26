@@ -95,4 +95,9 @@ func TestFileRoutes(t *testing.T) {
 	if got := run("openai", "GET", path, auth, nil, ""); got.Code != 404 {
 		t.Fatalf("deleted file got %d", got.Code)
 	}
+
+	cursor := "/v1/files?after=" + uploaded.ID
+	if got := run("openai", "GET", cursor, auth, nil, ""); got.Code != http.StatusBadRequest {
+		t.Fatalf("deleted cursor got %d %s", got.Code, got.Body)
+	}
 }

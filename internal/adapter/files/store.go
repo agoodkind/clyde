@@ -33,6 +33,9 @@ var readSQL string
 //go:embed sql/list.sql
 var listSQL string
 
+//go:embed sql/cursor.sql
+var cursorSQL string
+
 //go:embed sql/remove.sql
 var removeSQL string
 
@@ -51,6 +54,8 @@ var (
 	ErrNotFound = errors.New("file does not exist or has expired")
 	// ErrInvalid reports invalid upload fields.
 	ErrInvalid = errors.New("invalid filename, purpose, or expiration")
+	// ErrCursor indicates that after does not identify a current file.
+	ErrCursor = errors.New("supply an existing file ID for after or restart the listing")
 	// ErrSize reports a file outside the supported size range.
 	ErrSize             = errors.New("file must contain between 1 byte and 512 MiB")
 	errMissingDirectory = errors.New("configure the adapter file store")
@@ -273,13 +278,26 @@ func (store Store) List(ctx context.Context, query Query) ([]File, bool, error) 
 		return nil, false, err
 	}
 
+	now := clock.Now().Unix()
+	var after int64
+	if query.After != "" {
+		err = database.QueryRowContext(ctx, cursorSQL, query.After, now).Scan(&after)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, false, ErrCursor
+		}
+
+		if err != nil {
+			return nil, false, storageError(ctx, "read file cursor", err)
+		}
+	}
+
 	rows, err := database.QueryContext(
 		ctx,
 		listSQL,
-		sql.Named("now", clock.Now().Unix()),
+		sql.Named("now", now),
 		sql.Named("purpose", query.Purpose),
 		sql.Named("asc", query.Ascending),
-		sql.Named("after", query.After),
+		sql.Named("after", after),
 		sql.Named("limit", query.Limit+1),
 	)
 	if err != nil {
@@ -321,7 +339,7 @@ func (store Store) List(ctx context.Context, query Query) ([]File, bool, error) 
 
 // Delete forgets an upload and removes its private content.
 //
-// The store also clears expired files on each operation.
+// Explicit deletion acts only on the requested ID.
 //
 // Results:
 //   - error: unknown identifier or storage failure.
@@ -404,8 +422,15 @@ func (store Store) contentPath(fileID string) (string, error) {
 }
 
 func (store Store) remove(ctx context.Context, database *sql.DB, fileID string) (bool, error) {
+	transaction, err := database.BeginTx(ctx, nil)
+	if err != nil {
+		return false, storageError(ctx, "start file deletion", err)
+	}
+
+	defer func() { _ = transaction.Rollback() }()
+
 	now := clock.Now().Unix()
-	rows, err := database.QueryContext(ctx, removeSQL, fileID, now)
+	rows, err := transaction.QueryContext(ctx, removeSQL, fileID, now)
 	if err != nil {
 		return false, storageError(ctx, "delete metadata", err)
 	}
@@ -439,6 +464,10 @@ func (store Store) remove(ctx context.Context, database *sql.DB, fileID string) 
 
 	if err = rows.Err(); err != nil {
 		return false, storageError(ctx, "remove files", err)
+	}
+
+	if err = transaction.Commit(); err != nil {
+		return false, storageError(ctx, "commit file deletion", err)
 	}
 
 	if removed > 0 {

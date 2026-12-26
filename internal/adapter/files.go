@@ -244,7 +244,9 @@ func fileError(err error) *adapterError {
 		failure.Param = "file_id"
 
 		return failure
-	case errors.Is(err, files.ErrSize), errors.Is(err, files.ErrInvalid):
+	case errors.Is(err, files.ErrSize),
+		errors.Is(err, files.ErrInvalid),
+		errors.Is(err, files.ErrCursor):
 		return adapterErrInvalidRequest(err.Error(), err)
 	default:
 		return adapterErrInternal("adapter file storage failed", err)
