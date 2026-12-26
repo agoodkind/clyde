@@ -55,7 +55,20 @@ type BuildRequestConfig struct {
 	// [adapterrender.MaterializeNativeThinkingBlock] (the Anthropic
 	// default) so existing call sites stay correct without ceremony.
 	InboundThinkingMaterialization adapterrender.MaterializationStrategy
-	Logger                         *slog.Logger
+	// PreviousMessageID is the most recent upstream Anthropic message ID for
+	// this conversation, if any.
+	PreviousMessageID string
+	// PreviousMessageIDs lists prior upstream Anthropic message IDs for
+	// data_flow.previous_message_ids.
+	PreviousMessageIDs []string
+	// ThreadType sets thread.type (for example "main" or "subagent"). An empty
+	// value disables thread emission.
+	ThreadType string
+	// EmitLineageFields opts into emitting data_flow, diagnostics (when
+	// adaptive thinking is active), and thread even before a prior message ID
+	// exists.
+	EmitLineageFields bool
+	Logger            *slog.Logger
 }
 
 // BuildRequest is part of Clyde's typed adapter surface.
@@ -101,7 +114,7 @@ func BuildRequest(
 	// (verified against the local Claude Code MITM baseline). The flavor's
 	// beta header is the canonical set; do not append it here.
 	if effort != "" && effort != adapterresolver.EffortNone.String() {
-		out.OutputConfig = &anthropic.OutputConfig{Effort: effort}
+		out.OutputConfig = &anthropic.OutputConfig{Effort: effort, Format: nil}
 	}
 
 	ApplyThinkingConfig(&out, resolved, strippedModel)
@@ -125,6 +138,8 @@ func BuildRequest(
 			},
 		}
 	}
+
+	applyConversationLineage(&out, cfg)
 
 	return out, nil
 }
@@ -179,6 +194,59 @@ func buildRequestSystemBlocks(
 		normalizePromptCacheScope(cfg.PromptCacheScope),
 		cachingEnabled,
 	)
+}
+
+func applyConversationLineage(out *anthropic.Request, cfg BuildRequestConfig) {
+	threadType := strings.TrimSpace(cfg.ThreadType)
+	previousMessageID := strings.TrimSpace(cfg.PreviousMessageID)
+	if !cfg.EmitLineageFields && threadType == "" && previousMessageID == "" {
+		return
+	}
+
+	if threadType != "" {
+		out.Thread = &anthropic.Thread{
+			Type:              threadType,
+			PreviousMessageID: previousMessageID,
+		}
+	}
+
+	if out.Thinking != nil && out.Thinking.Type == "adaptive" {
+		var prev *string
+		if previousMessageID != "" {
+			prevCopy := previousMessageID
+			prev = &prevCopy
+		}
+
+		out.Diagnostics = &anthropic.Diagnostics{
+			PreviousMessageID: prev,
+		}
+	}
+
+	complete := true
+	out.DataFlow = &anthropic.DataFlow{
+		Session:            nil,
+		Complete:           &complete,
+		PreviousMessageIDs: copyOrEmptyStringSlice(cfg.PreviousMessageIDs),
+		Edges:              json.RawMessage("[]"),
+		DerivedFrom:        json.RawMessage("[]"),
+		Connectors:         nil,
+	}
+}
+
+func copyOrEmptyStringSlice(values []string) []string {
+	if len(values) == 0 {
+		return []string{}
+	}
+
+	out := make([]string, 0, len(values))
+	for _, value := range values {
+		trimmed := strings.TrimSpace(value)
+		if trimmed != "" {
+			out = append(out, trimmed)
+		}
+	}
+
+	return out
 }
 
 func logToolResultCacheReference(

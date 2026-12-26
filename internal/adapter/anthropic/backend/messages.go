@@ -107,7 +107,7 @@ func applyNativeResolution(
 	req.Model = StripContextSuffix(resolved.Model)
 	if effort := resolved.ProviderEffort(); effort != "" {
 		if req.OutputConfig == nil {
-			req.OutputConfig = &anthropic.OutputConfig{Effort: ""}
+			req.OutputConfig = &anthropic.OutputConfig{Effort: "", Format: nil}
 		}
 
 		req.OutputConfig.Effort = effort.String()

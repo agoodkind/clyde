@@ -107,6 +107,8 @@ func (s *Server) dispatchAnthropicProviderCollect(
 		)
 	}
 
+	s.recordAnthropicLineage(ctx, resolvedReq.OpenAI, &resolvedReq, result.UpstreamResponseID)
+
 	finishReason := normalizedProviderFinishReason(result)
 	var notices []adapterruntime.UsageNotice
 	if finishReason == defaultProviderFinishReason {
@@ -211,6 +213,8 @@ func (s *Server) dispatchAnthropicProviderStream(
 			includeUsage,
 		)
 	}
+
+	s.recordAnthropicLineage(ctx, resolvedReq.OpenAI, &resolvedReq, result.UpstreamResponseID)
 
 	finishReason := normalizedProviderFinishReason(result)
 	var notices []adapterruntime.UsageNotice
