@@ -584,3 +584,70 @@ func TestAntigravityCompatRejectionAndWarningsByListener(t *testing.T) {
 		)
 	}
 }
+
+func TestAntigravityCLITransportRegistrationAndCrashErrorMapping(t *testing.T) {
+	cfg := baseConfig()
+	cfg.Antigravity = config.AdapterAntigravity{
+		Enabled:   true,
+		Transport: config.AdapterTransportCLI,
+		CLI: config.AdapterCLITransportConfig{
+			Binary: "/nonexistent/clyde-missing-agy-binary",
+		},
+	}
+	cfg.ModelRoutes = append(
+		cfg.ModelRoutes,
+		modelRouteForTest(
+			"gemini-*",
+			config.AdapterModelProviderAntigravity,
+			config.AdapterIngressOpenAI,
+			config.AdapterIngressCursor,
+		),
+	)
+
+	srv, err := New(
+		t.Context(),
+		cfg,
+		config.LoggingConfig{},
+		Deps{ReplyStore: testReplyStore(t)},
+		slog.New(slog.NewTextHandler(io.Discard, nil)),
+	)
+	if err != nil {
+		t.Fatalf("New with CLI transport: %v", err)
+	}
+
+	if _, err := srv.cliDrivers.Capabilities(adapterresolver.ProviderAntigravity); err != nil {
+		t.Fatalf("expected Antigravity CLI driver registered: %v", err)
+	}
+
+	const body = `{"model":"gemini-fixture","messages":[{"role":"user","content":"hello"}]}`
+
+	openAIStatus, openAIErr := serveOpenAIJSON(t, srv, "/v1/chat/completions", "openai", body)
+	if openAIStatus != http.StatusServiceUnavailable {
+		t.Fatalf("OpenAI status = %d, error = %+v, want 503", openAIStatus, openAIErr.Error)
+	}
+
+	cursorStatus, cursorErr := serveOpenAIJSON(t, srv, "/v1/chat/completions", "cursor", body)
+	if cursorStatus != http.StatusBadRequest || cursorErr.Error.Type != "invalid_request_error" {
+		t.Fatalf(
+			"Cursor status = %d, error = %+v, want 400 invalid_request_error",
+			cursorStatus,
+			cursorErr.Error,
+		)
+	}
+
+	const unsupportedBody = `{"model":"gemini-fixture","temperature":0.2,"messages":[{"role":"user","content":"hello"}]}`
+	rejectStatus, rejectErr := serveOpenAIJSON(
+		t,
+		srv,
+		"/v1/chat/completions",
+		"openai",
+		unsupportedBody,
+	)
+	if rejectStatus != http.StatusBadRequest || rejectErr.Error.Code != "unsupported_parameter" {
+		t.Fatalf(
+			"OpenAI CLI unsupported temp status = %d, error = %+v, want 400 unsupported_parameter",
+			rejectStatus,
+			rejectErr.Error,
+		)
+	}
+}
