@@ -97,6 +97,7 @@ func TestResponsesContinueSavedHistory(t *testing.T) {
 		t.Fatalf("continuation response reported unexpected IDs: %s", first.Body.String())
 	}
 
+	srv.cfg.MaxChatRequestBodyBytes = new(int64)
 	second := request(original, "second branch", "false", "")
 	if second.Code != http.StatusOK {
 		t.Fatalf("branch failed: %d %s", second.Code, second.Body.String())
@@ -113,6 +114,11 @@ func TestResponsesContinueSavedHistory(t *testing.T) {
 	saved, err := srv.deps.Responses.Read(t.Context(), continuation.ID, time.Now())
 	if err != nil || !strings.Contains(string(saved.Input), "original answer") {
 		t.Fatalf("the child did not save its full portable history: %v", err)
+	}
+
+	external := request("resp_external", "external parent", "false", "")
+	if external.Code != http.StatusBadRequest || len(forwarded) != 0 {
+		t.Fatalf("external response ID returned %d: %s", external.Code, external.Body)
 	}
 
 	missing := request("resp_clyde_missing", "unavailable parent", "false", "")

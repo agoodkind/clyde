@@ -113,6 +113,7 @@ func TestFileTranslation(t *testing.T) {
 
 	for _, input := range []string{
 		`{"type":"input_image","file_id":"file-clyde-missing"}`,
+		`{"type":"input_file","file_id":"file-external"}`,
 		`{"type":"input_file","file_url":"https://example.org/report.pdf"}`,
 		`{"type":"input_file","file_data":"data:application/pdf;base64,?"}`,
 		`{"type":"input_image","file_id":"` + stored.ID + `"}`,
