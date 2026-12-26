@@ -209,7 +209,21 @@ func usageFromACP(raw *acpTurnUsage) adapteropenai.Usage {
 
 	reasoning := raw.ReasoningTokens
 	if reasoning == 0 {
+		reasoning = raw.ThoughtTokens
+	}
+
+	if reasoning == 0 {
 		reasoning = raw.ThoughtsTokenCount
+	}
+
+	cachedRead := raw.CachedInputTokens
+	if cachedRead == 0 {
+		cachedRead = raw.CachedReadTokens
+	}
+
+	cachedWrite := raw.CacheWriteTokens
+	if cachedWrite == 0 {
+		cachedWrite = raw.CachedWriteTokens
 	}
 
 	usage.PromptTokens = raw.InputTokens
@@ -219,23 +233,14 @@ func usageFromACP(raw *acpTurnUsage) adapteropenai.Usage {
 		usage.TotalTokens = usage.PromptTokens + usage.CompletionTokens
 	}
 
-	if raw.CachedInputTokens > 0 || raw.CacheWriteTokens > 0 {
-		var cacheWrite *int
-		if raw.CacheWriteTokens > 0 {
-			w := raw.CacheWriteTokens
-			cacheWrite = &w
-		}
-
-		usage.PromptTokensDetails = &adapteropenai.PromptTokensDetails{
-			CachedTokens:     raw.CachedInputTokens,
-			CacheWriteTokens: cacheWrite,
-		}
+	written := cachedWrite
+	usage.PromptTokensDetails = &adapteropenai.PromptTokensDetails{
+		CachedTokens:     cachedRead,
+		CacheWriteTokens: &written,
 	}
 
-	if reasoning > 0 {
-		usage.CompletionTokensDetails = &adapteropenai.CompletionTokensDetails{
-			ReasoningTokens: reasoning,
-		}
+	usage.CompletionTokensDetails = &adapteropenai.CompletionTokensDetails{
+		ReasoningTokens: reasoning,
 	}
 
 	return usage

@@ -649,7 +649,9 @@ func (d *Driver) finishPromptOutcome(
 		return result, writeErr
 	}
 
-	if outcome.result.Meta != nil && outcome.result.Meta.Antigravity != nil &&
+	if outcome.result.Usage != nil {
+		usageRaw = outcome.result.Usage
+	} else if outcome.result.Meta != nil && outcome.result.Meta.Antigravity != nil &&
 		outcome.result.Meta.Antigravity.TurnUsage != nil {
 		usageRaw = outcome.result.Meta.Antigravity.TurnUsage
 	}

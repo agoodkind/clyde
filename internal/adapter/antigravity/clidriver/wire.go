@@ -20,7 +20,7 @@ const (
 	acpContentTypeImage      = "image"
 	acpContentTypeAudio      = "audio"
 	acpConfigOptionModel     = "model"
-	acpConfigOptionEffort    = "effort"
+	acpConfigOptionEffort    = "thought_level"
 	acpDefaultBinary         = "agy"
 	acpDefaultSessionWorkDir = "/tmp"
 	acpMaxLineScannerBytes   = 16 * 1024 * 1024
@@ -130,8 +130,11 @@ type acpTurnUsage struct {
 	OutputTokens       int `json:"outputTokens,omitempty"`
 	TotalTokens        int `json:"totalTokens,omitempty"`
 	CachedInputTokens  int `json:"cachedInputTokens,omitempty"`
+	CachedReadTokens   int `json:"cachedReadTokens,omitempty"`
 	CacheWriteTokens   int `json:"cacheWriteTokens,omitempty"`
+	CachedWriteTokens  int `json:"cachedWriteTokens,omitempty"`
 	ReasoningTokens    int `json:"reasoningTokens,omitempty"`
+	ThoughtTokens      int `json:"thoughtTokens,omitempty"`
 	ThoughtsTokenCount int `json:"thoughtsTokenCount,omitempty"`
 }
 
@@ -145,6 +148,7 @@ type acpPromptResultMeta struct {
 
 type acpSessionPromptResult struct {
 	StopReason string               `json:"stopReason,omitempty"`
+	Usage      *acpTurnUsage        `json:"usage,omitempty"`
 	Meta       *acpPromptResultMeta `json:"_meta,omitempty"`
 }
 
