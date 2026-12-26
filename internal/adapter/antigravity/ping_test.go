@@ -99,6 +99,11 @@ func TestKeepAliveRequestContents(t *testing.T) {
 			[]content{question, period},
 		},
 		{
+			"parallel results",
+			[]content{user(toolResult("first"), image, toolResult("second"), other)},
+			[]content{user(toolResult("first"), image, toolResult(""))},
+		},
+		{
 			"tool result and image",
 			[]content{user(toolResult("found"), image)},
 			[]content{user(toolResult(""))},

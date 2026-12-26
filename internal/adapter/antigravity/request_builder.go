@@ -84,10 +84,18 @@ func BuildGenerateContent(
 	calls := make(map[string]string)
 	visionDisabled := request.VisionCapability != nil && !*request.VisionCapability
 
-	for _, message := range request.OpenAI.Messages {
+	for index, message := range request.OpenAI.Messages {
 		item, err := mapMessage(message, calls, visionDisabled)
 		if err != nil {
 			return GenerateContentRequest{}, err
+		}
+
+		if messageRole(message.Role) == roleTool && index > 0 &&
+			messageRole(request.OpenAI.Messages[index-1].Role) == roleTool {
+			previous := &result.Contents[len(result.Contents)-1]
+			previous.Parts = append(previous.Parts, item.Parts...)
+
+			continue
 		}
 
 		switch messageRole(message.Role) {

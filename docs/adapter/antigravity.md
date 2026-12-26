@@ -117,6 +117,8 @@ Gemini can attach a thought signature to a function call. Gemini requires
 that same value when the client returns the tool result. Clyde saves each
 signature in its local replay store and restores it only on the matching
 call. Parallel calls can include both signed and unsigned calls.
+Clyde groups consecutive tool results into one user message for Code Assist.
+Each result keeps its call ID and its images in the order the client supplied.
 
 For Responses requests, Clyde matches the ordered call IDs, function names,
 and arguments against the saved reply. A thread ID limits the lookup to

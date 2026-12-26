@@ -42,12 +42,12 @@ func keepAliveContents(contents []content) []content {
 			continue
 		}
 
-		// Clyde puts the tool result and any images in one user message.
-		if result := parts[0].FunctionResponse; result != nil {
-			trimmed := *result
+		// Keep earlier parallel results and their attachments intact.
+		if last := lastFunctionResponse(parts); last >= 0 {
+			trimmed := *parts[last].FunctionResponse
 			trimmed.Response.Output = ""
 			out := slices.Clone(contents)
-			out[index].Parts = []part{functionResponsePart(&trimmed)}
+			out[index].Parts = append(slices.Clone(parts[:last]), functionResponsePart(&trimmed))
 
 			return out
 		}
@@ -93,4 +93,14 @@ func hasPromptText(item part) bool {
 
 func keepAlivePrompt() content {
 	return content{Role: roleUser, Parts: []part{textPart(".")}}
+}
+
+func lastFunctionResponse(parts []part) int {
+	for index, item := range slices.Backward(parts) {
+		if item.FunctionResponse != nil {
+			return index
+		}
+	}
+
+	return -1
 }
