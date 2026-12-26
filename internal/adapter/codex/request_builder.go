@@ -1003,7 +1003,7 @@ func appendResponsesToolOutput(
 	output := strings.TrimSpace(
 		rewriteWorkspacePath(responsesOutputText(item.Output), workspacePath),
 	)
-	if output == "" {
+	if output == "" && (item.CallID == "" || string(item.Output) != `""`) {
 		return input
 	}
 

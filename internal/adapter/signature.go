@@ -34,6 +34,10 @@ func (s *Server) prepareResponsesReplay(
 	conversation := responsesConversation(request, req)
 
 	messages := req.OpenAI.Messages
+	if replyReplaySkipped(ctx) {
+		messages = nil
+	}
+
 	for _, group := range responsesCallGroups(messages) {
 		digest := responsesToolDigest(group.calls)
 		record, found, err := store.FindToolReply(ctx, conversation, digest)

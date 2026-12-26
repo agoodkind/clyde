@@ -141,7 +141,7 @@ func appendToolResultInput(
 	toolIDs *toolIDProjection,
 	customCallNames map[string]string,
 ) []codexwire.InputItem {
-	if text == "" {
+	if text == "" && (msg.ToolCallID == "" || string(msg.Content) != `""`) {
 		return input
 	}
 
