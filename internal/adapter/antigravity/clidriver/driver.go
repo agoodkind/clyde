@@ -44,6 +44,7 @@ type activePromptTurn struct {
 	writer      provider.EventWriter
 	writeErr    error
 	reasoning   strings.Builder
+	answer      strings.Builder
 	usage       *acpTurnUsage
 	resultCh    chan promptOutcome
 	toolCallsCh chan clitransport.BridgedToolCall
@@ -479,6 +480,7 @@ func (d *Driver) startPromptTurn(
 		writer:      writer,
 		writeErr:    nil,
 		reasoning:   strings.Builder{},
+		answer:      strings.Builder{},
 		usage:       nil,
 		resultCh:    make(chan promptOutcome, 1),
 		toolCallsCh: nil,
@@ -505,7 +507,7 @@ func (d *Driver) startPromptTurn(
 			session.sessionID,
 			blocks,
 			func(update acpSessionUpdate) {
-				turn.handleUpdate(update)
+				turn.handleUpdate(turnCtx, update)
 			},
 		)
 		turn.resultCh <- promptOutcome{result: res, err: err}
@@ -521,7 +523,7 @@ func (t *activePromptTurn) setWriter(writer provider.EventWriter) {
 	t.mu.Unlock()
 }
 
-func (t *activePromptTurn) handleUpdate(update acpSessionUpdate) {
+func (t *activePromptTurn) handleUpdate(ctx context.Context, update acpSessionUpdate) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 
@@ -530,7 +532,22 @@ func (t *activePromptTurn) handleUpdate(update acpSessionUpdate) {
 		t.usage = &u
 	}
 
-	if update.Content == nil || update.Content.Text == "" {
+	if update.Content == nil {
+		return
+	}
+
+	if update.SessionUpdate == acpUpdateAgentMessage && update.Content.Data != "" &&
+		t.writer != nil && t.writeErr == nil {
+		t.writeErr = antigravity.WriteGenerated(
+			ctx,
+			t.writer,
+			&t.answer,
+			update.Content.MIMEType,
+			update.Content.Data,
+		)
+	}
+
+	if update.Content.Text == "" {
 		return
 	}
 
@@ -544,6 +561,7 @@ func (t *activePromptTurn) handleUpdate(update acpSessionUpdate) {
 		}
 	case acpUpdateAgentMessage:
 		if t.writer != nil && t.writeErr == nil {
+			t.answer.WriteString(update.Content.Text)
 			t.writeErr = t.writer.WriteEvent(render.TextDelta{Text: update.Content.Text})
 		}
 	}

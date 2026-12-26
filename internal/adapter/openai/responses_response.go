@@ -668,12 +668,15 @@ func marshalResponsesContentPartWire(
 	return b, nil
 }
 
-// ResponsesAnnotation is a placeholder for output_text annotations.
-// Task A never emits annotations, so the annotations array always
-// marshals empty; later tasks populate citation and file annotations
-// through this typed shape.
+// ResponsesAnnotation identifies a citation or a file in output text.
 type ResponsesAnnotation struct {
-	Type string `json:"type"`
+	Type       string `json:"type"`
+	URL        string `json:"url,omitempty"`
+	Title      string `json:"title,omitempty"`
+	StartIndex *int   `json:"start_index,omitempty"`
+	EndIndex   *int   `json:"end_index,omitempty"`
+	FileID     string `json:"file_id,omitempty"`
+	Index      *int   `json:"index,omitempty"`
 }
 
 // ResponsesSummaryPart is one reasoning summary part inside a reasoning

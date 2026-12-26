@@ -432,6 +432,11 @@ func (r *EventRenderer) dispatchEvent(ev Event) []adapteropenai.StreamChunk {
 		return r.handleAssistantRefusalDelta(e)
 	case ToolCallDelta:
 		return r.handleToolCallDelta(e)
+	case Reference:
+		var delta adapteropenai.StreamDelta
+		delta.Annotations = []adapteropenai.MessageAnnotation{e.Annotation.Chat()}
+
+		return []adapteropenai.StreamChunk{r.baseChunk(delta)}
 	case ReplayMetadata:
 		if r.reply != nil {
 			r.reply.recordMetadata(e.Part)
@@ -635,6 +640,7 @@ func (r *EventRenderer) renderText(text string) *adapteropenai.StreamChunk {
 	}
 
 	delta := adapteropenai.StreamDelta{
+		Annotations:      nil,
 		Content:          text,
 		Role:             "",
 		Reasoning:        "",
@@ -659,6 +665,7 @@ func (r *EventRenderer) renderRefusal(text string) *adapteropenai.StreamChunk {
 	}
 
 	delta := adapteropenai.StreamDelta{
+		Annotations:      nil,
 		Refusal:          text,
 		Role:             "",
 		Content:          "",
@@ -685,6 +692,7 @@ func (r *EventRenderer) renderToolCalls(
 	}
 
 	delta := adapteropenai.StreamDelta{
+		Annotations:      nil,
 		ToolCalls:        toolCalls,
 		FunctionCall:     nil,
 		Role:             "",

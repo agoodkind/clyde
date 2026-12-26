@@ -32,8 +32,10 @@ type promptFeedback struct {
 }
 
 type streamCandidate struct {
-	Index   int `json:"index"`
-	Content struct {
+	Citations *citationMetadata  `json:"citationMetadata"`
+	Grounding *groundingMetadata `json:"groundingMetadata"`
+	Index     int                `json:"index"`
+	Content   struct {
 		Parts []streamPart `json:"parts"`
 	} `json:"content"`
 	FinishReason      string `json:"finishReason"`
@@ -41,6 +43,7 @@ type streamCandidate struct {
 }
 
 type streamPart struct {
+	InlineData       *inlineData   `json:"inlineData"`
 	Text             string        `json:"text"`
 	Thought          bool          `json:"thought"`
 	FunctionCall     *streamedCall `json:"functionCall"`

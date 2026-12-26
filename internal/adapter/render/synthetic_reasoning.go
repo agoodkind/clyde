@@ -55,6 +55,7 @@ func (r *EventRenderer) renderReasoningFromDelta(ev ReasoningDelta) *adapteropen
 
 		r.reasoningBodyEmitted = true
 		delta := adapteropenai.StreamDelta{
+			Annotations:      nil,
 			Content:          "",
 			ReasoningContent: decorated,
 			Role:             "",
@@ -86,6 +87,7 @@ func (r *EventRenderer) renderReasoningFromDelta(ev ReasoningDelta) *adapteropen
 	r.reasoningOpen = true
 	r.reasoningBodyEmitted = true
 	delta := adapteropenai.StreamDelta{
+		Annotations:      nil,
 		Content:          contentOut,
 		ReasoningContent: decorated,
 		Role:             "",
@@ -142,6 +144,7 @@ func (r *EventRenderer) renderReasoningOpen() *adapteropenai.StreamChunk {
 	r.reasoningOpen = true
 	kind := r.activeSyntheticReasoningKind()
 	delta := adapteropenai.StreamDelta{
+		Annotations:      nil,
 		Content:          r.reasoningHeader(kind),
 		Role:             "",
 		Reasoning:        "",
@@ -344,6 +347,7 @@ func (r *EventRenderer) renderReasoningClose() *adapteropenai.StreamChunk {
 	}
 
 	chunk := r.baseChunk(adapteropenai.StreamDelta{
+		Annotations:      nil,
 		Content:          closeText,
 		Role:             "",
 		Reasoning:        "",
