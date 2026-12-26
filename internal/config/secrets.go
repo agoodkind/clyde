@@ -196,7 +196,25 @@ func (cfg AdapterConfig) ValidateSecrets() error {
 	return nil
 }
 
+// ResolveOpenAIFileKey reads the credential for OpenAI file downloads.
+//
+// An unset source disables remote file retrieval.
+//
+// Results:
+//   - key: an OpenAI API key with file-read access, or an empty string.
+//   - error: conflicting sources or an unreadable credential reference.
+func (cfg AdapterConfig) ResolveOpenAIFileKey() (string, error) {
+	return resolveCredentialSources(
+		"adapter.openai_file_key",
+		"",
+		cfg.OpenAIFileKeyEnv,
+		cfg.OpenAIFileKeyFile,
+		false,
+	)
+}
+
 func resolveAdapterSecretPaths(cfg *AdapterConfig, directory string) {
+	cfg.OpenAIFileKeyFile = resolveSecretPath(directory, cfg.OpenAIFileKeyFile)
 	cfg.RequireTokenFile = resolveSecretPath(directory, cfg.RequireTokenFile)
 	cfg.Antigravity.ClientIDFile = resolveSecretPath(directory, cfg.Antigravity.ClientIDFile)
 	cfg.Antigravity.ClientSecretFile = resolveSecretPath(
