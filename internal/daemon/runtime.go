@@ -17,6 +17,7 @@ import (
 	"goodkind.io/clyde/internal/adapter/anthropic"
 	adapterantigravity "goodkind.io/clyde/internal/adapter/antigravity"
 	adaptercodex "goodkind.io/clyde/internal/adapter/codex"
+	"goodkind.io/clyde/internal/adapter/files"
 	adapterprovider "goodkind.io/clyde/internal/adapter/provider"
 	"goodkind.io/clyde/internal/adapter/replay"
 	adapterresolver "goodkind.io/clyde/internal/adapter/resolver"
@@ -709,6 +710,7 @@ func startAdapter(
 		RawResponsesCompaction: codexCompactionSplitter(cfg),
 		CaptureStore:           store,
 		ReplyStore:             replay.DefaultStore(),
+		Files:                  files.DefaultStore(),
 		Group:                  group,
 	}
 	server, err := adapter.New(ctx, cfg.Adapter, cfg.Logging, deps, log)

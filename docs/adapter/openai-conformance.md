@@ -22,6 +22,9 @@ When a listener advertises zero models, the standard model list returns `{"objec
 
 Supported OpenAI routes:
 
+- `POST /v1/files` and `GET /v1/files` accept uploads and list files.
+- `GET /v1/files/{id}` and `DELETE /v1/files/{id}` read metadata and delete files.
+- `GET /v1/files/{id}/content` downloads the original bytes.
 - `GET /v1/models` and `GET /v1/models/{model}` (`created` reports the Unix time when Clyde loaded the catalog; fallback-only models query `GET /models/{model}` upstream; `GET /v1/models?client_version=<version>` returns the Codex CLI catalog object with a `models` array on both listeners)
 - `POST /v1/chat/completions`
 - `POST /v1/responses`
@@ -31,7 +34,21 @@ OpenAI endpoints Clyde does not advertise:
 
 - `DELETE /v1/models/{model}`
 - Stateful response methods under `/v1/responses/{id}` (retrieve, delete, cancel, input items, compact, and input tokens)
-- Files, Audio, Images, Embeddings, Moderations, Batches, Fine-tuning, Assistants, Threads, Vector stores, Realtime, and stored Chat Completions methods
+- Audio, Images, Embeddings, Moderations, Batches, Fine-tuning, Assistants, Threads, Vector stores, Realtime, and stored Chat Completions methods
+
+## Shared uploads
+
+All listeners that accept the adapter bearer token share one private file
+store. Clyde requires a configured token for these routes. Clients upload
+a multipart form with `file` and `purpose` and receive a `file-clyde-` ID.
+Clyde accepts files up to 512 MiB.
+
+Uploads expire after 30 days unless the client sets `expires_after[anchor]`
+to `created_at` and specifies `expires_after[seconds]` between 3,600 and
+2,592,000. Clyde removes expired content on the next upload, read, or listing.
+Listing supports `purpose`, `limit`, `order` and `after`. If the file in
+`after` expires or a client deletes it, Clyde returns an invalid cursor
+error. Clients can restart the listing without `after`.
 
 ## Account usage
 
