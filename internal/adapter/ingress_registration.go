@@ -93,6 +93,7 @@ func (s *Server) registerAntigravityProvider(ctx context.Context) error {
 			Now:        nil,
 		},
 		antigravity.WithCaptureStore(s.deps.CaptureStore),
+		antigravity.WithKeepAlives(s.cliGroup),
 	)
 	if err != nil {
 		s.log.WarnContext(ctx, "adapter.antigravity.register_failed", "err", err)

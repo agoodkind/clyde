@@ -34,7 +34,7 @@ func TestEffortWireModelsRoutesChatAndResponsesOnBothListeners(t *testing.T) {
 	var mu sync.Mutex
 	var captured []capturedAntigravityRequest
 
-	wire := newLoopbackHTTPServer(
+	wire := newAntigravityTestUpstream(
 		t,
 		http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			body, err := io.ReadAll(r.Body)

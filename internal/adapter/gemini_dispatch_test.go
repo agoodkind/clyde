@@ -22,9 +22,40 @@ func (antigravityFixtureAuth) Token(context.Context) (string, error) {
 	return "fixture-antigravity-token", nil
 }
 
+func newAntigravityTestUpstream(t *testing.T, generation http.Handler) *httptest.Server {
+	t.Helper()
+
+	mux := http.NewServeMux()
+	mux.HandleFunc(
+		"POST /v1internal:listExperiments",
+		func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = io.WriteString(
+				w,
+				`{"flags":[{"name":"enable-prompt-cache-keep-alive","boolValue":false}]}`,
+			)
+		},
+	)
+	mux.HandleFunc(
+		"POST /v1internal:fetchAvailableModels",
+		func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = io.WriteString(
+				w,
+				`{"models":{
+			"gemini-fixture":{"model":"MODEL_FIXTURE"},
+			"gemini-2.5-pro":{"model":"MODEL_GEMINI_2_5_PRO"},
+			"gemini-2.5-flash":{"model":"MODEL_GEMINI_2_5_FLASH"}
+		}}`,
+			)
+		},
+	)
+	mux.Handle("POST /v1internal:streamGenerateContent", generation)
+
+	return newLoopbackHTTPServer(t, mux)
+}
+
 func newAntigravityRoutingServer(t *testing.T, upstream http.Handler) *Server {
 	t.Helper()
-	wire := newLoopbackHTTPServer(t, upstream)
+	wire := newAntigravityTestUpstream(t, upstream)
 
 	cfg := baseConfig()
 	cfg.Antigravity = config.AdapterAntigravity{
@@ -586,10 +617,20 @@ func TestAntigravityCompatRejectionAndWarningsByListener(t *testing.T) {
 }
 
 func TestAntigravityCLITransportRegistrationAndCrashErrorMapping(t *testing.T) {
+	upstream := newLoopbackHTTPServer(
+		t,
+		http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			t.Errorf("CLI transport called Code Assist directly at %s", r.URL.Path)
+			w.WriteHeader(http.StatusBadRequest)
+		}),
+	)
 	cfg := baseConfig()
 	cfg.Antigravity = config.AdapterAntigravity{
-		Enabled:   true,
-		Transport: config.AdapterTransportCLI,
+		Enabled:       true,
+		Transport:     config.AdapterTransportCLI,
+		BaseURL:       upstream.URL,
+		ClientVersion: "1.2.3",
+		Project:       "fixture-project",
 		CLI: config.AdapterCLITransportConfig{
 			Binary: "/nonexistent/clyde-missing-agy-binary",
 		},
@@ -608,7 +649,12 @@ func TestAntigravityCLITransportRegistrationAndCrashErrorMapping(t *testing.T) {
 		t.Context(),
 		cfg,
 		config.LoggingConfig{},
-		Deps{ReplyStore: testReplyStore(t)},
+		Deps{
+			GetAuth: func(adapterresolver.ProviderID) adapterprovider.AuthLookup {
+				return antigravityFixtureAuth{}
+			},
+			ReplyStore: testReplyStore(t),
+		},
 		slog.New(slog.NewTextHandler(io.Discard, nil)),
 	)
 	if err != nil {
