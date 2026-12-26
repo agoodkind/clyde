@@ -185,9 +185,28 @@ func (state *streamTranslator) writeCompletePart(
 		var delta render.ReasoningDelta
 		delta.Text = part.Text
 		event = delta
+		if part.ThoughtSignature != "" {
+			metadata = &render.ReplayMetadata{
+				Part: thoughtSignaturePart(part.ThoughtSignature),
+			}
+		}
 	case part.Text != "":
 		state.answer.WriteString(part.Text)
 		event = render.TextDelta{Text: part.Text}
+		if part.ThoughtSignature != "" {
+			metadata = &render.ReplayMetadata{
+				Part: thoughtSignaturePart(part.ThoughtSignature),
+			}
+		}
+	case part.ThoughtSignature != "":
+		state.wroteEvent = true
+		if err := writer.WriteEvent(render.ReplayMetadata{
+			Part: thoughtSignaturePart(part.ThoughtSignature),
+		}); err != nil {
+			return geminiStreamError(ctx, "write thought signature for", err)
+		}
+
+		return nil
 	default:
 		return nil
 	}
@@ -211,6 +230,15 @@ func toolSignaturePart(id, signature string) render.SyntheticPart {
 	var part render.SyntheticPart
 	part.Kind = render.SyntheticToolSignature
 	part.Ref = id
+	part.Signature = signature
+	part.Origin = render.OriginAntigravity
+
+	return part
+}
+
+func thoughtSignaturePart(signature string) render.SyntheticPart {
+	var part render.SyntheticPart
+	part.Kind = render.SyntheticThoughtSignature
 	part.Signature = signature
 	part.Origin = render.OriginAntigravity
 

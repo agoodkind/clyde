@@ -55,6 +55,10 @@ func projectAssistantText(
 			if nativeThinking == "" && part.Body != "" {
 				thinking = append(thinking, part.Body)
 			}
+		case adapterrender.SyntheticKindNotice,
+			adapterrender.SyntheticRedactedThinking,
+			adapterrender.SyntheticToolSignature,
+			adapterrender.SyntheticThoughtSignature:
 		}
 	}
 

@@ -66,6 +66,9 @@ const (
 	SyntheticRedactedThinking SyntheticContentKind = "redacted_thinking"
 	// SyntheticToolSignature stores an opaque signature with its tool call ID.
 	SyntheticToolSignature SyntheticContentKind = "tool_signature"
+	// SyntheticThoughtSignature stores an opaque turn-level thought signature
+	// issued by Gemini through Code Assist.
+	SyntheticThoughtSignature SyntheticContentKind = "thought_signature"
 )
 
 // SyntheticPart represents one ordered segment of an assistant reply.
@@ -877,7 +880,7 @@ func MaterializeSyntheticParts(
 			out = append(out, materializeReasoningPart(p.Body, p.Signature, p.Origin, strategy)...)
 		case SyntheticRedactedThinking:
 			out = append(out, materializeRedactedThinkingPart(p.Encrypted, p.Origin, strategy)...)
-		case SyntheticNotice, SyntheticToolSignature:
+		case SyntheticNotice, SyntheticToolSignature, SyntheticThoughtSignature:
 			continue
 		}
 	}

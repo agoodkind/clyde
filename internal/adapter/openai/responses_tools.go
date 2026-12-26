@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+
+	adaptercontent "goodkind.io/clyde/internal/adapter/content"
 )
 
 // responsesToolLabelUnnamed labels a dropped entry that carries no usable
@@ -105,6 +107,10 @@ var knownDroppableToolTypes = map[string]bool{
 	"tool_search":          true,
 }
 
+type responsesWebSearchFilters struct {
+	AllowedDomains []string `json:"allowed_domains"`
+}
+
 // responsesToolEnvelope is the lenient view of one Responses `tools`
 // entry. It mirrors the fields Tool.UnmarshalJSON reads, but it is decoded
 // per element without the strict type rejection so built-in and custom
@@ -113,16 +119,55 @@ var knownDroppableToolTypes = map[string]bool{
 // that mixes client function tools with OpenAI built-ins, so it stays raw
 // until this classifier splits it.
 type responsesToolEnvelope struct {
-	Tools       []json.RawMessage   `json:"tools"`
-	Type        string              `json:"type"`
-	Execution   string              `json:"execution"`
-	Function    *ToolFunctionSchema `json:"function"`
-	Name        string              `json:"name"`
-	Description string              `json:"description"`
-	Parameters  json.RawMessage     `json:"parameters"`
-	InputSchema json.RawMessage     `json:"input_schema"`
-	Format      json.RawMessage     `json:"format"`
-	Strict      *bool               `json:"strict"`
+	Tools             []json.RawMessage          `json:"tools"`
+	Type              string                     `json:"type"`
+	Execution         string                     `json:"execution"`
+	Function          *ToolFunctionSchema        `json:"function"`
+	Name              string                     `json:"name"`
+	Description       string                     `json:"description"`
+	Parameters        json.RawMessage            `json:"parameters"`
+	InputSchema       json.RawMessage            `json:"input_schema"`
+	Format            json.RawMessage            `json:"format"`
+	Strict            *bool                      `json:"strict"`
+	ExternalWebAccess *bool                      `json:"external_web_access"`
+	Filters           *responsesWebSearchFilters `json:"filters"`
+}
+
+// ExtractResponsesWebSearchTool scans a raw Responses `tools` array and
+// returns the first built-in web_search or web_search_preview configuration.
+func ExtractResponsesWebSearchTool(raw json.RawMessage) *WebSearchTool {
+	trimmed := strings.TrimSpace(string(raw))
+	if trimmed == "" || trimmed == string(responsesPresenceTokenNull) {
+		return nil
+	}
+
+	var entries []json.RawMessage
+	if err := json.Unmarshal(raw, &entries); err != nil {
+		return nil
+	}
+
+	for _, entry := range entries {
+		var env responsesToolEnvelope
+		if err := json.Unmarshal(entry, &env); err != nil {
+			continue
+		}
+
+		if env.Type != "web_search" && env.Type != "web_search_preview" {
+			continue
+		}
+
+		var allowedDomains []string
+		if env.Filters != nil && len(env.Filters.AllowedDomains) > 0 {
+			allowedDomains = append([]string(nil), env.Filters.AllowedDomains...)
+		}
+
+		return &WebSearchTool{
+			ExternalWebAccess: env.ExternalWebAccess,
+			AllowedDomains:    allowedDomains,
+		}
+	}
+
+	return nil
 }
 
 // SplitResponsesTools leniently parses a Responses `tools` array. It keeps
@@ -515,18 +560,19 @@ type ResponsesReasoningPart struct {
 
 // ResponsesInputMessage maps one Responses input item to chat history.
 type ResponsesInputMessage struct {
-	Type      string                   `json:"type"`
-	Role      string                   `json:"role"`
-	Content   json.RawMessage          `json:"content"`
-	Summary   []ResponsesReasoningPart `json:"summary"`
-	Name      string                   `json:"name"`
-	Namespace string                   `json:"namespace"`
-	CallID    string                   `json:"call_id"`
-	Execution string                   `json:"execution"`
-	Arguments json.RawMessage          `json:"arguments"`
-	Input     string                   `json:"input"`
-	Output    json.RawMessage          `json:"output"`
-	Tools     json.RawMessage          `json:"tools"`
+	Type             string                   `json:"type"`
+	Role             string                   `json:"role"`
+	Content          json.RawMessage          `json:"content"`
+	Summary          []ResponsesReasoningPart `json:"summary"`
+	EncryptedContent string                   `json:"encrypted_content"`
+	Name             string                   `json:"name"`
+	Namespace        string                   `json:"namespace"`
+	CallID           string                   `json:"call_id"`
+	Execution        string                   `json:"execution"`
+	Arguments        json.RawMessage          `json:"arguments"`
+	Input            string                   `json:"input"`
+	Output           json.RawMessage          `json:"output"`
+	Tools            json.RawMessage          `json:"tools"`
 }
 
 // HasDiscoveredTools reports whether this input item carries dynamically
@@ -712,7 +758,8 @@ func (item ResponsesInputMessage) ToolMessage() (ChatMessage, bool, error) {
 
 // ReasoningMessage maps a Responses `reasoning` input item to an assistant
 // ChatMessage carrying plain-text reasoning when summary or content text is
-// present. Encrypted-only reasoning items without plain text return false.
+// present, and any Clyde-tagged encrypted replay signature. Foreign
+// encrypted-only reasoning items without plain text return false.
 func (item ResponsesInputMessage) ReasoningMessage() (ChatMessage, bool) {
 	var message ChatMessage
 	if item.Type != ResponsesInputTypeReasoning {
@@ -724,12 +771,29 @@ func (item ResponsesInputMessage) ReasoningMessage() (ChatMessage, bool) {
 		texts = collectReasoningPartTexts(item.Summary)
 	}
 
-	if len(texts) == 0 {
+	origin, signature, hasReplay := adaptercontent.DecodeEncryptedReplay(item.EncryptedContent)
+	if len(texts) == 0 && !hasReplay {
 		return message, false
 	}
 
 	message.Role = assistantRole
-	message.Reasoning = strings.Join(texts, "\n\n")
+	if len(texts) > 0 {
+		message.Reasoning = strings.Join(texts, "\n\n")
+	}
+
+	if hasReplay {
+		message.ReplayParts = append(
+			message.ReplayParts,
+			adaptercontent.ReplayPart{
+				Kind:      adaptercontent.ReplayKindThoughtSignature,
+				Body:      "",
+				Ref:       "",
+				Encrypted: "",
+				Origin:    origin,
+				Signature: signature,
+			},
+		)
+	}
 
 	return message, true
 }

@@ -150,7 +150,7 @@ Behaviors that extend or narrow the standard OpenAI contract on a generic OpenAI
 | Tool output images | Normalizes `function_call_output` and `custom_tool_call_output` with the regular message converter. Forwards valid images as image blocks for vision-enabled Antigravity and Anthropic models, or logs a warning and inserts `[image]` text when vision is disabled or the image URL uses an unsupported format. |
 | `access_programs` | Always returns `null` in Responses output and rejects non-null inputs with HTTP 400. |
 | Missing Responses usage | On a generic OpenAI listener, returns HTTP 502 (non-streaming) or `response.failed` (streaming) instead of substituting zero. |
-| Optional no-op hints | Accepts `prompt_cache_key`, `prompt_cache_options`, `prompt_cache_retention`, `safety_identifier`, `prediction`, `user`, and `metadata` without changing output. |
+| Optional no-op hints | Accepts `prompt_cache_key`, `prompt_cache_options`, `prompt_cache_retention`, `safety_identifier`, `prediction`, `user`, `metadata`, `client_metadata`, and `request_country` without changing output. |
 | Usage notices | Usage notice text insertion is outside this contract. |
 
 ## Streaming Responses input
@@ -180,14 +180,14 @@ Fields rejected with HTTP 400 across all translated providers:
 - Unrecognized top-level fields (`unknown_parameter`)
 - `stream_options` without `stream: true` (`invalid_parameter`)
 - `verbosity`, `web_search_options`, and `moderation`
-- Built-in or custom tools in Responses that the target provider cannot run
+- Built-in or custom tools in Responses that the target provider cannot run (Antigravity supports `web_search` via Google Search grounding directly when no function tools are declared, or via a separated internal search call when function tools are present)
 - On Legacy Completions (`/v1/completions`): token-array prompts, multiple prompts, `suffix`, `echo: true`, `logprobs`, `best_of` above 1, and `n` above 1
 
 Request fields that Codex, Anthropic, and Antigravity handle differently (OpenAI-compatible passthrough forwards every field unchanged; when a provider uses `transport = "cli"`, Clyde also enforces the CLI driver's declared capabilities and rejects unsupported sampling, output-cap, stop-sequence, `tool_choice`, and `response_format` values on the generic OpenAI listener):
 
 | Field | Codex | Anthropic | Antigravity |
 | --- | --- | --- | --- |
-| `parallel_tool_calls: false` | Forwarded | Limits tool use to one call per turn | Both listeners reject the request before generation. |
+| `parallel_tool_calls: false` | Forwarded | Limits tool use to one call per turn | Enforces at most one tool call per turn |
 | `n` above 1 | Rejected | Rejected | Rejected |
 | `temperature` | Rejected unless 1 | Forwarded up to 1 | Forwarded |
 | `top_p` | Rejected unless 1 | Forwarded | Forwarded |

@@ -14,6 +14,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"goodkind.io/clyde/internal/adapter/openai"
 	"goodkind.io/clyde/internal/adapter/provider"
 	"goodkind.io/clyde/internal/adapter/quota"
 	"goodkind.io/clyde/internal/adapter/resolver"
@@ -234,7 +235,7 @@ func (p *Provider) Execute(
 	var result provider.Result
 	order := p.keepAlives.turnOrder()
 
-	body, err := BuildGenerateContent(request, p.includeThoughts)
+	body, syntheticWebSearch, err := buildGenerateContent(request, p.includeThoughts)
 	if err != nil {
 		return result, err
 	}
@@ -314,7 +315,7 @@ func (p *Provider) Execute(
 		turn.prepare(ctx, p, envelope, credentials, identity)
 	}
 
-	return p.readPreparedGeneration(
+	return p.executePreparedGeneration(
 		ctx,
 		token,
 		envelope,
@@ -323,7 +324,63 @@ func (p *Provider) Execute(
 		toolMapper,
 		writer,
 		metadata,
+		syntheticWebSearch,
+		request.OpenAI,
 	)
+}
+
+func (p *Provider) executePreparedGeneration(
+	ctx context.Context,
+	token string,
+	envelope CodeAssistEnvelope,
+	headers http.Header,
+	turn *keepAliveTurn,
+	toolMapper toolNameMapper,
+	writer provider.EventWriter,
+	metadata EnvelopeMetadata,
+	syntheticWebSearch string,
+	openAIReq openai.ChatRequest,
+) (provider.Result, error) {
+	effectiveWriter := writer
+	var serialLimiter *serialToolLimiter
+	if openAIReq.ParallelTools != nil && !*openAIReq.ParallelTools && writer != nil {
+		serialLimiter = newSerialToolLimiter(writer)
+		effectiveWriter = serialLimiter
+	}
+
+	var execResult provider.Result
+	var err error
+	if syntheticWebSearch != "" {
+		execResult, err = p.readPreparedGenerationWithWebSearch(
+			ctx,
+			token,
+			envelope,
+			headers,
+			turn,
+			toolMapper,
+			effectiveWriter,
+			metadata,
+			syntheticWebSearch,
+			openAIReq.WebSearch,
+		)
+	} else {
+		execResult, err = p.readPreparedGeneration(
+			ctx,
+			token,
+			envelope,
+			headers,
+			turn,
+			toolMapper,
+			effectiveWriter,
+			metadata,
+		)
+	}
+
+	if serialLimiter != nil {
+		serialLimiter.clampResult(&execResult)
+	}
+
+	return execResult, err
 }
 
 func (p *Provider) readPreparedGeneration(

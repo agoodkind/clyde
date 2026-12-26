@@ -88,8 +88,39 @@ type functionOutput struct {
 	Output string `json:"output"`
 }
 
+// googleSearchTool serializes to the empty JSON object `{}` required by the
+// Gemini Code Assist API contract for built-in Google Search grounding.
+type googleSearchTool struct {
+	enabled bool
+}
+
+func newGoogleSearchTool() *googleSearchTool {
+	return &googleSearchTool{enabled: true}
+}
+
+// MarshalJSON encodes the Gemini Code Assist googleSearch tool object.
+//
+// When enabled, the wire format is an empty JSON object required by the
+// Gemini GenerateContent schema. Disabled values serialize as JSON null.
+//
+// Example JSON containing an enabled googleSearch entry:
+//
+//	{"googleSearch":{}}
+//
+// Results:
+//   - encoded: JSON bytes for the googleSearch value.
+//   - error: always nil.
+func (g googleSearchTool) MarshalJSON() ([]byte, error) {
+	if !g.enabled {
+		return []byte("null"), nil
+	}
+
+	return []byte("{}"), nil
+}
+
 type tool struct {
-	FunctionDeclarations []declaration `json:"functionDeclarations"`
+	FunctionDeclarations []declaration     `json:"functionDeclarations,omitempty"`
+	GoogleSearch         *googleSearchTool `json:"googleSearch,omitempty"`
 }
 
 type declaration struct {

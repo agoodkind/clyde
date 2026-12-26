@@ -7,6 +7,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -638,6 +639,7 @@ func (s *Server) dispatchResponsesStream(
 	writer.itemBase = responsesItemBase(responsesResponseID(resolvedReq.RequestID))
 	writer.saveCompleted = s.responseSaver(ctx, resolvedReq)
 	writer.requireUsageDetails = listenerFollowsDocumentedContract(ctx)
+	writer.includeEncryptedReasoning = requestsEncryptedReasoning(resolvedReq)
 
 	if !prepared.beginOnFirstEvent {
 		if beginErr := writer.begin(); beginErr != nil {
@@ -710,6 +712,10 @@ func (s *Server) dispatchResponsesStream(
 	}
 }
 
+func requestsEncryptedReasoning(resolvedReq adapterresolver.ResolvedRequest) bool {
+	return slices.Contains(resolvedReq.OpenAI.Include, "reasoning.encrypted_content")
+}
+
 // dispatchResponsesCollect runs the provider with the buffering collector
 // writer, then assembles the non-streaming Responses response object from
 // the collected events and provider result.
@@ -761,15 +767,12 @@ func (s *Server) dispatchResponsesCollect(
 
 	if listenerFollowsDocumentedContract(ctx) {
 		if missing := adapteropenai.MissingResponsesUsageDetail(usage); missing != "" {
-			s.respondAdapterError(
-				w,
-				r,
-				adapterErrUpstreamFailed(
-					prepared.path,
-					"model provider omitted usage."+missing,
-					nil,
-				),
+			err := adapterErrUpstreamFailed(
+				prepared.path,
+				"model provider omitted usage."+missing,
+				nil,
 			)
+			s.respondAdapterError(w, r, err)
 
 			return
 		}
@@ -777,7 +780,12 @@ func (s *Server) dispatchResponsesCollect(
 
 	status, incompleteDetails := adapteropenai.ResponsesTerminalForFinishReason(result.FinishReason)
 	itemResponseID := responsesResponseID(resolvedReq.RequestID)
-	output := responsesOutputFromEvents(itemResponseID, collector.events, status)
+	output := responsesOutputFromEventsWithOptions(
+		itemResponseID,
+		collector.events,
+		status,
+		requestsEncryptedReasoning(resolvedReq),
+	)
 	if result.FinalResponse != nil {
 		output = nil
 	}

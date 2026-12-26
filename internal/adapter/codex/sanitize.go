@@ -86,9 +86,12 @@ func sanitizeAssistantParts(
 			b.WriteString(p.Body)
 		case adapterrender.SyntheticReasoning:
 			b.WriteString(sanitizeReasoningPartForCodex(p, strategy, encryptedMode))
-		case adapterrender.SyntheticRedactedThinking, adapterrender.SyntheticNotice:
-			// Redacted thinking and notice envelopes never ride in the
-			// Codex upstream message body.
+		case adapterrender.SyntheticRedactedThinking,
+			adapterrender.SyntheticNotice,
+			adapterrender.SyntheticToolSignature,
+			adapterrender.SyntheticThoughtSignature:
+			// Redacted thinking, notice, and signature envelopes never ride in
+			// the Codex upstream message body.
 		}
 	}
 

@@ -72,9 +72,18 @@ func BuildGenerateContent(
 	request resolver.ResolvedRequest,
 	includeThoughts bool,
 ) (GenerateContentRequest, error) {
+	body, _, err := buildGenerateContent(request, includeThoughts)
+
+	return body, err
+}
+
+func buildGenerateContent(
+	request resolver.ResolvedRequest,
+	includeThoughts bool,
+) (GenerateContentRequest, string, error) {
 	var result GenerateContentRequest
 	if strings.TrimSpace(request.Model) == "" {
-		return result, invalid("Antigravity requires a model name")
+		return result, "", invalid("Antigravity requires a model name")
 	}
 
 	var system content
@@ -88,7 +97,7 @@ func BuildGenerateContent(
 	for index, message := range request.OpenAI.Messages {
 		item, err := mapMessage(message, calls, visionDisabled)
 		if err != nil {
-			return GenerateContentRequest{}, err
+			return GenerateContentRequest{}, "", err
 		}
 
 		if messageRole(message.Role) == roleTool && index > 0 &&
@@ -115,16 +124,49 @@ func BuildGenerateContent(
 
 	ensureFunctionCallSignatures(result.Contents)
 
+	if request.OpenAI.ParallelTools != nil && !*request.OpenAI.ParallelTools {
+		system.Parts = append(
+			system.Parts,
+			textPart(
+				"Call at most one function per turn. Do not emit multiple tool calls in parallel.",
+			),
+		)
+	}
+
 	if len(system.Parts) > 0 {
 		system.Role = roleUser
 		result.SystemInstruction = &system
 	}
 
+	tools, syntheticWebSearch, err := buildRequestTools(request.OpenAI)
+	if err != nil {
+		return GenerateContentRequest{}, "", err
+	}
+
+	result.Tools = tools
+
+	choice, err := mapChoice(request.OpenAI.ToolChoice)
+	if err != nil {
+		return GenerateContentRequest{}, "", err
+	}
+
+	result.ToolConfig = choice
+	options, err := mapGeneration(request, includeThoughts)
+	if err != nil {
+		return GenerateContentRequest{}, "", err
+	}
+
+	result.GenerationConfig = options
+
+	return result, syntheticWebSearch, nil
+}
+
+func buildRequestTools(request openai.ChatRequest) ([]tool, string, error) {
 	var functions []declaration
 
-	for _, input := range request.OpenAI.Tools {
+	for _, input := range request.Tools {
 		if input.Type != functionToolType || input.Function.Name == "" {
-			return GenerateContentRequest{}, invalid("Gemini requires named function tools")
+			return nil, "", invalid("Gemini requires named function tools")
 		}
 
 		functions = append(
@@ -137,24 +179,22 @@ func BuildGenerateContent(
 		)
 	}
 
-	if len(functions) > 0 {
-		result.Tools = []tool{{FunctionDeclarations: functions}}
+	if request.WebSearch == nil {
+		if len(functions) == 0 {
+			return nil, "", nil
+		}
+
+		return []tool{{FunctionDeclarations: functions, GoogleSearch: nil}}, "", nil
 	}
 
-	choice, err := mapChoice(request.OpenAI.ToolChoice)
-	if err != nil {
-		return GenerateContentRequest{}, err
+	if len(functions) == 0 {
+		return []tool{{FunctionDeclarations: nil, GoogleSearch: newGoogleSearchTool()}}, "", nil
 	}
 
-	result.ToolConfig = choice
-	options, err := mapGeneration(request, includeThoughts)
-	if err != nil {
-		return GenerateContentRequest{}, err
-	}
+	syntheticWebSearch := pickSyntheticWebSearchName(functions)
+	functions = append(functions, syntheticWebSearchDeclaration(syntheticWebSearch))
 
-	result.GenerationConfig = options
-
-	return result, nil
+	return []tool{{FunctionDeclarations: functions, GoogleSearch: nil}}, syntheticWebSearch, nil
 }
 
 func mapMessage(
@@ -416,6 +456,20 @@ func appendReplayParts(
 		case render.SyntheticToolSignature:
 			if saved.Origin == render.OriginAntigravity && saved.Ref != "" {
 				signatures[saved.Ref] = saved.Signature
+			}
+		case render.SyntheticThoughtSignature:
+			if saved.Origin == render.OriginAntigravity && saved.Signature != "" {
+				result.Parts = append(
+					result.Parts,
+					part{
+						Text:             nil,
+						Thought:          false,
+						InlineData:       nil,
+						FunctionCall:     nil,
+						FunctionResponse: nil,
+						ThoughtSignature: saved.Signature,
+					},
+				)
 			}
 		case render.SyntheticKindNotice, render.SyntheticRedactedThinking:
 			replayedContent = true

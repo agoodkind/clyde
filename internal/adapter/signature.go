@@ -228,9 +228,9 @@ func (w *responsesReplayWriter) WriteEvent(event render.Event) error {
 	case render.ReplayMetadata:
 		if value.Part.Kind == render.SyntheticToolSignature {
 			w.signatures = append(w.signatures, value.Part)
-		}
 
-		return nil
+			return nil
+		}
 	}
 
 	if err := w.EventWriter.WriteEvent(event); err != nil {

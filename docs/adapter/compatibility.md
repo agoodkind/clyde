@@ -157,7 +157,7 @@ warns for nothing.
 | `top_p` | omit and warn | carry through | carry through |
 | `stop` | omit and warn | carry through | carry through |
 | `store` | override to false and warn | omit and warn | omit and warn |
-| `include` | carry through | omit and warn | omit and warn |
+| `include` | carry through | omit and warn | partial (`reasoning.encrypted_content`) |
 | `service_tier` | carry through | omit and warn | omit and warn |
 | `truncation` | omit and warn | omit and warn | omit and warn |
 | `prompt_cache_retention` | omit and warn | omit and warn | omit and warn |
