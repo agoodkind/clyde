@@ -79,6 +79,12 @@ Clyde saves input as an ordered array of Responses items and converts a
 string input to one user message. Clyde preserves file IDs in the input
 items and saves each turn's instructions separately.
 
+Send a saved Clyde ID in `previous_response_id` to continue on a model
+that Clyde translates. Clyde reads the prior input, output, and file
+references before sending the new request. Clients can send the same
+prior ID more than once to start separate branches. Each new request
+supplies its own top-level `instructions`.
+
 Translated Responses include the local ID in the response object. Native
 Codex Responses report the local ID in the `X-Clyde-Response-ID` header and
 keep the upstream ID in the original response body. For an uncompressed
@@ -130,7 +136,7 @@ Behaviors that extend or narrow the standard OpenAI contract on a generic OpenAI
 | Unsupported model rejections | Provider rejections from Codex, Anthropic, and Gemini return `error.code` set to `model_not_supported` and `error.param` set to `model`. |
 | Quota exhaustion | On `/v1/responses`, returns HTTP 429 with `error.code` set to `insufficient_quota` and `error.type` set to `usage_limit_reached`, plus `error.resets_at` in Unix seconds when available so Codex stops retrying. On `/v1/chat/completions`, keeps HTTP 429 with `rate_limit_error` and omits `resets_at`. |
 | Unmapped upstream failures | Failures without an upstream HTTP status map to HTTP 429 (rate limit), 401 (authentication), 502 (network or generic failure), or 503 (unavailable backend). Upstream 5xx statuses other than 500, 502, 503, and 504 return HTTP 500. |
-| Conversation history | Clients supply conversation history on each request. Clyde rejects `previous_response_id`, `prompt`, and `conversation` with HTTP 400. See [Saved responses](#saved-responses) for local retention and retrieval. |
+| Conversation history | Clyde accepts `previous_response_id` for [saved Clyde responses](#saved-responses). Requests with `prompt` or `conversation` return HTTP 400. |
 | Gemini tool signatures | Saves signature metadata locally. Streaming and non-streaming Responses clients return the original `function_call` items with their `function_call_output` items without added signatures or replay markers. |
 | Incomplete Gemini generation | Retries empty or usage-only streams within the provider retry budget. If the retry budget runs out, the generic OpenAI listener returns HTTP 502 and the Cursor listener returns HTTP 400. If Clyde has already sent part of the answer, it ends the stream with the endpoint's error event. |
 | Tool output images | Normalizes `function_call_output` and `custom_tool_call_output` with the regular message converter. Forwards valid images as image blocks for vision-enabled Antigravity and Anthropic models, or logs a warning and inserts `[image]` text when vision is disabled or the image URL uses an unsupported format. |

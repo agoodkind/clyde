@@ -114,7 +114,6 @@ var jsonNull = json.RawMessage(`null`)
 
 // NewResponsesEcho writes the documented default for each omitted field.
 // Clyde sets store to true after it saves a completed response.
-// Clyde writes previous_response_id as null because it rejects that field.
 func NewResponsesEcho(rr ResponsesRequest) ResponsesEcho {
 	names := make(map[string]qualifiedFunction)
 	discovered := rr.DiscoveredTools
@@ -130,7 +129,7 @@ func NewResponsesEcho(rr ResponsesRequest) ResponsesEcho {
 		MaxOutputTokens:    echoInt(rr.MaxOutputTokens),
 		Metadata:           echoRawOr(rr.Metadata, responsesMetadataEmpty),
 		ParallelToolCalls:  echoBool(rr.ParallelTools, true),
-		PreviousResponseID: jsonNull,
+		PreviousResponseID: echoString(rr.PreviousResponseID),
 		Reasoning:          echoReasoning(rr.Reasoning),
 		Store:              json.RawMessage(`false`),
 		Temperature:        echoNumber(rr.Temperature, 1),
