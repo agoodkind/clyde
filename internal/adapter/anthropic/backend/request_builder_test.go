@@ -1317,3 +1317,139 @@ func TestBuildRequestOmitsSamplingWhenAbsent(t *testing.T) {
 func encodeChatContent(text string) ([]byte, error) {
 	return json.Marshal(text)
 }
+
+func TestBuildRequestEmitsConversationLineageFields(t *testing.T) {
+	adaptiveModel := adaptermodel.ResolvedAlias{
+		Alias:           "clyde-opus-4-7-adaptive",
+		WireModel:       "claude-opus-4-7",
+		MaxOutputTokens: 32000,
+		Thinking:        adaptermodel.ThinkingAdaptive,
+	}
+
+	t.Run(
+		"first turn emits main thread, null diagnostics, and empty data_flow",
+		func(t *testing.T) {
+			cfg := requestBuilderConfig()
+			cfg.EmitLineageFields = true
+			cfg.ThreadType = "main"
+
+			out, err := BuildRequest(
+				context.Background(),
+				requestBuilderChatRequest(),
+				resolvedForTest(adaptiveModel),
+				"",
+				cfg,
+				"req-lineage-first",
+			)
+			if err != nil {
+				t.Fatalf("BuildRequest: %v", err)
+			}
+
+			encoded, err := json.Marshal(out)
+			if err != nil {
+				t.Fatalf("marshal: %v", err)
+			}
+
+			body := string(encoded)
+			if !strings.Contains(body, `"thread":{"type":"main"}`) {
+				t.Fatalf("expected thread with type=main and no previous_message_id, got %s", body)
+			}
+
+			if !strings.Contains(body, `"diagnostics":{"previous_message_id":null}`) {
+				t.Fatalf(
+					"expected diagnostics with explicit null previous_message_id, got %s",
+					body,
+				)
+			}
+
+			wantDataFlow := `"data_flow":{"complete":true,` +
+				`"previous_message_ids":[],"edges":[],"derived_from":[]}`
+			if !strings.Contains(body, wantDataFlow) {
+				t.Fatalf("expected %s, got %s", wantDataFlow, body)
+			}
+		},
+	)
+
+	t.Run(
+		"continuation turn emits matching previous_message_id across fields",
+		func(t *testing.T) {
+			cfg := requestBuilderConfig()
+			cfg.EmitLineageFields = true
+			cfg.ThreadType = "main"
+			cfg.PreviousMessageID = "msg_01"
+			cfg.PreviousMessageIDs = []string{"msg_01"}
+
+			out, err := BuildRequest(
+				context.Background(),
+				requestBuilderChatRequest(),
+				resolvedForTest(adaptiveModel),
+				"",
+				cfg,
+				"req-lineage-cont",
+			)
+			if err != nil {
+				t.Fatalf("BuildRequest: %v", err)
+			}
+
+			encoded, err := json.Marshal(out)
+			if err != nil {
+				t.Fatalf("marshal: %v", err)
+			}
+
+			body := string(encoded)
+			wantThread := `"thread":{"type":"main","previous_message_id":"msg_01"}`
+			if !strings.Contains(body, wantThread) {
+				t.Fatalf("expected thread with previous_message_id=msg_01, got %s", body)
+			}
+
+			if !strings.Contains(body, `"diagnostics":{"previous_message_id":"msg_01"}`) {
+				t.Fatalf("expected diagnostics with previous_message_id=msg_01, got %s", body)
+			}
+
+			wantDataFlow := `"data_flow":{"complete":true,` +
+				`"previous_message_ids":["msg_01"],"edges":[],"derived_from":[]}`
+			if !strings.Contains(body, wantDataFlow) {
+				t.Fatalf("expected %s, got %s", wantDataFlow, body)
+			}
+		},
+	)
+
+	t.Run(
+		"default zero-value config omits thread, diagnostics, and data_flow",
+		func(t *testing.T) {
+			out, err := BuildRequest(
+				context.Background(),
+				requestBuilderChatRequest(),
+				resolvedForTest(adaptiveModel),
+				"",
+				requestBuilderConfig(),
+				"req-lineage-default",
+			)
+			if err != nil {
+				t.Fatalf("BuildRequest: %v", err)
+			}
+
+			if out.Thread != nil || out.Diagnostics != nil || out.DataFlow != nil {
+				t.Fatalf(
+					"expected nil lineage fields, got thread=%+v diagnostics=%+v data_flow=%+v",
+					out.Thread,
+					out.Diagnostics,
+					out.DataFlow,
+				)
+			}
+
+			encoded, err := json.Marshal(out)
+			if err != nil {
+				t.Fatalf("marshal: %v", err)
+			}
+
+			body := string(encoded)
+
+			for _, key := range []string{`"thread"`, `"diagnostics"`, `"data_flow"`} {
+				if strings.Contains(body, key) {
+					t.Fatalf("default request leaked %s into wire JSON: %s", key, body)
+				}
+			}
+		},
+	)
+}

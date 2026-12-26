@@ -535,3 +535,158 @@ func TestAnthropicIngressProviderErrorPreservesNativeRateLimitShape(t *testing.T
 		t.Fatalf("message=%q", envelope.Error.Message)
 	}
 }
+
+func TestAnthropicLineageTrackerAndBuildWire(t *testing.T) {
+	t.Parallel()
+
+	server := &Server{
+		anthr: anthropic.New(
+			nil,
+			nil,
+			anthropic.Config{
+				UserAgent:          "claude-cli/2.1.123",
+				SystemPromptPrefix: "You are Claude Code.",
+				CCVersion:          "2.1.123",
+				CCEntrypoint:       "sdk-cli",
+			},
+		),
+		log: slog.New(slog.NewTextHandler(io.Discard, nil)),
+	}
+
+	resolved := adapterresolver.ResolvedRequest{
+		Provider:        adapterresolver.ProviderAnthropic,
+		Model:           "claude-opus-4-7",
+		MaxOutputTokens: 4096,
+		Thinking:        "adaptive",
+		OpenAI: adapteropenai.ChatRequest{
+			Model:    "clyde-opus-4-7",
+			Metadata: json.RawMessage(`{"cursorConversationId":"conv-lineage-1"}`),
+			Messages: []adapteropenai.ChatMessage{
+				{Role: "user", Content: json.RawMessage(`"hello"`)},
+			},
+		},
+	}
+
+	first, err := server.prepareAnthropicProviderRequest(
+		context.Background(),
+		resolved,
+		"req-lineage-1",
+	)
+	if err != nil {
+		t.Fatalf("first prepareAnthropicProviderRequest() error = %v", err)
+	}
+
+	if first.Request.Thread == nil || first.Request.Thread.Type != "main" ||
+		first.Request.Thread.PreviousMessageID != "" {
+		t.Fatalf(
+			"first Thread = %+v, want type=main empty previous_message_id",
+			first.Request.Thread,
+		)
+	}
+
+	if first.Request.Diagnostics == nil || first.Request.Diagnostics.PreviousMessageID != nil {
+		t.Fatalf("first Diagnostics = %+v, want nil previous_message_id", first.Request.Diagnostics)
+	}
+
+	if first.Request.DataFlow == nil || len(first.Request.DataFlow.PreviousMessageIDs) != 0 {
+		t.Fatalf("first DataFlow = %+v, want empty previous_message_ids", first.Request.DataFlow)
+	}
+
+	server.recordAnthropicLineage(context.Background(), resolved.OpenAI, &resolved, "msg_01")
+
+	second, err := server.prepareAnthropicProviderRequest(
+		context.Background(),
+		resolved,
+		"req-lineage-2",
+	)
+	if err != nil {
+		t.Fatalf("second prepareAnthropicProviderRequest() error = %v", err)
+	}
+
+	if second.Request.Thread == nil || second.Request.Thread.Type != "main" ||
+		second.Request.Thread.PreviousMessageID != "msg_01" {
+		t.Fatalf("second Thread = %+v, want previous_message_id=msg_01", second.Request.Thread)
+	}
+
+	if second.Request.Diagnostics == nil ||
+		second.Request.Diagnostics.PreviousMessageID == nil ||
+		*second.Request.Diagnostics.PreviousMessageID != "msg_01" {
+		t.Fatalf(
+			"second Diagnostics = %+v, want previous_message_id=msg_01",
+			second.Request.Diagnostics,
+		)
+	}
+
+	if second.Request.DataFlow == nil ||
+		len(second.Request.DataFlow.PreviousMessageIDs) != 1 ||
+		second.Request.DataFlow.PreviousMessageIDs[0] != "msg_01" {
+		t.Fatalf(
+			"second DataFlow = %+v, want previous_message_ids=[msg_01]",
+			second.Request.DataFlow,
+		)
+	}
+
+	subResolved := resolved
+	subResolved.OpenAI.Metadata = json.RawMessage(
+		`{"cursorConversationId":"conv-sub-1","subagent":"true"}`,
+	)
+	subReq, err := server.prepareAnthropicProviderRequest(
+		context.Background(),
+		subResolved,
+		"req-lineage-sub",
+	)
+	if err != nil {
+		t.Fatalf("subagent prepareAnthropicProviderRequest() error = %v", err)
+	}
+
+	if subReq.Request.Thread == nil || subReq.Request.Thread.Type != "subagent" {
+		t.Fatalf("subagent Thread = %+v, want type=subagent", subReq.Request.Thread)
+	}
+}
+
+func TestAnthropicLineageTrackerBounds(t *testing.T) {
+	t.Parallel()
+
+	var tracker anthropicLineageTracker
+
+	for i := range anthropicLineageMaxMessageIDs + 5 {
+		tracker.Record("conv-cap", fmt.Sprintf("msg_%02d", i))
+	}
+
+	snap, ok := tracker.Lookup("conv-cap")
+	if !ok {
+		t.Fatal("expected conv-cap to be tracked")
+	}
+
+	if len(snap.PreviousMessageIDs) != anthropicLineageMaxMessageIDs {
+		t.Fatalf(
+			"len(PreviousMessageIDs) = %d, want %d",
+			len(snap.PreviousMessageIDs),
+			anthropicLineageMaxMessageIDs,
+		)
+	}
+
+	if snap.PreviousMessageID != fmt.Sprintf("msg_%02d", anthropicLineageMaxMessageIDs+4) {
+		t.Fatalf("PreviousMessageID = %q, want latest", snap.PreviousMessageID)
+	}
+
+	if snap.PreviousMessageIDs[0] != "msg_05" {
+		t.Fatalf("oldest retained message ID = %q, want msg_05", snap.PreviousMessageIDs[0])
+	}
+
+	var convTracker anthropicLineageTracker
+
+	for i := range anthropicLineageMaxConversations + 3 {
+		convTracker.Record(fmt.Sprintf("conv_%04d", i), "msg_1")
+	}
+
+	if _, exists := convTracker.Lookup("conv_0000"); exists {
+		t.Fatal("expected oldest conversation conv_0000 to be evicted")
+	}
+
+	if _, exists := convTracker.Lookup(
+		fmt.Sprintf("conv_%04d", anthropicLineageMaxConversations+2),
+	); !exists {
+		t.Fatal("expected newest conversation to be retained")
+	}
+}
