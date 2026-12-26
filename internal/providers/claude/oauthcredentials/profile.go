@@ -5,9 +5,16 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"os"
+	"path/filepath"
 	"strings"
 
 	"goodkind.io/clyde/internal/authprofile"
+)
+
+const (
+	profileDirPerm  = 0o700
+	profileFilePerm = 0o600
 )
 
 // ProviderKey identifies Anthropic Claude inside Clyde's shared login profile
@@ -25,6 +32,10 @@ var ErrDefaultProfileImmutable = errors.New(
 var ErrMissingAccessToken = errors.New(
 	"claude credentials JSON must contain claudeAiOauth.accessToken",
 )
+
+// ErrEmptyProfilePath reports an attempt to write a Claude profile credential
+// file to an empty filesystem path.
+var ErrEmptyProfilePath = errors.New("claude profile file path must not be empty")
 
 func openNamedProfileStore(
 	stateDir string,
@@ -224,17 +235,20 @@ func WriteProfileWithAccountUUID(
 		ClaudeAIOauth: tokens,
 		AccountUUID:   resolvedAccountUUID,
 	}
-	encoded, marshalErr := json.MarshalIndent(document, "", "  ")
+
+	normalized, encoded, marshalErr := marshalProfileDocument(document)
 	if marshalErr != nil {
-		slog.Warn(
-			"providers.claude.oauth.profile_marshal_failed",
-			"concern",
-			"providers.claude.oauth",
-			"profile",
-			parsed.String(),
-			"err",
-			marshalErr,
-		)
+		if !errors.Is(marshalErr, ErrMissingAccessToken) {
+			slog.Warn(
+				"providers.claude.oauth.profile_marshal_failed",
+				"concern",
+				"providers.claude.oauth",
+				"profile",
+				parsed.String(),
+				"err",
+				marshalErr,
+			)
+		}
 
 		return "", nil, fmt.Errorf("marshal Claude profile %s: %w", parsed, marshalErr)
 	}
@@ -254,7 +268,252 @@ func WriteProfileWithAccountUUID(
 		return "", nil, fmt.Errorf("write Claude profile %s: %w", parsed, writeErr)
 	}
 
-	return writtenPath, document, nil
+	return writtenPath, normalized, nil
+}
+
+// WriteProfileDocument validates and atomically persists a typed Claude
+// credential document for one named profile with 0600 permissions inside 0700
+// directories.
+//
+// The default profile is rejected with ErrDefaultProfileImmutable so Clyde
+// never modifies Claude Code's credential stores.
+//
+// Results:
+//   - path: final path of the written profile JSON file.
+//   - error: validation error, ErrDefaultProfileImmutable,
+//     ErrMissingAccessToken, or write failure.
+func WriteProfileDocument(
+	stateDir string,
+	profile authprofile.ProfileID,
+	doc *Document,
+) (string, error) {
+	store, parsed, err := openNamedProfileStore(stateDir, profile)
+	if err != nil {
+		return "", err
+	}
+
+	_, encoded, marshalErr := marshalProfileDocument(doc)
+	if marshalErr != nil {
+		if errors.Is(marshalErr, ErrMissingAccessToken) {
+			return "", ErrMissingAccessToken
+		}
+
+		slog.Warn(
+			"providers.claude.oauth.profile_marshal_failed",
+			"concern",
+			"providers.claude.oauth",
+			"profile",
+			parsed.String(),
+			"err",
+			marshalErr,
+		)
+
+		return "", fmt.Errorf("marshal Claude profile %s: %w", parsed, marshalErr)
+	}
+
+	writtenPath, writeErr := store.Write(parsed, encoded)
+	if writeErr != nil {
+		slog.Warn(
+			"providers.claude.oauth.profile_write_failed",
+			"concern",
+			"providers.claude.oauth",
+			"profile",
+			parsed.String(),
+			"err",
+			writeErr,
+		)
+
+		return "", fmt.Errorf("write Claude profile %s: %w", parsed, writeErr)
+	}
+
+	return writtenPath, nil
+}
+
+// WriteProfileFile validates and atomically writes a typed Claude credential
+// document to an explicit named-profile file path with 0600 permissions inside
+// a 0700 parent directory.
+//
+// Callers must only pass paths for Clyde-owned named profiles. Existing files
+// are replaced via a synced temporary file in the same directory and atomic
+// rename.
+//
+// Results:
+//   - error: ErrEmptyProfilePath, ErrMissingAccessToken, or filesystem error.
+func WriteProfileFile(path string, doc *Document) error {
+	trimmedPath := strings.TrimSpace(path)
+	if trimmedPath == "" {
+		return ErrEmptyProfilePath
+	}
+
+	_, encoded, marshalErr := marshalProfileDocument(doc)
+	if marshalErr != nil {
+		if errors.Is(marshalErr, ErrMissingAccessToken) {
+			return ErrMissingAccessToken
+		}
+
+		slog.Warn(
+			"providers.claude.oauth.profile_marshal_failed",
+			"concern",
+			"providers.claude.oauth",
+			"path",
+			trimmedPath,
+			"err",
+			marshalErr,
+		)
+
+		return fmt.Errorf("marshal Claude profile file %s: %w", trimmedPath, marshalErr)
+	}
+
+	cleanPath := filepath.Clean(trimmedPath)
+	parentDir := filepath.Dir(cleanPath)
+
+	if err := os.MkdirAll(parentDir, profileDirPerm); err != nil {
+		slog.Warn(
+			"providers.claude.oauth.profile_mkdir_failed",
+			"concern",
+			"providers.claude.oauth",
+			"path",
+			parentDir,
+			"err",
+			err,
+		)
+
+		return fmt.Errorf("create Claude profile directory %s: %w", parentDir, err)
+	}
+
+	tempFile, err := os.CreateTemp(parentDir, ".profile-*.tmp")
+	if err != nil {
+		slog.Warn(
+			"providers.claude.oauth.profile_temp_create_failed",
+			"concern",
+			"providers.claude.oauth",
+			"path",
+			parentDir,
+			"err",
+			err,
+		)
+
+		return fmt.Errorf("create temp Claude profile file in %s: %w", parentDir, err)
+	}
+
+	tempPath := tempFile.Name()
+	cleanupTemp := func() {
+		_ = os.Remove(tempPath)
+	}
+
+	if err := writeProfileTempFile(tempFile, encoded); err != nil {
+		cleanupTemp()
+		slog.Warn(
+			"providers.claude.oauth.profile_temp_write_failed",
+			"concern",
+			"providers.claude.oauth",
+			"path",
+			cleanPath,
+			"err",
+			err,
+		)
+
+		return fmt.Errorf("write temp Claude profile file %s: %w", cleanPath, err)
+	}
+
+	if err := os.Rename(tempPath, cleanPath); err != nil {
+		cleanupTemp()
+		slog.Warn(
+			"providers.claude.oauth.profile_rename_failed",
+			"concern",
+			"providers.claude.oauth",
+			"path",
+			cleanPath,
+			"err",
+			err,
+		)
+
+		return fmt.Errorf("replace Claude profile file %s: %w", cleanPath, err)
+	}
+
+	return nil
+}
+
+func marshalProfileDocument(doc *Document) (*Document, []byte, error) {
+	if doc == nil || doc.ClaudeAIOauth == nil ||
+		strings.TrimSpace(doc.ClaudeAIOauth.AccessToken) == "" {
+		return nil, nil, ErrMissingAccessToken
+	}
+
+	normalized := &Document{
+		ClaudeAIOauth: doc.ClaudeAIOauth.Clone(),
+		AccountUUID:   strings.TrimSpace(doc.AccountUUID),
+	}
+
+	encoded, err := json.MarshalIndent(normalized, "", "  ")
+	if err != nil {
+		slog.Warn(
+			"providers.claude.oauth.marshal_document_failed",
+			"concern",
+			"providers.claude.oauth",
+			"err",
+			err,
+		)
+
+		return nil, nil, fmt.Errorf("marshal credentials document: %w", err)
+	}
+
+	return normalized, encoded, nil
+}
+
+func writeProfileTempFile(file *os.File, payload []byte) error {
+	if err := file.Chmod(profileFilePerm); err != nil {
+		_ = file.Close()
+		slog.Warn(
+			"providers.claude.oauth.profile_temp_chmod_failed",
+			"concern",
+			"providers.claude.oauth",
+			"err",
+			err,
+		)
+
+		return fmt.Errorf("chmod temp Claude profile: %w", err)
+	}
+
+	if _, err := file.Write(payload); err != nil {
+		_ = file.Close()
+		slog.Warn(
+			"providers.claude.oauth.profile_temp_write_bytes_failed",
+			"concern",
+			"providers.claude.oauth",
+			"err",
+			err,
+		)
+
+		return fmt.Errorf("write temp Claude profile bytes: %w", err)
+	}
+
+	if err := file.Sync(); err != nil {
+		_ = file.Close()
+		slog.Warn(
+			"providers.claude.oauth.profile_temp_sync_failed",
+			"concern",
+			"providers.claude.oauth",
+			"err",
+			err,
+		)
+
+		return fmt.Errorf("sync temp Claude profile: %w", err)
+	}
+
+	if err := file.Close(); err != nil {
+		slog.Warn(
+			"providers.claude.oauth.profile_temp_close_failed",
+			"concern",
+			"providers.claude.oauth",
+			"err",
+			err,
+		)
+
+		return fmt.Errorf("close temp Claude profile: %w", err)
+	}
+
+	return nil
 }
 
 // DeleteProfile removes one named Claude profile file from Clyde's store.

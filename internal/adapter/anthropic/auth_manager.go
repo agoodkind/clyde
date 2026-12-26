@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"net/http"
 	"os"
 	"runtime"
 	"strings"
@@ -27,20 +28,25 @@ const (
 // it reads the Claude Code keychain items, and on other platforms it reads the
 // `.credentials.json` file under the Claude credentials directory.
 type AuthManager struct {
-	mu              sync.Mutex
-	cached          *oauthcredentials.Tokens
-	snapshot        authCredentialSnapshot
-	credentialsDir  string
-	credentialsFile string
-	configDirEnv    string
-	profile         authprofile.ProfileID
-	oauthCfg        config.AdapterOAuth
-	platform        string
-	now             func() time.Time
-	statesMu        sync.Mutex
-	states          map[string]loginState
-	keychainRunner  oauthcredentials.KeychainCommandRunner
-	currentUsername func() string
+	mu                sync.Mutex
+	cached            *oauthcredentials.Tokens
+	snapshot          authCredentialSnapshot
+	credentialsDir    string
+	credentialsFile   string
+	configDirEnv      string
+	profile           authprofile.ProfileID
+	oauthCfg          config.AdapterOAuth
+	platform          string
+	now               func() time.Time
+	httpClient        *http.Client
+	refreshURL        string
+	lockPath          string
+	lastRejectedToken string
+	unsaved           *unsavedProfileRefresh
+	statesMu          sync.Mutex
+	states            map[string]loginState
+	keychainRunner    oauthcredentials.KeychainCommandRunner
+	currentUsername   func() string
 }
 
 type authCredentialSnapshot struct {
@@ -92,20 +98,25 @@ func NewAuthManager(oauthCfg config.AdapterOAuth, credentialsDir string) *AuthMa
 	}
 
 	return &AuthManager{
-		mu:              sync.Mutex{},
-		cached:          nil,
-		snapshot:        emptyAuthCredentialSnapshot(),
-		credentialsDir:  credentialsDir,
-		credentialsFile: "",
-		configDirEnv:    configDirEnv,
-		profile:         authprofile.DefaultProfile,
-		oauthCfg:        oauthCfg,
-		platform:        runtime.GOOS,
-		now:             time.Now,
-		statesMu:        sync.Mutex{},
-		states:          make(map[string]loginState),
-		keychainRunner:  nil,
-		currentUsername: nil,
+		mu:                sync.Mutex{},
+		cached:            nil,
+		snapshot:          emptyAuthCredentialSnapshot(),
+		credentialsDir:    credentialsDir,
+		credentialsFile:   "",
+		configDirEnv:      configDirEnv,
+		profile:           authprofile.DefaultProfile,
+		oauthCfg:          oauthCfg,
+		platform:          runtime.GOOS,
+		now:               time.Now,
+		httpClient:        nil,
+		refreshURL:        "",
+		lockPath:          "",
+		lastRejectedToken: "",
+		unsaved:           nil,
+		statesMu:          sync.Mutex{},
+		states:            make(map[string]loginState),
+		keychainRunner:    nil,
+		currentUsername:   nil,
 	}
 }
 
@@ -168,10 +179,20 @@ func NewProfileAuthManager(
 		oauthCfg:        oauthCfg,
 		platform:        runtime.GOOS,
 		now:             time.Now,
-		statesMu:        sync.Mutex{},
-		states:          make(map[string]loginState),
-		keychainRunner:  nil,
-		currentUsername: nil,
+		httpClient: &http.Client{
+			Transport:     nil,
+			CheckRedirect: nil,
+			Jar:           nil,
+			Timeout:       oauthRefreshHTTPTimeout,
+		},
+		refreshURL:        resolveOAuthRefreshEndpoint(),
+		lockPath:          targetPath + ".lock",
+		lastRejectedToken: "",
+		unsaved:           nil,
+		statesMu:          sync.Mutex{},
+		states:            make(map[string]loginState),
+		keychainRunner:    nil,
+		currentUsername:   nil,
 	}, nil
 }
 
@@ -310,8 +331,13 @@ func (m *AuthManager) Token(ctx context.Context) (string, error) {
 	}
 
 	if tokenExpired(selected.Tokens, m.now().Add(authRefreshSafetyWindow)) {
+		if m.canRefreshNamedProfile() && strings.TrimSpace(selected.Tokens.RefreshToken) != "" {
+			return m.refreshNamedProfileLocked(ctx, "")
+		}
+
 		m.cached = nil
 		m.snapshot = emptyAuthCredentialSnapshot()
+		m.unsaved = nil
 
 		return "", &AuthCredentialError{
 			Message: expiredCredentialMessage(m.profile),
@@ -331,6 +357,7 @@ func (m *AuthManager) RejectToken(ctx context.Context, token string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
+	m.lastRejectedToken = token
 	m.updateState(token, func(state *loginState) { state.rejected = true })
 
 	if m.cached != nil && m.cached.AccessToken == token {
@@ -340,15 +367,33 @@ func (m *AuthManager) RejectToken(ctx context.Context, token string) {
 	}
 }
 
-// ForceRefresh clears the cache and re-reads the normal Claude credential
-// store. The caller compares the returned token with the rejected token and
-// skips the retry when manual login has not changed the credential yet.
+// ForceRefresh clears the cache and refreshes credentials. For Clyde-owned
+// named profiles, it coordinates on a cross-process file lock, adopts any fresh
+// on-disk token written by a peer, and otherwise exchanges the refresh token.
+// For the default profile, it only re-reads Claude's local credential store and
+// never mutates Keychain or `.credentials.json`.
 func (m *AuthManager) ForceRefresh(ctx context.Context) (string, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
+	rejectedToken := m.lastRejectedToken
+	if rejectedToken == "" && m.cached != nil {
+		rejectedToken = m.cached.AccessToken
+	}
+
+	if rejectedToken == "" && m.unsaved != nil && m.unsaved.tokens != nil {
+		rejectedToken = m.unsaved.tokens.AccessToken
+	}
+
 	m.cached = nil
 	m.snapshot = emptyAuthCredentialSnapshot()
+
+	if m.canRefreshNamedProfile() {
+		return m.refreshNamedProfileLocked(ctx, rejectedToken)
+	}
+
+	m.unsaved = nil
+
 	selected, err := m.selectFromStore(ctx, false)
 	if err != nil {
 		return "", err
@@ -403,6 +448,24 @@ func (m *AuthManager) updateState(token string, update func(*loginState)) {
 }
 
 func (m *AuthManager) selectedCredential(ctx context.Context) (*selectedAuthCredential, error) {
+	if m.unsaved != nil {
+		if m.unsavedProfileFileUnchanged() {
+			return &selectedAuthCredential{
+				Source: oauthcredentials.SourceFile,
+				Label:  string(oauthcredentials.SourceFile),
+				Tokens: m.unsaved.tokens.Clone(),
+				Metadata: oauthcredentials.NewMetadata(
+					m.unsaved.tokens,
+					m.now(),
+					m.unsaved.fileStat.mtime,
+				),
+				Results: nil,
+			}, nil
+		}
+
+		m.unsaved = nil
+	}
+
 	if m.cached == nil {
 		return m.selectFromStore(ctx, true)
 	}
@@ -573,6 +636,7 @@ func (m *AuthManager) invalidateCache(ctx context.Context, err error) {
 
 	m.cached = nil
 	m.snapshot = emptyAuthCredentialSnapshot()
+	m.unsaved = nil
 	m.logCacheInvalidated(ctx, "authoritative_store_unreadable", nil, err)
 }
 
@@ -639,6 +703,7 @@ func (m *AuthManager) cacheSelectedCredential(selected *selectedAuthCredential) 
 		RefreshTokenPresent: selected.Metadata.RefreshTokenPresent,
 		FileMtime:           selected.Metadata.FileMtime,
 	}
+	m.unsaved = nil
 }
 
 func emptyAuthCredentialSnapshot() authCredentialSnapshot {
