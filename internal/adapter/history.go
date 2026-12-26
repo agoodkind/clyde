@@ -19,8 +19,13 @@ func hasSavedResponseID(request openai.ResponsesRequest) bool {
 		strings.HasPrefix(strings.TrimSpace(*request.PreviousResponseID), responsestore.IDPrefix)
 }
 
+func hasPreviousResponseID(request openai.ResponsesRequest) bool {
+	return request.PreviousResponseID != nil &&
+		strings.HasPrefix(strings.TrimSpace(*request.PreviousResponseID), "resp_")
+}
+
 func responsesProjectionPresence(request openai.ResponsesRequest, param string) int {
-	if param == previousResponseParam && hasSavedResponseID(request) {
+	if param == previousResponseParam && hasPreviousResponseID(request) {
 		return int(openai.ResponsesFieldAbsent)
 	}
 
@@ -32,23 +37,18 @@ func (s *Server) restoreResponseHistory(
 	hctx *handlerCtx,
 	request *openai.ResponsesRequest,
 ) (*responsestore.Record, *adapterError) {
-	if !hasSavedResponseID(*request) {
+	if !hasPreviousResponseID(*request) {
 		return nil, nil
 	}
 
-	if s.token == "" || s.deps.Responses.Dir == "" {
-		return nil, previousResponseError("saved responses require an authenticated Clyde listener")
+	if s.token == "" {
+		return nil, previousResponseError(
+			"response history requires an authenticated Clyde listener",
+		)
 	}
 
-	record, err := s.deps.Responses.Read(
-		ctx,
-		strings.TrimSpace(*request.PreviousResponseID),
-		clock.Now(),
-	)
-	if err != nil {
-		failure := savedResponseError(err)
-		failure.Param = previousResponseParam
-
+	record, failure := s.readPreviousResponse(ctx, strings.TrimSpace(*request.PreviousResponseID))
+	if failure != nil {
 		return nil, failure
 	}
 
@@ -67,13 +67,37 @@ func (s *Server) restoreResponseHistory(
 		return nil, adapterErrInternal("rebuild saved response history", err)
 	}
 
-	if int64(len(history)) > s.chatRequestBodyLimit(hctx.Request.URL.Path) {
+	limit := s.chatRequestBodyLimit(hctx.Request.URL.Path)
+	if limit > 0 && int64(len(history)) > limit {
 		return nil, previousResponseError("saved response history exceeds the request size limit")
 	}
 
 	request.Input = history
 
 	return &record, nil
+}
+
+func (s *Server) readPreviousResponse(
+	ctx context.Context,
+	responseID string,
+) (responsestore.Record, *adapterError) {
+	if !strings.HasPrefix(responseID, responsestore.IDPrefix) {
+		return s.importOpenAIResponse(ctx, responseID)
+	}
+
+	if s.deps.Responses.Dir == "" {
+		return responsestore.Record{}, previousResponseError("configure Clyde response storage")
+	}
+
+	record, err := s.deps.Responses.Read(ctx, responseID, clock.Now())
+	if err != nil {
+		failure := savedResponseError(err)
+		failure.Param = previousResponseParam
+
+		return responsestore.Record{}, failure
+	}
+
+	return record, nil
 }
 
 func previousResponseError(message string) *adapterError {

@@ -55,7 +55,7 @@ func (s *Server) streamResponses(
 	request, parseErr := adapteropenai.ReadResponsesRequest(
 		source,
 		func(item adapteropenai.ResponsesInputMessage, raw json.RawMessage) error {
-			if s.token != "" && s.deps.Responses.Dir != "" {
+			if s.token != "" && (s.deps.Responses.Dir != "" || s.deps.OpenAIResponses != nil) {
 				savedInput = append(savedInput, bytes.Clone(raw))
 			}
 
@@ -82,7 +82,7 @@ func (s *Server) streamResponses(
 
 	request.DiscoveredTools = discoveredTools
 	if savedInput != nil &&
-		(request.Store == nil || *request.Store || hasSavedResponseID(request)) {
+		(request.Store == nil || *request.Store || hasPreviousResponseID(request)) {
 		data, err := json.Marshal(savedInput)
 		if err != nil {
 			return adapterErrInternal("encode Responses input for storage", err)
