@@ -28,12 +28,13 @@ Supported OpenAI routes:
 - `GET /v1/models` and `GET /v1/models/{model}` (`created` reports the Unix time when Clyde loaded the catalog; fallback-only models query `GET /models/{model}` upstream; `GET /v1/models?client_version=<version>` returns the Codex CLI catalog object with a `models` array on both listeners)
 - `POST /v1/chat/completions`
 - `POST /v1/responses`
+- `GET /v1/responses/{id}` and `DELETE /v1/responses/{id}` retrieve and delete saved responses.
 - `POST /v1/completions` (Legacy Completions: OpenAI's older plain-text `prompt` API returning `choices[].text`)
 
 OpenAI endpoints Clyde does not advertise:
 
 - `DELETE /v1/models/{model}`
-- Stateful response methods under `/v1/responses/{id}` (retrieve, delete, cancel, input items, compact, and input tokens)
+- Response cancellation, input item listing, compaction, and input token counting methods
 - Audio, Images, Embeddings, Moderations, Batches, Fine-tuning, Assistants, Threads, Vector stores, Realtime, and stored Chat Completions methods
 
 ## Shared uploads
@@ -66,6 +67,29 @@ support PDFs. Direct Antigravity also supports audio and video files.
 A client can supply WAV or MP3 data in an `input_audio` part.
 Clyde rejects unavailable files, unsupported media, and remote file URLs
 before generation.
+
+## Saved responses
+
+When the daemon has an adapter bearer token, Clyde saves completed translated
+and native Codex Responses for 30 days. Send `store: false` to skip storage.
+Use the `resp_clyde_` ID to retrieve or delete the response on any listener
+that accepts the adapter bearer token.
+
+Clyde saves input as an ordered array of Responses items and converts a
+string input to one user message. Clyde preserves file IDs in the input
+items and saves each turn's instructions separately.
+
+Translated Responses include the local ID in the response object. Native
+Codex Responses report the local ID in the `X-Clyde-Response-ID` header and
+keep the upstream ID in the original response body. For an uncompressed
+stream, Clyde saves the response before forwarding the completed event.
+Clyde buffers compressed streams and JSON responses for storage. Clyde
+forwards the response as usual and skips storage when a response object,
+compressed body, or decoded body exceeds 8 MiB.
+
+Codex requires `store: false` for requests that use ChatGPT credentials.
+When local storage is enabled, Clyde converts an explicit `store: true` to
+`store: false` before forwarding the native request to Codex.
 
 ## Account usage
 
@@ -106,7 +130,7 @@ Behaviors that extend or narrow the standard OpenAI contract on a generic OpenAI
 | Unsupported model rejections | Provider rejections from Codex, Anthropic, and Gemini return `error.code` set to `model_not_supported` and `error.param` set to `model`. |
 | Quota exhaustion | On `/v1/responses`, returns HTTP 429 with `error.code` set to `insufficient_quota` and `error.type` set to `usage_limit_reached`, plus `error.resets_at` in Unix seconds when available so Codex stops retrying. On `/v1/chat/completions`, keeps HTTP 429 with `rate_limit_error` and omits `resets_at`. |
 | Unmapped upstream failures | Failures without an upstream HTTP status map to HTTP 429 (rate limit), 401 (authentication), 502 (network or generic failure), or 503 (unavailable backend). Upstream 5xx statuses other than 500, 502, 503, and 504 return HTTP 500. |
-| Stateless history | Returns `store: false` and rejects requests containing `previous_response_id`, `prompt`, or `conversation` with HTTP 400. Clients supply conversation history on each request. |
+| Conversation history | Clients supply conversation history on each request. Clyde rejects `previous_response_id`, `prompt`, and `conversation` with HTTP 400. See [Saved responses](#saved-responses) for local retention and retrieval. |
 | Gemini tool signatures | Saves signature metadata locally. Streaming and non-streaming Responses clients return the original `function_call` items with their `function_call_output` items without added signatures or replay markers. |
 | Incomplete Gemini generation | Retries empty or usage-only streams within the provider retry budget. If the retry budget runs out, the generic OpenAI listener returns HTTP 502 and the Cursor listener returns HTTP 400. If Clyde has already sent part of the answer, it ends the stream with the endpoint's error event. |
 | Tool output images | Normalizes `function_call_output` and `custom_tool_call_output` with the regular message converter. Forwards valid images as image blocks for vision-enabled Antigravity and Anthropic models, or logs a warning and inserts `[image]` text when vision is disabled or the image URL uses an unsupported format. |
@@ -159,7 +183,6 @@ Request fields that Codex, Anthropic, and Antigravity handle differently (OpenAI
 | `logit_bias` / `seed` / `audio` | Rejected | Rejected | Rejected |
 | `logprobs: true` / `top_logprobs` above 0 | Rejected | Rejected | Rejected |
 | `modalities` other than `["text"]` | Rejected | Rejected | Rejected |
-| `store: true` | Rejected | Rejected | Rejected |
 | `service_tier` | Forwarded | Rejected unless `auto` or `default` | Rejected unless `auto` or `default` |
 | `tool_choice` | Rejected unless `auto` | Forwarded | Forwarded |
 | `function_call` with `functions` | Accepts `auto` | Translates legacy choices | Translates legacy choices in upstream mode |
@@ -181,7 +204,7 @@ How a generic OpenAI listener and a Cursor BYOK listener differ from each other 
 
 When a request includes a valid `X-Codex-Turn-Metadata` header and its model resolves to Codex, Clyde uses native Codex forwarding on both listeners:
 
-- Both listeners keep the request body, unknown fields, and successful response bytes unchanged.
+- Both listeners preserve unknown fields and successful response bytes.
 - Both listeners keep namespaced function tools and prompt cache keys on OpenAI-compatible passthrough.
 - Generic OpenAI listener keeps the upstream error status and body.
 - Cursor BYOK listener converts failures before HTTP headers to HTTP 400.

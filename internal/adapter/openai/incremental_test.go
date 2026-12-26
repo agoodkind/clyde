@@ -1,6 +1,7 @@
 package openai
 
 import (
+	"encoding/json"
 	"io"
 	"strings"
 	"testing"
@@ -13,7 +14,7 @@ func TestReadResponsesRequestConsumesItemsBeforeReadingSuffix(t *testing.T) {
 	var contents []string
 	request, err := ReadResponsesRequest(
 		reader,
-		func(item ResponsesInputMessage) error {
+		func(item ResponsesInputMessage, _ json.RawMessage) error {
 			if len(contents) == 0 && suffix.Len() == 0 {
 				t.Fatal("decoder read the suffix before delivering the first item")
 			}

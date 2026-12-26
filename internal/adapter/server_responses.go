@@ -123,6 +123,10 @@ func (s *Server) dispatchResponsesInput(
 	writer, request, corr := hctx.Writer, hctx.Request, hctx.Correlation
 	reqID := corr.RequestID
 	responseID := responsesResponseID(reqID)
+	if s.savesResponses(&responseRequest) {
+		responseID = newSavedResponseID()
+	}
+
 	if rejected := adaptercompat.RejectedParam(
 		func(param string) int { return int(responseRequest.Fields.Presence(param)) },
 	); rejected != "" {
@@ -216,8 +220,13 @@ func (s *Server) validateResponsesDispatch(
 	}
 
 	if listenerFollowsDocumentedContract(ctx) {
+		check := *rr
+		if s.deps.Responses.Dir != "" && s.token != "" {
+			check.Store = new(false)
+		}
+
 		if rejectErr := documentedResponsesRejection(
-			*rr,
+			check,
 			resolvedReq.Provider,
 			droppedTools,
 			s.cliCapabilitiesFor(resolvedReq.Provider),
@@ -308,12 +317,13 @@ func (s *Server) tryDispatchNativeCodexResponses(
 		return false, preErr
 	}
 
-	resolvedRaw, resolvedBody, rewriteErr := rewriteNativeCodexResponsesModel(
+	resolvedRaw, resolvedBody, rewriteErr := rewriteNativeCodexResponses(
 		raw,
 		decodedRaw,
 		decodedBody,
 		model,
 		resolvedReq.Model,
+		s.savesResponses(&rr) && rr.Store != nil && *rr.Store,
 	)
 	if rewriteErr != nil {
 		return false, rewriteErr
@@ -339,23 +349,38 @@ func (s *Server) tryDispatchNativeCodexResponses(
 	return true, nil
 }
 
-func rewriteNativeCodexResponsesModel(
+func rewriteNativeCodexResponses(
 	raw adaptercodex.RawResponsesRequest,
 	decodedRaw adaptercodex.RawResponsesRequest,
 	decodedBody []byte,
 	model string,
 	resolvedModel string,
+	disableUpstreamStore bool,
 ) (adaptercodex.RawResponsesRequest, []byte, error) {
-	if model == resolvedModel {
+	if model == resolvedModel && !disableUpstreamStore {
 		return raw, decodedBody, nil
 	}
 
-	rewrittenRaw, rawErr := decodedRaw.MarshalWithModel(resolvedModel)
-	if rawErr != nil {
-		return adaptercodex.RawResponsesRequest{}, nil, adapterErrInvalidRequest(
-			rawErr.Error(),
-			rawErr,
-		)
+	rewrittenRaw := decodedRaw
+	var rawErr error
+	if model != resolvedModel {
+		rewrittenRaw, rawErr = rewrittenRaw.MarshalWithModel(resolvedModel)
+		if rawErr != nil {
+			return adaptercodex.RawResponsesRequest{}, nil, adapterErrInvalidRequest(
+				rawErr.Error(),
+				rawErr,
+			)
+		}
+	}
+
+	if disableUpstreamStore {
+		rewrittenRaw, rawErr = rewrittenRaw.DisableStore()
+		if rawErr != nil {
+			return adaptercodex.RawResponsesRequest{}, nil, adapterErrInvalidRequest(
+				rawErr.Error(),
+				rawErr,
+			)
+		}
 	}
 
 	resolvedBody := rewrittenRaw.Body
@@ -584,6 +609,7 @@ func (s *Server) dispatchNativeCodexResponses(
 		v2Plan,
 		v2Recovery,
 		v2Transformer,
+		resolved,
 	)
 }
 
@@ -619,15 +645,29 @@ func (s *Server) copyNativeResponses(
 	v2Plan *adaptercodex.RawResponsesCompactionV2Plan,
 	v2Recovery *adaptercodex.RawResponsesCompactionV2Recovery,
 	v2Transformer *adaptercodex.RawResponsesCompactionTransformer,
+	resolved adapterresolver.ResolvedRequest,
 ) {
 	defer func() { _ = response.Body.Close() }()
 	if streamingResponse {
 		lifecycle.streamOpened(ctx)
 	}
 
-	copyResult, copyErr := s.copyPassthroughResponse(ctx, writer, response, streamingResponse)
 	responseSucceeded := response.StatusCode >= http.StatusOK &&
 		response.StatusCode < http.StatusMultipleChoices
+	storage := s.observeNativeResponse(
+		writer,
+		response,
+		resolved,
+		streamingResponse,
+		responseSucceeded,
+	)
+	copyResult, copyErr := s.copyObservedPassthroughResponse(
+		ctx,
+		writer,
+		response,
+		streamingResponse,
+		storage,
+	)
 	if copyErr == nil && responseSucceeded && v2Plan != nil {
 		adaptercodex.ArmRawResponsesCompactionV2Response(response)
 	}
@@ -643,6 +683,10 @@ func (s *Server) copyNativeResponses(
 		} else {
 			v2Recovery.ReleaseRecovery()
 		}
+	}
+
+	if storage != nil && storage.readBuffered(ctx, copyErr == nil) == nil {
+		s.persistNativeResponse(ctx, storage)
 	}
 
 	terminalErr := copyErr
@@ -899,6 +943,8 @@ func (s *Server) dispatchResponsesStream(
 	}
 
 	writer.echo = responsesEcho(resolvedReq)
+	writer.itemBase = responsesItemBase(responsesResponseID(resolvedReq.RequestID))
+	writer.saveCompleted = s.responseSaver(ctx, resolvedReq)
 	writer.requireUsageDetails = listenerFollowsDocumentedContract(ctx)
 
 	if prepared.provider != adapterresolver.ProviderAntigravity {
@@ -1038,7 +1084,8 @@ func (s *Server) dispatchResponsesCollect(
 	}
 
 	status, incompleteDetails := adapteropenai.ResponsesTerminalForFinishReason(result.FinishReason)
-	output := responsesOutputFromEvents(responseID, collector.events, status)
+	itemResponseID := responsesResponseID(resolvedReq.RequestID)
+	output := responsesOutputFromEvents(itemResponseID, collector.events, status)
 	if result.FinalResponse != nil {
 		output = nil
 	}
@@ -1054,11 +1101,20 @@ func (s *Server) dispatchResponsesCollect(
 		ToolCalls:  toolCalls,
 		Output:     output,
 		Usage:      &usage,
-		ItemIDBase: responsesItemBase(responseID),
+		ItemIDBase: responsesItemBase(itemResponseID),
 		Warnings:   warnings,
 		Echo:       responsesEcho(resolvedReq),
 	})
 	resp.IncompleteDetails = incompleteDetails
+	if save := s.responseSaver(ctx, resolvedReq); save != nil &&
+		status == adapteropenai.ResponsesStatusCompleted {
+		if err := save(&resp); err != nil {
+			s.respondAdapterError(w, r, adapterErrInternal("save completed response", err))
+
+			return
+		}
+	}
+
 	body, marshalErr := json.Marshal(resp)
 	if marshalErr != nil {
 		s.respondAdapterError(w, r, adapterErrInternal("marshal responses object", marshalErr))

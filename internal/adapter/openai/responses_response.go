@@ -112,10 +112,9 @@ type ResponsesEcho struct {
 
 var jsonNull = json.RawMessage(`null`)
 
-// NewResponsesEcho writes the documented default for each omitted field. It
-// always writes store as false because Clyde stores no responses. It always
-// writes previous_response_id as null because Clyde rejects a request that
-// sets it.
+// NewResponsesEcho writes the documented default for each omitted field.
+// Clyde sets store to true after it saves a completed response.
+// Clyde writes previous_response_id as null because it rejects that field.
 func NewResponsesEcho(rr ResponsesRequest) ResponsesEcho {
 	names := make(map[string]qualifiedFunction)
 	discovered := rr.DiscoveredTools

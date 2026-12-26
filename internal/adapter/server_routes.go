@@ -286,6 +286,10 @@ func (s *Server) routes() *http.ServeMux {
 	mux.HandleFunc("/v1/models/{model...}", s.handle(adapterRouteOpenAI, s.auth(s.handleModel)))
 	mux.HandleFunc("/v1/chat/completions", s.handle(adapterRouteOpenAI, s.auth(s.handleChat)))
 	mux.HandleFunc("/v1/responses", s.handle(adapterRouteOpenAI, s.auth(s.handleResponses)))
+	mux.HandleFunc(
+		"/v1/responses/{id}",
+		s.handle(adapterRouteOpenAI, s.requireStorageAuth(s.storedResponse)),
+	)
 	mux.HandleFunc(legacyCompletionsPath, s.handle(adapterRouteOpenAI, s.auth(s.handleLegacy)))
 	mux.HandleFunc(
 		"/v1/messages",
