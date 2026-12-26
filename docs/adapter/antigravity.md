@@ -124,6 +124,11 @@ call. Parallel calls can include both signed and unsigned calls.
 Clyde groups consecutive tool results into one user message for Code Assist.
 Each result keeps its call ID and its images in the order the client supplied.
 
+When Code Assist splits function arguments across events, Clyde joins the
+string fragments into one JSON object before sending a tool call. The call
+keeps its original ID and signature. Clyde reports an error if the stream
+changes the call identity or supplies invalid fragments.
+
 For Responses requests, Clyde matches the ordered call IDs, function names,
 and arguments against the saved reply. A thread ID limits the lookup to
 that thread. Clyde uses the session ID when the client omits the thread ID.

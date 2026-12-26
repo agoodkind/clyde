@@ -12,7 +12,8 @@ import (
 )
 
 type streamTranslator struct {
-	result provider.Result
+	result  provider.Result
+	pending pendingCall
 }
 
 func (state *streamTranslator) translate(
@@ -41,6 +42,10 @@ func (state *streamTranslator) translate(
 		}
 
 		if candidate.FinishReason != "" {
+			if err := state.flushCall(ctx, writer); err != nil {
+				return err
+			}
+
 			state.result.FinishReason = finishreason.FromGemini(candidate.FinishReason)
 			if candidate.FinishReason == "STOP" && state.result.ToolCallCount > 0 {
 				state.result.FinishReason = "tool_calls"
@@ -72,7 +77,7 @@ func (usage streamUsage) openAIUsage() openai.Usage {
 	return result
 }
 
-func (state *streamTranslator) writePart(
+func (state *streamTranslator) writeCompletePart(
 	ctx context.Context,
 	part streamPart,
 	writer provider.EventWriter,
