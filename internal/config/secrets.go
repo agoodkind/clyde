@@ -162,6 +162,10 @@ func (cfg AdapterConfig) ValidateSecrets() error {
 		return err
 	}
 
+	if err := ValidateTransportMode("adapter.codex.transport", cfg.Codex.Transport); err != nil {
+		return err
+	}
+
 	if err := cfg.Antigravity.ValidateTransport(); err != nil {
 		return err
 	}

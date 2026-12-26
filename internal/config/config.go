@@ -234,11 +234,14 @@ type AdapterRetryMatchers struct {
 	MessageSubstrings []string `json:"messageSubstrings,omitempty" toml:"message_substrings,omitempty"`
 }
 
-// AdapterCodex configures the direct Codex backend path plus optional
-// app-server fallback used when direct HTTP fails.
+// AdapterCodex selects one transport for Codex generation.
 type AdapterCodex struct {
 	// Enabled toggles Codex model-name routing.
 	Enabled bool `json:"enabled,omitempty" toml:"enabled,omitempty"`
+	// Transport defaults to direct upstream requests.
+	Transport AdapterTransportMode `json:"transport,omitempty" toml:"transport,omitempty"`
+	// CLI configures local app-server workers.
+	CLI AdapterCLITransportConfig `json:"cli,omitzero" toml:"cli,omitempty"`
 	// BaseURL is the direct backend endpoint.
 	// Defaults to https://chatgpt.com/backend-api/codex/responses.
 	BaseURL string `json:"baseUrl,omitempty" toml:"base_url,omitempty"`
@@ -258,6 +261,16 @@ type AdapterCodex struct {
 	// per codex-rs context_manager/history.rs:361-405: visible summary
 	// text and encrypted_content memory blob.
 	Reasoning AdapterCodexReasoning `json:"reasoning,omitzero" toml:"reasoning,omitempty"`
+}
+
+// ResolvedTransport returns the Codex generation transport.
+//
+// The adapter uses direct requests when the operator omits the setting.
+//
+// Results:
+//   - mode: AdapterTransportCLI or AdapterTransportUpstream.
+func (cfg AdapterCodex) ResolvedTransport() AdapterTransportMode {
+	return ResolveTransportMode(cfg.Transport)
 }
 
 // AdapterAnthropic carries Anthropic-specific sub-blocks introduced after

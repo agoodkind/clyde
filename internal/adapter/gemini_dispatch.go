@@ -20,11 +20,15 @@ import (
 func (s *Server) dispatchAntigravityProvider(
 	responseWriter http.ResponseWriter,
 	httpRequest *http.Request,
+	backend adapterprovider.Provider,
 	reqID string,
 	resolved adapterresolver.ResolvedRequest,
-	backend adapterprovider.Provider,
 ) {
-	replayCtx := s.prepareGenericAntigravityReplay(httpRequest.Context(), &resolved.OpenAI)
+	replayCtx := httpRequest.Context()
+	if _, ok := backend.(replayProvider); ok {
+		replayCtx = s.prepareGenericAntigravityReplay(replayCtx, &resolved.OpenAI)
+	}
+
 	resolved.RequestID = reqID
 	corr := correlation.FromContext(replayCtx)
 	if reply := currentReply(replayCtx); reply != nil && resolved.Cursor.ConversationID == "" &&
@@ -43,7 +47,7 @@ func (s *Server) dispatchAntigravityProvider(
 	ctx, lifecycle := s.beginProviderRequestLifecycle(
 		replayCtx,
 		&resolved,
-		"oauth",
+		s.dispatchFor(backend.ID()).path,
 		reqID,
 		resolved.Model,
 		resolved.OpenAI.Stream,
@@ -55,10 +59,10 @@ func (s *Server) dispatchAntigravityProvider(
 	}
 
 	collector := newProviderCollectorWriter()
-	result, err := s.executeAntigravityProvider(ctx, resolved, backend, collector)
+	result, err := backend.Execute(ctx, resolved, collector)
 	lifecycle.terminal(ctx, result, err)
 	if err != nil {
-		s.respondAdapterError(responseWriter, httpRequest, antigravityDispatchError(resolved, err))
+		s.respondAdapterError(responseWriter, httpRequest, s.classifyProviderError(resolved, err))
 
 		return
 	}
@@ -107,7 +111,7 @@ func (s *Server) dispatchAntigravityStream(
 		resolved.OpenAI.StreamOptions.IncludeUsage
 	writer.configureStreamUsage(includeUsage)
 	writer.onStreamOpened = func() { lifecycle.streamOpened(ctx) }
-	result, runErr := s.executeAntigravityProvider(ctx, resolved, backend, writer)
+	result, runErr := backend.Execute(ctx, resolved, writer)
 	lifecycle.terminal(ctx, result, runErr)
 	if runErr != nil {
 		s.respondAntigravityStreamError(
@@ -115,7 +119,7 @@ func (s *Server) dispatchAntigravityStream(
 			responseWriter,
 			httpRequest,
 			writer,
-			antigravityDispatchError(resolved, runErr),
+			s.classifyProviderError(resolved, runErr),
 		)
 
 		return
@@ -150,55 +154,62 @@ func (s *Server) respondAntigravityStreamError(
 	s.respondAdapterError(responseWriter, httpRequest, err)
 }
 
-func (s *Server) executeAntigravityProvider(
-	ctx context.Context,
-	resolved adapterresolver.ResolvedRequest,
-	backend adapterprovider.Provider,
-	writer adapterprovider.EventWriter,
-) (adapterprovider.Result, error) {
-	if s.token != "" {
-		ctx = files.WithOutputStore(ctx, s.deps.Files)
-	}
+func (s *Server) trackedHTTPExecution(
+	endpoint string,
+	classify func(error) *adapterError,
+) providerExecution {
+	return func(
+		ctx context.Context,
+		resolved adapterresolver.ResolvedRequest,
+		backend adapterprovider.Provider,
+		writer adapterprovider.EventWriter,
+	) (adapterprovider.Result, error) {
+		if s.token != "" {
+			ctx = files.WithOutputStore(ctx, s.deps.Files)
+		}
 
-	egressCtx, _, release := registerEgress(
-		ctx,
-		s.egressRegistry,
-		egressSessionKindHTTP,
-		EgressMeta{
-			Provider:          backend.ID().String(),
-			UpstreamURL:       s.cfg.Antigravity.ResolvedBaseURL(),
-			UpstreamRequestID: "",
-			AttemptNo:         0,
-			ParentRequestID:   resolved.RequestID,
-		},
-	)
-	defer release("antigravity.egress.done")
-
-	result, err := s.executeWithProfileFailover(
-		egressCtx,
-		backend.ID(),
-		resolved.Model,
-		resolved.RequestID,
-		writer,
-		antigravityProviderAdapterError,
-		func(attemptCtx context.Context) (adapterprovider.Result, error) {
-			return backend.Execute(attemptCtx, resolved, writer)
-		},
-	)
-	if err != nil {
-		s.log.WarnContext(
-			egressCtx,
-			"adapter.antigravity.execution_failed",
-			"request_id",
-			resolved.RequestID,
-			"error_type",
-			fmt.Sprintf("%T", err),
+		egressCtx, _, release := registerEgress(
+			ctx,
+			s.egressRegistry,
+			egressSessionKindHTTP,
+			EgressMeta{
+				Provider:          backend.ID().String(),
+				UpstreamURL:       endpoint,
+				UpstreamRequestID: "",
+				AttemptNo:         0,
+				ParentRequestID:   resolved.RequestID,
+			},
 		)
+		defer release(backend.ID().String() + ".egress.done")
 
-		return result, fmt.Errorf("execute Antigravity request: %w", err)
+		result, err := s.executeWithProfileFailover(
+			egressCtx,
+			backend.ID(),
+			resolved.Model,
+			resolved.RequestID,
+			writer,
+			classify,
+			func(attemptCtx context.Context) (adapterprovider.Result, error) {
+				return backend.Execute(attemptCtx, resolved, writer)
+			},
+		)
+		if err != nil {
+			s.log.WarnContext(
+				egressCtx,
+				"adapter.provider.execution_failed",
+				"provider",
+				backend.ID().String(),
+				"request_id",
+				resolved.RequestID,
+				"error_type",
+				fmt.Sprintf("%T", err),
+			)
+
+			return result, fmt.Errorf("execute %s request: %w", backend.ID(), err)
+		}
+
+		return result, nil
 	}
-
-	return result, nil
 }
 
 func (s *Server) writeAntigravityCompletion(
@@ -265,13 +276,4 @@ func (s *Server) writeAntigravityCompletion(
 	}
 
 	writeJSON(responseWriter, body)
-}
-
-func antigravityDispatchError(resolved adapterresolver.ResolvedRequest, err error) *adapterError {
-	mapped := antigravityProviderAdapterError(err)
-	mapped.Backend = resolved.Provider.String()
-	mapped.ModelAlias = resolvedRequestAlias(&resolved)
-	mapped.ResolvedModelName = resolved.Model
-
-	return mapped
 }

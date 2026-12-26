@@ -21,7 +21,7 @@ type Request struct {
 	GenerationID    string
 	WorkspacePath   string
 	NormalizedModel string
-	Metadata        map[string]json.RawMessage
+	Metadata        adapteropenai.MetadataValues
 	RawToolNames    []string
 	Mode            Mode
 	CanSwitchMode   bool
@@ -57,13 +57,13 @@ func NewUntranslatedRequest(req adapteropenai.ChatRequest) Request {
 // TranslateRequest derives Cursor-specific metadata from an OpenAI-compatible
 // request without changing the underlying request payload.
 func TranslateRequest(req adapteropenai.ChatRequest) Request {
+	metadata := req.MetadataValues()
 	translated := Request{
 		OpenAI:         req,
 		User:           strings.TrimSpace(req.User),
-		RequestID:      metadataString(req.Metadata, "cursorRequestId"),
-		ConversationID: metadataString(req.Metadata, "cursorConversationId"),
-		GenerationID: metadataString(
-			req.Metadata,
+		RequestID:      metadata.FirstString("cursorRequestId"),
+		ConversationID: metadata.FirstString("cursorConversationId"),
+		GenerationID: metadata.FirstString(
 			"cursorGenerationId",
 			"cursor_generation_id",
 			"generationId",
@@ -73,7 +73,7 @@ func TranslateRequest(req adapteropenai.ChatRequest) Request {
 		),
 		WorkspacePath:      workspacePath(req),
 		NormalizedModel:    NormalizeModelAlias(req.Model),
-		Metadata:           metadataMap(req.Metadata),
+		Metadata:           metadata,
 		RawToolNames:       nil,
 		Mode:               "",
 		CanSwitchMode:      false,
@@ -157,38 +157,7 @@ func (r Request) Context() Context {
 	}
 }
 
-func metadataString(raw json.RawMessage, keys ...string) string {
-	m := metadataMap(raw)
-	if len(m) == 0 {
-		return ""
-	}
-
-	for _, key := range keys {
-		if v, ok := m[key]; ok {
-			var s string
-			if json.Unmarshal(v, &s) == nil && strings.TrimSpace(s) != "" {
-				return strings.TrimSpace(s)
-			}
-		}
-	}
-
-	return ""
-}
-
-func metadataMap(raw json.RawMessage) map[string]json.RawMessage {
-	if len(raw) == 0 || string(raw) == "null" {
-		return nil
-	}
-
-	var m map[string]json.RawMessage
-	if err := json.Unmarshal(raw, &m); err != nil {
-		return nil
-	}
-
-	return m
-}
-
-func metadataHasAny(m map[string]json.RawMessage, keys ...string) bool {
+func metadataHasAny(m adapteropenai.MetadataValues, keys ...string) bool {
 	for _, key := range keys {
 		raw, ok := m[key]
 		if !ok {

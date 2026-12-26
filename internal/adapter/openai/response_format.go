@@ -1,6 +1,7 @@
 package openai
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"strings"
@@ -8,14 +9,70 @@ import (
 
 type chatResponseFormatType string
 
+var (
+	errInvalidTextFormat     = errors.New("invalid text.format")
+	errTextFormatSchema      = errors.New("text.format requires an object schema")
+	errUnsupportedTextFormat = errors.New("unsupported text.format")
+)
+
 const (
 	chatResponseFormatText       chatResponseFormatType = "text"
 	chatResponseFormatJSONObject chatResponseFormatType = "json_object"
 	chatResponseFormatJSONSchema chatResponseFormatType = "json_schema"
 )
 
-// MarshalResponsesTextForChatFormat converts a Chat Completions response format into
-// the equivalent Responses text control.
+// ResponsesOutputSchema extracts the schema from the Responses text control.
+//
+// A provider that accepts a schema can use the object constraint for
+// json_object. Text output does not require a schema.
+//
+// Example output for json_object
+//
+//	{"type":"object"}
+func ResponsesOutputSchema(text json.RawMessage) (json.RawMessage, error) {
+	if len(text) == 0 {
+		return nil, nil
+	}
+
+	var control struct {
+		Format struct {
+			Type   chatResponseFormatType `json:"type"`
+			Schema json.RawMessage        `json:"schema"`
+		} `json:"format"`
+	}
+	if json.Unmarshal(text, &control) != nil {
+		return nil, errInvalidTextFormat
+	}
+
+	if control.Format.Type == "" {
+		return nil, nil
+	}
+
+	switch control.Format.Type {
+	case chatResponseFormatText:
+		return nil, nil
+	case chatResponseFormatJSONSchema:
+		schema := bytes.TrimSpace(control.Format.Schema)
+		if len(schema) == 0 || schema[0] != '{' {
+			return nil, errTextFormatSchema
+		}
+
+		return schema, nil
+	case chatResponseFormatJSONObject:
+		return json.RawMessage(`{"type":"object"}`), nil
+	default:
+		return nil, errUnsupportedTextFormat
+	}
+}
+
+// MarshalResponsesTextForChatFormat converts a Chat output format.
+//
+// The Responses API reads structured output settings from text.format.
+// A missing or plain text format does not require an override.
+//
+// Example output for a JSON object
+//
+//	{"format":{"type":"json_object"}}
 func MarshalResponsesTextForChatFormat(raw json.RawMessage) (json.RawMessage, error) {
 	if len(raw) == 0 || string(raw) == string(responsesPresenceTokenNull) {
 		return nil, nil

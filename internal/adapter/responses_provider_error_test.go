@@ -76,7 +76,10 @@ func TestResponsesPreparedCodexErrorPreservesProviderClassification(t *testing.T
 	resolved := adapterresolver.ResolvedRequest{
 		Provider: adapterresolver.ProviderCodex,
 		Model:    "gpt-5.4-wire",
+		Alias:    "clyde-codex-5.4",
 	}
+
+	server := newRoutingAdapter(t, baseConfig(), "http://localhost")
 
 	for _, testCase := range cases {
 		t.Run(
@@ -88,12 +91,7 @@ func TestResponsesPreparedCodexErrorPreservesProviderClassification(t *testing.T
 					testCase.err,
 				)
 				want := codexProviderAdapterError(wrappedErr)
-				aerr := responsesPreparedProviderError(
-					adapterresolver.ProviderCodex,
-					"clyde-codex-5.4",
-					resolved,
-					wrappedErr,
-				)
+				aerr := server.classifyProviderError(resolved, wrappedErr)
 				if aerr.Class != testCase.wantClass || aerr.Code != testCase.wantCode {
 					t.Fatalf(
 						"classification = %s/%s, want %s/%s",
@@ -134,7 +132,6 @@ func TestResponsesPreparedCodexErrorPreservesProviderClassification(t *testing.T
 					t.Fatalf("cause = %v, want original error %v", aerr.Cause, testCase.err)
 				}
 
-				server, _ := newTestServer(t)
 				jsonRecorder := httptest.NewRecorder()
 				jsonRequest := httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
 				server.respondAdapterError(jsonRecorder, jsonRequest, aerr)
@@ -202,7 +199,7 @@ func TestResponsesProviderExecutionPreservesClientErrorAndLogsContext(t *testing
 				const secretValue = "secret-response-provider-token"
 				const message = "provider-visible-sentinel"
 				sentinel := errors.New(message)
-				srv.anthropicProvider = anthropic.NewProvider(
+				backend := anthropic.NewProvider(
 					adapterprovider.Deps{},
 					anthropic.ProviderOptions{
 						Prepare: func(
@@ -232,6 +229,7 @@ func TestResponsesProviderExecutionPreservesClientErrorAndLogsContext(t *testing
 						},
 					},
 				)
+				srv.providerRegistry.Register(backend)
 				response := httptest.NewRecorder()
 				request := httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
 				resolved := adapterresolver.ResolvedRequest{
@@ -300,7 +298,7 @@ func TestResponsesProviderExecutionPreservesClientErrorAndLogsContext(t *testing
 func TestResponsesNonStreamingProviderErrorCarriesCanonicalWarnings(t *testing.T) {
 	fakes := newRoutingFakeEndpoints(t)
 	srv := newRoutingIntegrationServer(t, fakes)
-	srv.anthropicProvider = anthropic.NewProvider(
+	backend := anthropic.NewProvider(
 		adapterprovider.Deps{},
 		anthropic.ProviderOptions{
 			Prepare: func(
@@ -326,6 +324,7 @@ func TestResponsesNonStreamingProviderErrorCarriesCanonicalWarnings(t *testing.T
 			},
 		},
 	)
+	srv.providerRegistry.Register(backend)
 	// Only the Cursor listener returns compatibility warnings. The OpenAI
 	// listener rejects background before the provider runs.
 	_, cursorURL := startRoutingListeners(t, srv)

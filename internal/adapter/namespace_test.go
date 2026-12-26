@@ -34,7 +34,7 @@ func TestResponsesNamespaceRoundTrip(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	chat, dropped, failure := responsesRequestToChatRequest(request)
+	chat, dropped, failure := projectResponsesRequest(request, nil)
 	if failure != nil || strings.Join(dropped, ",") != "web_search" || len(chat.Tools) != 2 {
 		t.Fatalf("tool projection: %v, %v, %v", chat.Tools, dropped, failure)
 	}
@@ -107,7 +107,7 @@ func TestResponsesToolSearchAndCustomRoundTrip(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	chat, dropped, failure := responsesRequestToChatRequest(request)
+	chat, dropped, failure := projectResponsesRequest(request, nil)
 	if failure != nil || len(dropped) != 0 {
 		t.Fatalf("projection failed: dropped=%v err=%v", dropped, failure)
 	}

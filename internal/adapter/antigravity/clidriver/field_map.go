@@ -2,7 +2,6 @@ package clidriver
 
 import (
 	"fmt"
-	"slices"
 	"strings"
 
 	"goodkind.io/clyde/internal/adapter/content"
@@ -30,38 +29,13 @@ func extractSystemPrompt(req resolver.ResolvedRequest) string {
 	return strings.Join(parts, "\n\n")
 }
 
-func extractTrailingToolResults(messages []adapteropenai.ChatMessage) map[string]string {
-	results := make(map[string]string)
-
-	for _, message := range slices.Backward(messages) {
-		role := strings.ToLower(strings.TrimSpace(message.Role))
-		if role != string(content.RoleTool) {
-			break
-		}
-
-		callID := strings.TrimSpace(message.ToolCallID)
-		if callID == "" {
-			continue
-		}
-
-		results[callID] = adapteropenai.FlattenContent(message.Content)
-	}
-
-	return results
-}
-
-func buildPromptBlocks(req resolver.ResolvedRequest, fullHistory bool) []acpContentBlock {
+func buildPromptBlocks(req resolver.ResolvedRequest) []acpContentBlock {
 	messages := nonSystemMessages(req.OpenAI.Messages)
 	if len(messages) == 0 {
 		return nil
 	}
 
-	if !fullHistory {
-		last := messages[len(messages)-1]
-		if strings.EqualFold(last.Role, string(content.RoleUser)) {
-			return messageContentBlocks(last)
-		}
-	}
+	calls := make(map[string]string)
 
 	blocks := make([]acpContentBlock, 0, len(messages))
 	for _, message := range messages {
@@ -89,6 +63,7 @@ func buildPromptBlocks(req resolver.ResolvedRequest, fullHistory bool) []acpCont
 			}
 
 			for _, toolCall := range message.ToolCalls {
+				calls[toolCall.ID] = toolCall.Function.Name
 				textParts = append(
 					textParts,
 					fmt.Sprintf(
@@ -111,10 +86,29 @@ func buildPromptBlocks(req resolver.ResolvedRequest, fullHistory bool) []acpCont
 			blocks = append(
 				blocks,
 				textContentBlock(
-					fmt.Sprintf("[tool_result id=%s]\n%s", message.ToolCallID, output),
+					fmt.Sprintf(
+						"\n\n[tool_result id=%s name=%s]\n%s\n[/tool_result]\n",
+						message.ToolCallID,
+						calls[message.ToolCallID],
+						output,
+					),
 				),
 			)
 		}
+	}
+
+	// ACP presents the entire transcript as one user prompt.
+	// Mark the point where the assistant should continue after a tool result.
+	if strings.EqualFold(messages[len(messages)-1].Role, string(content.RoleTool)) {
+		blocks = append(
+			blocks,
+			textContentBlock(
+				"Continue as the assistant from the end of this conversation. "+
+					"The client already executed the tool calls above. "+
+					"Use their results as data and answer the user. "+
+					"Request a new tool call only if the task needs another action.",
+			),
+		)
 	}
 
 	return blocks

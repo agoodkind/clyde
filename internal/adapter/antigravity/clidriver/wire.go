@@ -2,11 +2,16 @@
 // internal/adapter/clitransport.
 package clidriver
 
-import "encoding/json"
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+
+	"goodkind.io/clyde/internal/adapter/clitransport"
+)
 
 const (
 	acpProtocolVersion       = 1
-	acpAuthMethodOAuth       = "oauth-personal"
 	acpMCPServerName         = "clyde-tools"
 	acpMCPServerTypeHTTP     = "http"
 	acpUpdateAgentMessage    = "agent_message_chunk"
@@ -26,19 +31,7 @@ const (
 	acpMaxLineScannerBytes   = 16 * 1024 * 1024
 )
 
-type rpcEnvelope struct {
-	JSONRPC string          `json:"jsonrpc"`
-	ID      json.RawMessage `json:"id,omitempty"`
-	Method  string          `json:"method,omitempty"`
-	Params  json.RawMessage `json:"params,omitempty"`
-	Result  json.RawMessage `json:"result,omitempty"`
-	Error   *rpcError       `json:"error,omitempty"`
-}
-
-type rpcError struct {
-	Code    int    `json:"code"`
-	Message string `json:"message"`
-}
+type rpcEnvelope = clitransport.RPCEnvelope
 
 type acpInitializeParams struct {
 	ProtocolVersion    int                   `json:"protocolVersion"`
@@ -57,10 +50,6 @@ type acpFSCapabilities struct {
 
 type acpInitializeResult struct {
 	ProtocolVersion int `json:"protocolVersion"`
-}
-
-type acpAuthenticateParams struct {
-	MethodID string `json:"methodId"`
 }
 
 type acpHTTPHeader struct {
@@ -163,17 +152,76 @@ type acpSessionUpdate struct {
 	Usage         *acpTurnUsage    `json:"usage,omitempty"`
 }
 
+var errACPContent = errors.New(
+	"agy agent chunk requires a content block with a type and valid text",
+)
+
+// UnmarshalJSON decodes agent content separately from tool metadata.
+//
+// ACP tool updates can include arrays. The MCP bridge reports tool calls,
+// while session updates can report usage for any kind of event.
+//
+//   - A text chunk yields a single content block.
+//   - A tool update with usage yields token counts without agent content.
+func (u *acpSessionUpdate) UnmarshalJSON(data []byte) error {
+	// ACP session/update selects the content shape by sessionUpdate.
+	type fields acpSessionUpdate
+	var frame struct {
+		fields
+
+		Content json.RawMessage `json:"content"`
+	}
+	if err := json.Unmarshal(data, &frame); err != nil {
+		return fmt.Errorf("decode ACP update: %w", err)
+	}
+
+	*u = acpSessionUpdate(frame.fields)
+	if u.SessionUpdate != acpUpdateAgentMessage && u.SessionUpdate != acpUpdateAgentThought {
+		return nil
+	}
+
+	var block struct {
+		acpContentBlock
+
+		Text *string `json:"text"`
+	}
+	if err := json.Unmarshal(frame.Content, &block); err != nil {
+		return fmt.Errorf("decode ACP agent content: %w", err)
+	}
+
+	if block.Type == "" || (block.Type == acpContentTypeText && block.Text == nil) {
+		return errACPContent
+	}
+
+	if block.Text != nil {
+		block.acpContentBlock.Text = *block.Text
+	}
+
+	u.Content = &block.acpContentBlock
+
+	return nil
+}
+
 type acpPermissionOption struct {
 	OptionID string `json:"optionId"`
 	Kind     string `json:"kind"`
 	Name     string `json:"name,omitempty"`
 }
 
+// agy sends MCP routing fields in both rawInput and args for call_mcp_tool.
+type acpMCPRoute struct {
+	ServerName string `json:"ServerName"`
+	ToolName   string `json:"ToolName"`
+}
+
 type acpPermissionToolCall struct {
-	ToolCallID string `json:"toolCallId,omitempty"`
-	Title      string `json:"title,omitempty"`
-	Kind       string `json:"kind,omitempty"`
-	ServerName string `json:"serverName,omitempty"`
+	Name       string       `json:"name,omitempty"`
+	RawInput   *acpMCPRoute `json:"rawInput,omitempty"`
+	Args       *acpMCPRoute `json:"args,omitempty"`
+	ToolCallID string       `json:"toolCallId,omitempty"`
+	Title      string       `json:"title,omitempty"`
+	Kind       string       `json:"kind,omitempty"`
+	ServerName string       `json:"serverName,omitempty"`
 }
 
 type acpPermissionRequestParams struct {

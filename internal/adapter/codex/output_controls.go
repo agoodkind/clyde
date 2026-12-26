@@ -33,7 +33,7 @@ func BuildOutputControls(req adapteropenai.ChatRequest) OutputControls {
 
 func validJSONObject(raw json.RawMessage) json.RawMessage {
 	trimmed := strings.TrimSpace(string(raw))
-	if trimmed == "" || trimmed == "null" {
+	if trimmed == "" || trimmed == jsonNullLiteral {
 		return nil
 	}
 

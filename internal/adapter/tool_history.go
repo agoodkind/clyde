@@ -30,7 +30,6 @@ func (s *Server) prepareResponseTurn(
 ) (*http.Request, error) {
 	if err := s.validateResponsesDispatch(
 		ctx,
-		request,
 		chat,
 		resolved.Responses,
 		droppedTools,

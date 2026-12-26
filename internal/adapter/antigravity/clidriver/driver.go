@@ -12,22 +12,19 @@ import (
 
 	"goodkind.io/clyde/internal/adapter/antigravity"
 	"goodkind.io/clyde/internal/adapter/clitransport"
+	"goodkind.io/clyde/internal/adapter/compat"
 	"goodkind.io/clyde/internal/adapter/errcontract"
 	adapteropenai "goodkind.io/clyde/internal/adapter/openai"
 	"goodkind.io/clyde/internal/adapter/provider"
 	"goodkind.io/clyde/internal/adapter/render"
 	"goodkind.io/clyde/internal/adapter/resolver"
-	"goodkind.io/clyde/internal/clydeingress"
 	"goodkind.io/clyde/internal/config"
 	"goodkind.io/clyde/internal/livetrack"
 )
 
 const parallelToolCoalesceWindow = 25 * time.Millisecond
 
-var (
-	errDriverClosed = errors.New("antigravity cli driver closed")
-	errDriverPanic  = errors.New("antigravity cli driver panic")
-)
+var errDriverPanic = errors.New("antigravity cli driver panic")
 
 // DriverDeps configures an Antigravity agy acp CLI driver.
 type DriverDeps struct {
@@ -39,15 +36,13 @@ type DriverDeps struct {
 }
 
 type activePromptTurn struct {
-	mu          sync.Mutex
-	cancel      context.CancelFunc
-	writer      provider.EventWriter
-	writeErr    error
-	reasoning   strings.Builder
-	answer      strings.Builder
-	usage       *acpTurnUsage
-	resultCh    chan promptOutcome
-	toolCallsCh chan clitransport.BridgedToolCall
+	mu        sync.Mutex
+	writer    provider.EventWriter
+	writeErr  error
+	reasoning strings.Builder
+	answer    strings.Builder
+	usage     *acpTurnUsage
+	resultCh  chan promptOutcome
 }
 
 type promptOutcome struct {
@@ -56,28 +51,21 @@ type promptOutcome struct {
 }
 
 type activeSession struct {
-	inputs     sessionInputs
-	sessionID  string
-	bridge     *clitransport.ToolBridge
-	model      string
-	effort     string
-	activeTurn *activePromptTurn
+	worker    *agyWorker
+	sessionID string
+	interrupt bool
+	bridge    *clitransport.ToolBridge
 }
 
 // Driver executes Antigravity requests through a supervised agy acp worker.
 type Driver struct {
 	cfg         config.AdapterAntigravity
 	supervisor  *clitransport.Supervisor
-	group       *livetrack.Group
 	log         *slog.Logger
 	spawnClient func(ctx context.Context) (*ACPClient, error)
 
-	mu       sync.Mutex
-	closed   bool
-	proc     *clitransport.ManagedProcess
-	client   *ACPClient
-	sessions map[string]*activeSession
-	turns    map[string]*conversationTurn
+	conversations clitransport.Conversations[*activeSession]
+	workers       *clitransport.Pool[*agyWorker]
 }
 
 var (
@@ -94,6 +82,10 @@ var (
 //   - driver: initialized Driver ready to execute Antigravity requests.
 //   - error: nil unless required dependencies are missing.
 func NewDriver(deps DriverDeps) (*Driver, error) {
+	if err := validateStorage(deps.Config.CLI); err != nil {
+		return nil, err
+	}
+
 	log := deps.Logger
 	if log == nil {
 		log = slog.Default()
@@ -110,17 +102,16 @@ func NewDriver(deps DriverDeps) (*Driver, error) {
 	}
 
 	return &Driver{
-		cfg:         deps.Config,
-		supervisor:  sup,
-		group:       group,
-		log:         log,
-		spawnClient: deps.SpawnClient,
-		mu:          sync.Mutex{},
-		closed:      false,
-		proc:        nil,
-		client:      nil,
-		sessions:    make(map[string]*activeSession),
-		turns:       make(map[string]*conversationTurn),
+		cfg:           deps.Config,
+		supervisor:    sup,
+		log:           log,
+		spawnClient:   deps.SpawnClient,
+		conversations: clitransport.Conversations[*activeSession]{},
+		workers: clitransport.NewPool[*agyWorker](
+			deps.Config.CLI.ResolvedMaxWorkers(),
+		).RecycleWhen(
+			func(w *agyWorker) bool { return w.opened.Load() >= rotationLimit },
+		),
 	}, nil
 }
 
@@ -134,50 +125,24 @@ func (d *Driver) ID() resolver.ProviderID { return resolver.ProviderAntigravity 
 //
 // Results:
 //   - caps: Capabilities flags for compat field validation.
-func (d *Driver) Capabilities() clitransport.Capabilities {
-	return clitransport.Capabilities{
-		SupportsTemperature:     false,
-		SupportsTopP:            false,
-		SupportsMaxOutputTokens: false,
-		SupportsStopSequences:   false,
-		SupportsResponseFormat:  false,
-		SupportsToolChoice:      false,
-		SupportsImages:          true,
-		SupportsAudio:           true,
-	}
+func (d *Driver) Capabilities() compat.CLICapabilities {
+	var caps compat.CLICapabilities
+
+	return caps
 }
 
-// Close cancels parked tool bridges and terminates the supervised agy worker.
+// Close terminates the supervised agy workers.
+//
+// The daemon invokes Close before it drains the worker group.
 //
 // Results:
-//   - error: worker termination error, if any.
-func (d *Driver) Close(_ context.Context) error {
-	d.mu.Lock()
-	d.closed = true
-	sessions := d.sessions
-	d.sessions = make(map[string]*activeSession)
-	client := d.client
-	proc := d.proc
-	d.client = nil
-	d.proc = nil
-	d.mu.Unlock()
+//   - error: worker termination errors.
+func (d *Driver) Close(ctx context.Context) error {
+	d.conversations.Close(ctx)
+	if err := d.workers.Close(); err != nil {
+		d.log.WarnContext(ctx, "antigravity.cli.close_failed", "err", err)
 
-	for _, sess := range sessions {
-		if sess.bridge != nil {
-			_ = sess.bridge.Close("antigravity.cli.driver_closed")
-		}
-	}
-
-	if client != nil {
-		_ = client.Close()
-	}
-
-	if proc != nil {
-		if err := proc.Close("antigravity.cli.driver_closed"); err != nil {
-			d.log.Warn("antigravity.cli.close_worker_failed", "err", err)
-
-			return fmt.Errorf("close agy worker: %w", err)
-		}
+		return fmt.Errorf("close agy workers: %w", err)
 	}
 
 	return nil
@@ -186,9 +151,8 @@ func (d *Driver) Close(_ context.Context) error {
 // Execute runs one OpenAI or Cursor turn through agy acp and emits normalized
 // stream events onto writer.
 //
-// When trailing tool results match a parked ToolBridge on an active ACP
-// session, Execute delivers those results and resumes streaming. Otherwise it
-// opens or reuses an ACP session and runs a new prompt turn.
+// Only an exact continuation reuses a live session. A tool
+// request ends the session and lets the caller execute the tool.
 //
 // Results:
 //   - result: accumulated usage, tool call metadata, and finish reason.
@@ -198,200 +162,74 @@ func (d *Driver) Execute(
 	req resolver.ResolvedRequest,
 	writer provider.EventWriter,
 ) (provider.Result, error) {
-	var zero provider.Result
-
-	convID := conversationKey(req)
-	release, err := d.lockConversation(ctx, convID)
-	if err != nil {
-		return zero, cliUnavailableError("wait for the current agy turn", err)
-	}
-	defer release()
-
-	client, err := d.ensureClient(ctx)
-	if err != nil {
-		return zero, cliUnavailableError("start agy acp worker", err)
-	}
-
-	inputs, err := resolveSessionInputs(req)
-	if err != nil {
-		return zero, cliUnavailableError("read agy session inputs", err)
-	}
-
-	trailingResults := extractTrailingToolResults(req.OpenAI.Messages)
-
-	d.mu.Lock()
-	existing := d.sessions[convID]
-	d.mu.Unlock()
-
-	if existing != nil && existing.inputs == inputs && existing.activeTurn != nil &&
-		existing.bridge != nil &&
-		len(trailingResults) > 0 {
-		delivered, delErr := existing.bridge.DeliverToolResults(trailingResults)
-		if delErr == nil && delivered > 0 {
-			return d.awaitTurn(ctx, convID, existing, existing.activeTurn, writer)
-		}
-	}
-
-	session, isNew, err := d.ensureSession(ctx, client, convID, req, inputs)
-	if err != nil {
-		return zero, cliUnavailableError("create agy acp session", err)
-	}
-
-	if err := d.syncSessionOptions(ctx, client, session, req); err != nil {
-		if isNew {
-			d.resetDeadClient(convID, session)
-			_ = session.close(ctx, client)
-		}
-
-		return zero, cliUnavailableError("configure agy acp session", err)
-	}
-
-	blocks := buildPromptBlocks(req, isNew)
-	turn := d.startPromptTurn(ctx, client, session, blocks, writer)
-	session.activeTurn = turn
-
-	return d.awaitTurn(ctx, convID, session, turn, writer)
-}
-
-func (d *Driver) ensureClient(ctx context.Context) (*ACPClient, error) {
-	d.mu.Lock()
-	if d.closed {
-		d.mu.Unlock()
-
-		return nil, errDriverClosed
-	}
-
-	if d.client != nil {
-		select {
-		case <-d.client.Done():
-			d.client = nil
-			d.proc = nil
-			d.sessions = make(map[string]*activeSession)
-		default:
-			client := d.client
-			d.mu.Unlock()
-
-			return client, nil
-		}
-	}
-
-	d.mu.Unlock()
-
-	var client *ACPClient
-	var proc *clitransport.ManagedProcess
-	var err error
-
-	if d.spawnClient != nil {
-		client, err = d.spawnClient(ctx)
+	ctx, cancel := context.WithTimeout(ctx, d.cfg.CLI.ResolvedTurnTimeout())
+	defer cancel()
+	predict := func(ctx context.Context, prior *activeSession, output provider.EventWriter) (
+		*activeSession,
+		provider.Result,
+		error,
+	) {
+		worker, release, err := d.workers.Acquire(ctx, "", req.ConversationKey(), d.spawn)
 		if err != nil {
-			d.log.Warn("antigravity.cli.spawn_failed", "err", err)
-
-			return nil, fmt.Errorf("spawn agy worker: %w", err)
+			return nil, provider.Result{}, cliUnavailableError("start agy acp worker", err)
 		}
-	} else {
-		args := []string{"acp", "--stdio"}
-		if dir := strings.TrimSpace(d.cfg.CLI.AppDataDir); dir != "" {
-			args = append(args, "--app-data-dir", dir)
+		defer release()
+		session := prior
+		if session == nil || session.worker != worker {
+			session, err = d.newSession(ctx, worker, req)
+			if err != nil {
+				return nil, provider.Result{}, cliUnavailableError(
+					"create isolated agy session (check agy login --status)",
+					err,
+				)
+			}
+
+			if err := configureSession(ctx, worker.ACPClient, session, req); err != nil {
+				return session, provider.Result{}, cliUnavailableError(
+					"configure agy acp session",
+					err,
+				)
+			}
+		} else {
+			req.OpenAI.Messages = req.OpenAI.Messages[len(req.OpenAI.Messages)-1:]
 		}
 
-		args = append(args, d.cfg.CLI.Args...)
-		proc, err = d.supervisor.Spawn(
+		session.interrupt = true
+		turn := d.startPromptTurn(ctx, worker.ACPClient, session, buildPromptBlocks(req), output)
+		result, err := d.awaitTurn(ctx, session, turn, output)
+
+		return session, result, err
+	}
+
+	result, err := clitransport.Predict(ctx, &d.conversations, req, writer, predict)
+	if err != nil {
+		d.log.WarnContext(
 			ctx,
-			clitransport.ProcessSpec{
-				Provider: resolver.ProviderAntigravity.String(),
-				Binary:   d.cfg.CLI.ResolvedBinary(acpDefaultBinary),
-				Args:     args,
-				Env:      nil,
-				Dir:      "",
-			},
+			"antigravity.cli.prediction_failed",
+			"error_type",
+			fmt.Sprintf("%T", err),
 		)
-		if err != nil {
-			d.log.Warn("antigravity.cli.spawn_failed", "err", err)
 
-			return nil, fmt.Errorf("spawn agy worker: %w", err)
-		}
-
-		client = NewACPClient(proc.Stdin(), proc.Stdout())
+		return provider.Result{}, fmt.Errorf("request Antigravity prediction: %w", err)
 	}
 
-	if err := client.Initialize(ctx); err != nil {
-		_ = client.Close()
-		if proc != nil {
-			_ = proc.Close("antigravity.cli.init_failed")
-		}
-
-		d.log.Warn("antigravity.cli.init_failed", "err", err)
-
-		return nil, fmt.Errorf("initialize agy acp: %w", err)
-	}
-
-	if err := client.Authenticate(ctx); err != nil {
-		_ = client.Close()
-		if proc != nil {
-			_ = proc.Close("antigravity.cli.auth_failed")
-		}
-
-		d.log.Warn("antigravity.cli.auth_failed", "err", err)
-
-		return nil, fmt.Errorf("authenticate agy acp: %w", err)
-	}
-
-	d.mu.Lock()
-	if d.closed {
-		d.mu.Unlock()
-		_ = client.Close()
-		if proc != nil {
-			_ = proc.Close("antigravity.cli.closed")
-		}
-
-		return nil, errDriverClosed
-	}
-
-	d.client = client
-	d.proc = proc
-	d.mu.Unlock()
-
-	return client, nil
+	return result, nil
 }
 
-func (d *Driver) ensureSession(
+func (d *Driver) newSession(
 	ctx context.Context,
-	client *ACPClient,
-	convID string,
+	worker *agyWorker,
 	req resolver.ResolvedRequest,
-	inputs sessionInputs,
-) (*activeSession, bool, error) {
-	d.mu.Lock()
-	existing := d.sessions[convID]
-	d.mu.Unlock()
-
-	if existing != nil && existing.inputs == inputs && existing.activeTurn == nil {
-		return existing, false, nil
-	}
-
-	if existing != nil {
-		d.resetDeadClient(convID, existing)
-		err := existing.close(ctx, client)
-		if err != nil {
-			return nil, false, err
-		}
-	}
-
+) (*activeSession, error) {
 	var bridge *clitransport.ToolBridge
 	var servers []acpMCPServer
 	if len(req.OpenAI.Tools) > 0 {
 		var err error
-		bridge, err = clitransport.NewToolBridge(
-			ctx,
-			d.group,
-			req.OpenAI.Tools,
-			d.cfg.CLI.ResolvedToolWaitTimeout(),
-			d.log,
-		)
+		bridge, err = d.supervisor.NewToolBridge(ctx, req.OpenAI.Tools)
 		if err != nil {
 			d.log.Warn("antigravity.cli.tool_bridge_failed", "err", err)
 
-			return nil, false, fmt.Errorf("start MCP tool bridge: %w", err)
+			return nil, fmt.Errorf("start MCP tool bridge: %w", err)
 		}
 
 		servers = []acpMCPServer{
@@ -406,38 +244,37 @@ func (d *Driver) ensureSession(
 		}
 	}
 
-	created, err := client.NewSession(ctx, inputs.workspace, servers, inputs.instructions)
+	created, err := worker.NewSession(
+		ctx,
+		strings.TrimSpace(req.Cursor.WorkspacePath),
+		servers,
+		extractSystemPrompt(req),
+	)
 	if err != nil {
 		if bridge != nil {
 			_ = bridge.Close("antigravity.cli.session_new_failed")
 		}
 
-		return nil, false, err
+		return nil, err
 	}
 
-	session := &activeSession{
-		inputs:     inputs,
-		sessionID:  created.SessionID,
-		bridge:     bridge,
-		model:      "",
-		effort:     "",
-		activeTurn: nil,
-	}
+	worker.opened.Add(1)
 
-	d.mu.Lock()
-	d.sessions[convID] = session
-	d.mu.Unlock()
-
-	return session, true, nil
+	return &activeSession{
+		worker:    worker,
+		sessionID: created.SessionID,
+		bridge:    bridge,
+		interrupt: false,
+	}, nil
 }
 
-func (d *Driver) syncSessionOptions(
+func configureSession(
 	ctx context.Context,
 	client *ACPClient,
 	session *activeSession,
 	req resolver.ResolvedRequest,
 ) error {
-	if req.Model != "" && session.model != req.Model {
+	if req.Model != "" {
 		if err := client.SetConfigOption(
 			ctx,
 			session.sessionID,
@@ -446,12 +283,10 @@ func (d *Driver) syncSessionOptions(
 		); err != nil {
 			return err
 		}
-
-		session.model = req.Model
 	}
 
 	effort := strings.TrimSpace(req.Effort.String())
-	if effort != "" && session.effort != effort {
+	if effort != "" {
 		if err := client.SetConfigOption(
 			ctx,
 			session.sessionID,
@@ -460,8 +295,6 @@ func (d *Driver) syncSessionOptions(
 		); err != nil {
 			return err
 		}
-
-		session.effort = effort
 	}
 
 	return nil
@@ -475,39 +308,30 @@ func (d *Driver) startPromptTurn(
 	writer provider.EventWriter,
 ) *activePromptTurn {
 	turn := &activePromptTurn{
-		mu:          sync.Mutex{},
-		cancel:      nil,
-		writer:      writer,
-		writeErr:    nil,
-		reasoning:   strings.Builder{},
-		answer:      strings.Builder{},
-		usage:       nil,
-		resultCh:    make(chan promptOutcome, 1),
-		toolCallsCh: nil,
+		mu:        sync.Mutex{},
+		writer:    writer,
+		writeErr:  nil,
+		reasoning: strings.Builder{},
+		answer:    strings.Builder{},
+		usage:     nil,
+		resultCh:  make(chan promptOutcome, 1),
 	}
 
-	turnCtx, cancel := context.WithTimeout(
-		context.WithoutCancel(ctx),
-		d.cfg.CLI.ResolvedTurnTimeout(),
-	)
-	turn.cancel = cancel
 	go func() {
 		defer func() {
 			if recovered := recover(); recovered != nil {
-				d.log.Error(
-					"antigravity.cli.prompt_panic",
-					"err",
-					fmt.Errorf("%w: %v", errDriverPanic, recovered),
-				)
+				d.log.ErrorContext(ctx, "antigravity.cli.prompt_panic", "err", errDriverPanic)
+				var outcome promptOutcome
+				outcome.err = errDriverPanic
+				turn.resultCh <- outcome
 			}
 		}()
-		defer cancel()
 		res, err := client.Prompt(
-			turnCtx,
+			ctx,
 			session.sessionID,
 			blocks,
 			func(update acpSessionUpdate) {
-				turn.handleUpdate(turnCtx, update)
+				turn.handleUpdate(ctx, update)
 			},
 		)
 		turn.resultCh <- promptOutcome{result: res, err: err}
@@ -516,10 +340,9 @@ func (d *Driver) startPromptTurn(
 	return turn
 }
 
-func (t *activePromptTurn) setWriter(writer provider.EventWriter) {
+func (t *activePromptTurn) detachWriter() {
 	t.mu.Lock()
-	t.writer = writer
-	t.writeErr = nil
+	t.writer = nil
 	t.mu.Unlock()
 }
 
@@ -569,30 +392,27 @@ func (t *activePromptTurn) handleUpdate(ctx context.Context, update acpSessionUp
 
 func (d *Driver) awaitTurn(
 	ctx context.Context,
-	convID string,
 	session *activeSession,
 	turn *activePromptTurn,
 	writer provider.EventWriter,
 ) (provider.Result, error) {
 	var result provider.Result
-	turn.setWriter(writer)
+	defer turn.detachWriter()
 
-	var bridgeCalls <-chan clitransport.BridgedToolCall
+	var bridgeCalls <-chan adapteropenai.ToolCall
 	if session.bridge != nil {
 		bridgeCalls = session.bridge.Calls()
 	}
 
 	select {
 	case firstCall := <-bridgeCalls:
-		return d.emitBridgedToolCalls(ctx, session, turn, writer, bridgeCalls, firstCall)
+		return d.emitBridgedToolCalls(ctx, turn, writer, bridgeCalls, firstCall)
 	case outcome := <-turn.resultCh:
-		return d.finishPromptOutcome(convID, session, turn, outcome)
-	case <-ctx.Done():
-		if session.bridge != nil {
-			session.bridge.CancelPending(ctx.Err())
-		}
+		session.interrupt = ctx.Err() != nil
 
-		d.log.Warn("antigravity.cli.turn_cancelled", "err", ctx.Err())
+		return finishPromptOutcome(turn, outcome)
+	case <-ctx.Done():
+		d.log.WarnContext(ctx, "antigravity.cli.turn_cancelled", "err", ctx.Err())
 
 		return result, fmt.Errorf("await agy turn: %w", ctx.Err())
 	}
@@ -600,49 +420,32 @@ func (d *Driver) awaitTurn(
 
 func (d *Driver) emitBridgedToolCalls(
 	ctx context.Context,
-	session *activeSession,
 	turn *activePromptTurn,
 	writer provider.EventWriter,
-	bridgeCalls <-chan clitransport.BridgedToolCall,
-	firstCall clitransport.BridgedToolCall,
+	bridgeCalls <-chan adapteropenai.ToolCall,
+	firstCall adapteropenai.ToolCall,
 ) (provider.Result, error) {
 	var result provider.Result
-	calls := []clitransport.BridgedToolCall{firstCall}
-	coalesce := time.NewTimer(parallelToolCoalesceWindow)
-	defer coalesce.Stop()
-
-collectLoop:
-	for {
-		select {
-		case nextCall := <-bridgeCalls:
-			calls = append(calls, nextCall)
-		case <-coalesce.C:
-			break collectLoop
-		case <-ctx.Done():
-			session.bridge.CancelPending(ctx.Err())
-			d.log.Warn("antigravity.cli.tool_coalesce_cancelled", "err", ctx.Err())
-
-			return result, fmt.Errorf("collect bridged tool calls: %w", ctx.Err())
-		}
+	openAICalls, err := collectToolCalls(ctx, firstCall, bridgeCalls)
+	if err != nil {
+		return result, err
 	}
 
-	openAICalls := make([]adapteropenai.ToolCall, 0, len(calls))
+	toolNames := make([]string, len(openAICalls))
 
-	toolNames := make([]string, 0, len(calls))
-	for idx, call := range calls {
-		openAICalls = append(
-			openAICalls,
-			adapteropenai.ToolCall{
-				Index: idx,
-				ID:    call.ID,
-				Type:  "function",
-				Function: adapteropenai.ToolCallFunction{
-					Name:      call.Name,
-					Arguments: string(call.Arguments),
-				},
-			},
-		)
-		toolNames = append(toolNames, call.Name)
+	for index, call := range openAICalls {
+		toolNames[index] = call.Function.Name
+	}
+
+	// Stop concurrent prompt updates before writing the final event for this request.
+	turn.mu.Lock()
+	turn.writer = nil
+	writeErr := turn.writeErr
+	reasoning := turn.reasoning.String()
+	usage := turn.usage
+	turn.mu.Unlock()
+	if writeErr != nil {
+		return result, writeErr
 	}
 
 	if writer != nil {
@@ -650,17 +453,13 @@ collectLoop:
 			ToolCalls:        openAICalls,
 			NativePatchInput: nil,
 		}); err != nil {
-			session.bridge.CancelPending(err)
 			d.log.Warn("antigravity.cli.write_tool_call_failed", "err", err)
 
 			return result, fmt.Errorf("write bridged tool call: %w", err)
 		}
 	}
 
-	turn.mu.Lock()
-	reasoning := turn.reasoning.String()
-	turn.mu.Unlock()
-
+	result.Usage = usageFromACP(usage)
 	result.FinishReason = "tool_calls"
 	result.ToolCallCount = len(openAICalls)
 	result.ToolCallNames = toolNames
@@ -671,17 +470,12 @@ collectLoop:
 	return result, nil
 }
 
-func (d *Driver) finishPromptOutcome(
-	convID string,
-	session *activeSession,
+func finishPromptOutcome(
 	turn *activePromptTurn,
 	outcome promptOutcome,
 ) (provider.Result, error) {
 	var result provider.Result
-	session.activeTurn = nil
 	if outcome.err != nil {
-		d.resetDeadClient(convID, session)
-
 		return result, cliUnavailableError("execute agy acp prompt", outcome.err)
 	}
 
@@ -711,37 +505,28 @@ func (d *Driver) finishPromptOutcome(
 	return result, nil
 }
 
-func (d *Driver) resetDeadClient(convID string, session *activeSession) {
-	d.mu.Lock()
-	defer d.mu.Unlock()
+func collectToolCalls(
+	ctx context.Context,
+	first adapteropenai.ToolCall,
+	calls <-chan adapteropenai.ToolCall,
+) ([]adapteropenai.ToolCall, error) {
+	result := []adapteropenai.ToolCall{first}
+	timer := time.NewTimer(parallelToolCoalesceWindow)
+	defer timer.Stop()
 
-	if d.client != nil {
+	for {
 		select {
-		case <-d.client.Done():
-			d.client = nil
-			d.proc = nil
-			d.sessions = make(map[string]*activeSession)
+		case next := <-calls:
+			next.Index = len(result)
+			result = append(result, next)
+		case <-timer.C:
+			return result, nil
+		case <-ctx.Done():
+			slog.WarnContext(ctx, "antigravity.cli.tool_coalesce_cancelled", "err", ctx.Err())
 
-			return
-		default:
+			return nil, fmt.Errorf("collect agy tool calls: %w", ctx.Err())
 		}
 	}
-
-	if d.sessions[convID] == session {
-		delete(d.sessions, convID)
-	}
-}
-
-func conversationKey(req resolver.ResolvedRequest) string {
-	if id := strings.TrimSpace(req.Cursor.ConversationID); id != "" {
-		return id
-	}
-
-	if key := strings.TrimSpace(clydeingress.ChatKey(req.Correlation)); key != "" {
-		return key
-	}
-
-	return req.RequestID
 }
 
 func cliUnavailableError(operation string, err error) error {

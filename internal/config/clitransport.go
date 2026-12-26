@@ -20,9 +20,8 @@ const (
 	// AdapterTransportCLI executes requests through the provider's local CLI.
 	AdapterTransportCLI AdapterTransportMode = "cli"
 
-	defaultCLITurnTimeout     = 120 * time.Second
-	defaultCLIToolWaitTimeout = 5 * time.Minute
-	defaultCLIMaxWorkers      = 1
+	defaultCLITurnTimeout = 120 * time.Second
+	defaultCLIMaxWorkers  = 1
 )
 
 // AdapterCLITransportConfig configures a local provider CLI backend.
@@ -31,12 +30,10 @@ type AdapterCLITransportConfig struct {
 	Binary string `json:"binary,omitempty" toml:"binary,omitempty"`
 	// Args appends extra command-line arguments when starting the CLI worker.
 	Args []string `json:"args,omitempty" toml:"args,omitempty"`
-	// AppDataDir isolates CLI auth and session state for this worker.
+	// AppDataDir lets drivers reject legacy profile overrides with an actionable error.
 	AppDataDir string `json:"appDataDir,omitempty" toml:"app_data_dir,omitempty"`
 	// TurnTimeout bounds how long Clyde waits for one CLI turn.
 	TurnTimeout Duration `json:"turnTimeout,omitempty" toml:"turn_timeout,omitempty"`
-	// ToolWaitTimeout bounds how long a bridged tool call waits for a result.
-	ToolWaitTimeout Duration `json:"toolWaitTimeout,omitempty" toml:"tool_wait_timeout,omitempty"`
 	// MaxWorkers sets the maximum number of concurrent CLI worker processes.
 	MaxWorkers int `json:"maxWorkers,omitempty" toml:"max_workers,omitempty"`
 }
@@ -122,20 +119,6 @@ func (cfg AdapterCLITransportConfig) ResolvedTurnTimeout() time.Duration {
 	}
 
 	return defaultCLITurnTimeout
-}
-
-// ResolvedToolWaitTimeout returns the tool wait timeout or 5 minutes.
-//
-// Non-positive values fall back to the default bridged tool wait timeout.
-//
-// Results:
-//   - timeout: positive duration used to bound parked MCP tool calls.
-func (cfg AdapterCLITransportConfig) ResolvedToolWaitTimeout() time.Duration {
-	if cfg.ToolWaitTimeout.AsDuration() > 0 {
-		return cfg.ToolWaitTimeout.AsDuration()
-	}
-
-	return defaultCLIToolWaitTimeout
 }
 
 // ResolvedMaxWorkers returns the configured worker limit or 1 when unset.

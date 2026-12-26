@@ -339,7 +339,7 @@ func newRoutingIntegrationServerWithConfig(
 	}
 	srv := newRoutingAdapter(t, cfg, fakes.codex.URL)
 
-	srv.anthropicProvider = anthropic.NewProvider(
+	backend := anthropic.NewProvider(
 		adapterprovider.Deps{},
 		anthropic.ProviderOptions{
 			Prepare: srv.prepareAnthropicProviderRequest,
@@ -407,7 +407,7 @@ func newRoutingIntegrationServerWithConfig(
 			},
 		},
 	)
-	srv.providerRegistry.Register(srv.anthropicProvider)
+	srv.providerRegistry.Register(backend)
 
 	return srv
 }

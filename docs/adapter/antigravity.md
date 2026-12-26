@@ -239,27 +239,21 @@ transport = "cli"
 [adapter.antigravity.cli]
 binary = "agy"
 args = []
-app_data_dir = ""
 turn_timeout = "120s"
-tool_wait_timeout = "5m"
 max_workers = 1
 ```
 
-Clyde registers each `agy` worker process and loopback HTTP MCP tool bridge
-with `internal/livetrack` so daemon reloads and shutdowns terminate child
-processes cleanly. Clyde disables client filesystem and terminal capabilities
-during ACP initialization and denies non-bridged permission requests so `agy`
-never executes host tools on behalf of Cursor or Codex. Caller-declared tools
-are served over an ephemeral loopback HTTP MCP server on `[::1]:0`; when `agy`
-invokes a bridged tool, Clyde returns the OpenAI tool call to the caller and
-resumes the parked MCP call when the next turn supplies the tool result. If
-Clyde reloads while a tool call is parked, the new generation opens a fresh
-ACP session and replays the conversation history.
+Clyde uses the existing Antigravity login and gives each worker a private
+data directory. If a worker cannot use that login, check `agy login --status`.
+Clyde does not start interactive sign-in. Antigravity writes session databases
+even after a session closes. Clyde periodically replaces workers between
+requests to release that storage.
 
-Clyde opens a new session when the caller changes the tool declarations,
-system or developer instructions, or workspace directory. It sends the
-history from that request once, including any pending tool results. A
-change to the model or reasoning effort alone reuses the existing session.
+Clyde reuses an ACP session under the [CLI conversation rules](compatibility.md#local-cli-predictions).
+It disables client filesystem and terminal access. A temporary loopback
+MCP server advertises the client's tools. When the model requests a tool,
+Clyde returns the call and closes the session and server. Only the client
+can execute the requested tool.
 
 ## Wire baseline
 

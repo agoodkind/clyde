@@ -13,6 +13,7 @@ import (
 	"goodkind.io/clyde/internal/adapter/ingresscontract"
 	"goodkind.io/clyde/internal/adapter/render"
 	"goodkind.io/clyde/internal/adapter/replay"
+	"goodkind.io/clyde/internal/adapter/resolver"
 	"goodkind.io/clyde/internal/clydeingress"
 )
 
@@ -116,6 +117,30 @@ func currentReply(ctx context.Context) *pendingReply {
 	reply, _ := ctx.Value(pendingReplyKey{}).(*pendingReply)
 
 	return reply
+}
+
+func applyReplayIdentity(ctx context.Context, resolved *resolver.ResolvedRequest) {
+	reply := currentReply(ctx)
+	if reply == nil {
+		return
+	}
+
+	if reply.chatSource == clydeingress.ChatKeySourceNative {
+		resolved.Cursor.ConversationID = reply.ref.ConversationID
+
+		return
+	}
+
+	if clydeingress.ChatKeySource(resolved.Correlation) != clydeingress.ChatKeySourceNative {
+		conversation := reply.ref.ConversationID
+		resolved.Correlation = clydeingress.WithChatIdentity(
+			resolved.Correlation,
+			conversation,
+			reply.chatSource,
+			conversation,
+			"",
+		)
+	}
 }
 
 const openAIReplayConversationPrefix = "openai:"

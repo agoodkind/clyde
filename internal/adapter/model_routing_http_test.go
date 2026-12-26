@@ -319,7 +319,7 @@ func TestNativeAnthropicExactModelPreservesCanonicalResolution(t *testing.T) {
 	var capturedOutputConfig *anthropic.OutputConfig
 	var capturedThinking *anthropic.Thinking
 	var capturedSystem string
-	srv.anthropicProvider = anthropic.NewProvider(
+	backend := anthropic.NewProvider(
 		adapterprovider.Deps{},
 		anthropic.ProviderOptions{
 			ExecutePrepared: func(
@@ -345,6 +345,7 @@ func TestNativeAnthropicExactModelPreservesCanonicalResolution(t *testing.T) {
 			},
 		},
 	)
+	srv.providerRegistry.Register(backend)
 
 	req := httptest.NewRequest(
 		http.MethodPost,
@@ -471,7 +472,7 @@ func TestNativeAnthropicWildcardPreservesEffortBytes(t *testing.T) {
 
 	var capturedResolvedEffort adapterresolver.Effort
 	var capturedOutputEffort string
-	srv.anthropicProvider = anthropic.NewProvider(
+	backend := anthropic.NewProvider(
 		adapterprovider.Deps{},
 		anthropic.ProviderOptions{
 			ExecutePrepared: func(
@@ -497,6 +498,7 @@ func TestNativeAnthropicWildcardPreservesEffortBytes(t *testing.T) {
 			},
 		},
 	)
+	srv.providerRegistry.Register(backend)
 
 	req := httptest.NewRequest(
 		http.MethodPost,
@@ -551,7 +553,7 @@ func TestNativeAnthropicExactModelFillsEmptyOutputConfig(t *testing.T) {
 				}
 
 				var capturedOutputConfig *anthropic.OutputConfig
-				srv.anthropicProvider = anthropic.NewProvider(
+				backend := anthropic.NewProvider(
 					adapterprovider.Deps{},
 					anthropic.ProviderOptions{
 						ExecutePrepared: func(
@@ -569,6 +571,7 @@ func TestNativeAnthropicExactModelFillsEmptyOutputConfig(t *testing.T) {
 						},
 					},
 				)
+				srv.providerRegistry.Register(backend)
 
 				req := httptest.NewRequest(
 					http.MethodPost,
@@ -603,7 +606,7 @@ func TestNativeAnthropicExactModelRejectsWhitespaceEffort(t *testing.T) {
 	}
 
 	providerCalls := 0
-	srv.anthropicProvider = anthropic.NewProvider(
+	backend := anthropic.NewProvider(
 		adapterprovider.Deps{},
 		anthropic.ProviderOptions{
 			ExecutePrepared: func(
@@ -619,6 +622,7 @@ func TestNativeAnthropicExactModelRejectsWhitespaceEffort(t *testing.T) {
 			},
 		},
 	)
+	srv.providerRegistry.Register(backend)
 
 	req := httptest.NewRequest(
 		http.MethodPost,
@@ -665,7 +669,7 @@ func TestNativeAnthropicUnknownModelUsesModelNotFoundPath(t *testing.T) {
 	}
 
 	providerCalls := 0
-	srv.anthropicProvider = anthropic.NewProvider(
+	backend := anthropic.NewProvider(
 		adapterprovider.Deps{},
 		anthropic.ProviderOptions{
 			ExecutePrepared: func(
@@ -681,6 +685,7 @@ func TestNativeAnthropicUnknownModelUsesModelNotFoundPath(t *testing.T) {
 			},
 		},
 	)
+	srv.providerRegistry.Register(backend)
 
 	req := httptest.NewRequest(
 		http.MethodPost,
@@ -738,7 +743,7 @@ func TestNativeAnthropicRejectsNonAnthropicResolution(t *testing.T) {
 	}
 
 	providerCalls := 0
-	srv.anthropicProvider = anthropic.NewProvider(
+	backend := anthropic.NewProvider(
 		adapterprovider.Deps{},
 		anthropic.ProviderOptions{
 			ExecutePrepared: func(
@@ -754,6 +759,7 @@ func TestNativeAnthropicRejectsNonAnthropicResolution(t *testing.T) {
 			},
 		},
 	)
+	srv.providerRegistry.Register(backend)
 
 	for _, model := range []string{"gpt-native", "unclaimed-native"} {
 		t.Run(

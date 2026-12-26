@@ -25,19 +25,20 @@ func (p *Provider) Prepare(req adapterresolver.ResolvedRequest) (PreparedRequest
 			req.OpenAI,
 			&resolved,
 			req.ProviderEffort().String(),
-			RequestBuilderConfig{
-				ReasoningSummary: p.cfg.ReasoningSummary,
-				InboundThinkingMaterialization: codexSummaryRenderStrategy(
-					p.cfg.Reasoning.ResolvedRoundTripSummary(),
-				),
-				RoundTripEncrypted: RoundTripEncrypted(
-					p.cfg.Reasoning.ResolvedRoundTripEncrypted(),
-				),
-				RoundTripSummary: RoundTripSummary(
-					p.cfg.Reasoning.ResolvedRoundTripSummary(),
-				),
-			},
+			p.builderConfig(),
 		),
 		Resolved: resolved,
 	}, nil
+}
+
+func (p *Provider) builderConfig() RequestBuilderConfig {
+	summary := p.cfg.Reasoning.ResolvedRoundTripSummary()
+	encrypted := p.cfg.Reasoning.ResolvedRoundTripEncrypted()
+
+	return RequestBuilderConfig{
+		ReasoningSummary:               p.cfg.ReasoningSummary,
+		InboundThinkingMaterialization: codexSummaryRenderStrategy(summary),
+		RoundTripEncrypted:             RoundTripEncrypted(encrypted),
+		RoundTripSummary:               RoundTripSummary(summary),
+	}
 }

@@ -3,7 +3,6 @@ package adapter
 import (
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"strings"
 	"sync"
 
@@ -110,18 +109,8 @@ func requestContextTrackerKeyFromIngress(
 		return "user:" + v
 	}
 
-	if v := metadataString(
-		req.Metadata,
-		"conversation_id",
-		"conversationId",
-		"composerId",
-		"composer_id",
-		"thread_id",
-		"threadId",
-		"chat_id",
-		"chatId",
-	); v != "" {
-		return "meta:" + v
+	if key := req.MetadataValues().ConversationKey(); key != "" {
+		return key
 	}
 
 	firstUser := ""
@@ -171,26 +160,4 @@ func ingressContextForRequest(req ChatRequest) ingresscontract.IngressContext {
 	}
 
 	return contract.Translate(ingresscontract.ChatRequestPrimitive{Body: req})
-}
-
-func metadataString(raw json.RawMessage, keys ...string) string {
-	if len(raw) == 0 || string(raw) == jsonNullLiteral {
-		return ""
-	}
-
-	var m map[string]json.RawMessage
-	if err := json.Unmarshal(raw, &m); err != nil {
-		return ""
-	}
-
-	for _, key := range keys {
-		if v, ok := m[key]; ok {
-			var s string
-			if json.Unmarshal(v, &s) == nil && strings.TrimSpace(s) != "" {
-				return strings.TrimSpace(s)
-			}
-		}
-	}
-
-	return ""
 }

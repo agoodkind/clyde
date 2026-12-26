@@ -9,15 +9,70 @@ The generic OpenAI listener reads the same field catalog and rejects those
 fields instead of warning. The [OpenAI conformance matrix](openai-conformance.md)
 records that contract.
 
+## Local CLI predictions
+
+With `transport = "cli"`, Clyde asks the local CLI for one prediction per
+request. The client controls the conversation and decides which tools to
+run. For example, if the model requests `read_file`, Clyde returns the call
+and ends the request. The next request must include the previous messages,
+the call and its result. A conversation ID alone cannot restore that history.
+
+Clyde can reuse a temporary conversation when a stable client identifier
+or a verified reply reference identifies the chat. The client still supplies
+the full history. If that history matches the previous exchange exactly,
+Clyde sends only the new user message. For example, after a question and
+answer, the next request includes all three messages. The CLI receives just
+the follow-up question.
+
+Edits, changed instructions or tools, and interrupted turns require a fresh
+conversation. When a model requests a tool, Clyde closes the conversation
+and rebuilds it from the client's next request. A restart also clears the
+cache. Each provider keeps up to 128 idle conversations and retires the
+least recently used one first.
+
+Clyde creates a private data directory for each worker outside the normal
+conversation stores. This keeps prediction copies out of the conversation
+index. Remove `app_data_dir` and storage overrides in `args` before starting
+a CLI worker. Clyde removes its temporary directories when workers stop
+and checks for abandoned directories when starting another worker.
+
+For both providers, `max_workers` limits how many CLI processes Clyde starts.
+Requests can share a process. Each request reads its own notifications in
+order. If its queue fills, Clyde fails that request and continues to process
+other replies.
+
+If a client cancels a request during a write, the worker may have received
+an incomplete message. Clyde closes that connection and replaces the worker
+on the next request. A cancellation while waiting to write leaves the
+connection available.
+
+Both transports support Cursor reply replay. When Cursor includes a reply
+reference, Clyde can restore the associated reasoning metadata without
+resuming a CLI session.
+
+The Codex driver uses ephemeral threads. It requires
+an app-server that confirms `isolatedDynamicTools` before it submits the
+history. Clyde uses the selected Codex login and disables built-in tools.
+The driver exposes freeform tools as functions with a text input. A grammar
+in the tool instructions guides the model but cannot enforce the syntax.
+
+Clyde translates native Codex requests in CLI mode. It can reuse encrypted
+history items from the request. It cannot generate a new encrypted
+compaction checkpoint or preserve arbitrary request fields byte for byte.
+If the CLI fails, Clyde reports the failure to the client.
+
 ## Native Codex boundary
 
-Normally, when Clyde receives a `/v1/responses` request, Clyde parses the JSON body into an internal format, checks each field against the target provider's capabilities, and either warns on or rejects unsupported fields.
+Clyde normally checks each field in a `/v1/responses` request against the
+target provider's capabilities. Each listener either warns about unsupported
+fields or rejects the request.
 
 When the Codex CLI sends a `/v1/responses` request to a Codex model, it relies on Codex-specific fields, tools, and identifiers that normal field projection would drop or reject. To preserve those Codex features while still managing authentication and logging, Clyde skips field projection and forwards the raw request body directly to ChatGPT's Codex backend using Clyde's configured ChatGPT Codex OAuth token and account identity.
 
-Clyde uses this native forwarding path only when a request meets both conditions:
+Clyde uses native forwarding when all of these conditions apply.
 
-- A valid `X-Codex-Turn-Metadata` header is present on the request.
+- The Codex transport uses `upstream`.
+- The request includes a valid `X-Codex-Turn-Metadata` header.
 - The top-level `model` field resolves to Codex.
 
 How Clyde handles forwarded requests:

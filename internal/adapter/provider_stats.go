@@ -8,6 +8,7 @@ import (
 	adapterresolver "goodkind.io/clyde/internal/adapter/resolver"
 	adapterruntime "goodkind.io/clyde/internal/adapter/runtime"
 	"goodkind.io/clyde/internal/clydeingress"
+	"goodkind.io/clyde/internal/config"
 	"goodkind.io/gklog/correlation"
 )
 
@@ -20,7 +21,7 @@ func providerName(req *adapterresolver.ResolvedRequest, path string) string {
 	case BackendClaude, BackendAnthropic:
 		return "anthropic-oauth"
 	case BackendCodex:
-		if path == "app" {
+		if path == string(config.AdapterTransportCLI) {
 			return "openai-codex-app"
 		}
 

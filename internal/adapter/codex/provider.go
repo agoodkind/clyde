@@ -79,6 +79,29 @@ const defaultWsSessionIdleTTL = 10 * time.Minute
 
 // NewProvider constructs the Codex Provider.
 func NewProvider(deps adapterprovider.Deps, opts ProviderOptions) *Provider {
+	backend := newProviderBase(deps)
+	idleTTL := opts.WsSessionIdleTTL
+	if idleTTL <= 0 {
+		idleTTL = defaultWsSessionIdleTTL
+	}
+
+	ConfigureCodexFileLogger(opts.FileLog)
+	backend.sessionCache = NewWebsocketSessionCache(backend.log, idleTTL, opts.WsSessionRegistry)
+	backend.wsRegistry = opts.WsSessionRegistry
+	backend.workspaceProbe = NewWorkspaceProbe()
+	backend.accountID = strings.TrimSpace(opts.AccountID)
+	backend.fileLog = opts.FileLog
+	backend.retryPolicies = appendBuiltinCodexRetryPolicies(
+		adapterretry.FromConfig(deps.Config.Retry),
+	)
+	backend.wireBaselineLoader = NewWireBaselineLoader()
+	backend.captureStore = opts.CaptureStore
+	backend.stripWireFlags = deps.Config.StripWireFlags
+
+	return backend
+}
+
+func newProviderBase(deps adapterprovider.Deps) *Provider {
 	now := deps.Now
 	if now == nil {
 		now = time.Now
@@ -94,34 +117,15 @@ func NewProvider(deps adapterprovider.Deps, opts ProviderOptions) *Provider {
 		log = slog.Default()
 	}
 
-	idleTTL := opts.WsSessionIdleTTL
-	if idleTTL <= 0 {
-		idleTTL = defaultWsSessionIdleTTL
-	}
+	var backend Provider
+	backend.cfg = deps.Config.Codex
+	backend.notices = deps.Config.Notices
+	backend.auth = deps.Auth
+	backend.log = log
+	backend.httpClient = httpClient
+	backend.now = now
 
-	ConfigureCodexFileLogger(opts.FileLog)
-	wsReg := opts.WsSessionRegistry
-
-	return &Provider{
-		cfg:            deps.Config.Codex,
-		notices:        deps.Config.Notices,
-		auth:           deps.Auth,
-		log:            log,
-		httpClient:     httpClient,
-		now:            now,
-		sessionCache:   NewWebsocketSessionCache(log, idleTTL, wsReg),
-		wsRegistry:     wsReg,
-		workspaceProbe: NewWorkspaceProbe(),
-		accountID:      strings.TrimSpace(opts.AccountID),
-		usage:          quota.Cache{},
-		fileLog:        opts.FileLog,
-		retryPolicies: appendBuiltinCodexRetryPolicies(
-			adapterretry.FromConfig(deps.Config.Retry),
-		),
-		wireBaselineLoader: NewWireBaselineLoader(),
-		captureStore:       opts.CaptureStore,
-		stripWireFlags:     deps.Config.StripWireFlags,
-	}
+	return &backend
 }
 
 // ID satisfies adapterprovider.Provider.

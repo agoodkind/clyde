@@ -216,7 +216,10 @@ How a generic OpenAI listener and a Cursor BYOK listener differ from each other 
 | Unsupported fields and tools | Rejects with HTTP 400 | Drops or overrides and emits [compatibility warnings](compatibility.md) |
 | Errors before HTTP headers | Preserves upstream HTTP status | Always returns HTTP 400 with `invalid_request_error` |
 
-When a request includes a valid `X-Codex-Turn-Metadata` header and its model resolves to Codex, Clyde uses native Codex forwarding on both listeners:
+CLI mode uses [local CLI predictions](compatibility.md#local-cli-predictions).
+With the default `upstream` transport, both listeners use native forwarding
+when the request includes a valid `X-Codex-Turn-Metadata` header and the
+model resolves to Codex.
 
 - Both listeners preserve unknown fields and successful response bytes.
 - Both listeners keep namespaced function tools and prompt cache keys on OpenAI-compatible passthrough.

@@ -3,10 +3,11 @@ package adapter
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
 	"net/http"
-	"reflect"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -18,8 +19,19 @@ import (
 	"goodkind.io/clyde/internal/livetrack"
 )
 
+type failingPreparation struct{ adapterprovider.Provider }
+
+func (*failingPreparation) ID() adapterresolver.ProviderID { return adapterresolver.ProviderCodex }
+
+func (*failingPreparation) PrepareExecution(
+	context.Context,
+	adapterresolver.ResolvedRequest,
+) (adapterprovider.Execution, error) {
+	return nil, errors.New("request preparation failed")
+}
+
 func TestPreparedResponsesCodexExecutionUsesTrackedEgressContext(t *testing.T) {
-	requestStarted := make(chan struct{}, 1)
+	requestStarted := make(chan string, 1)
 	unblockRequest := make(chan struct{})
 	upstream := newLoopbackHTTPServer(
 		t,
@@ -34,7 +46,14 @@ func TestPreparedResponsesCodexExecutionUsesTrackedEgressContext(t *testing.T) {
 				return
 			}
 
-			requestStarted <- struct{}{}
+			var payload struct {
+				Model string `json:"model"`
+			}
+			if err := json.NewDecoder(request.Body).Decode(&payload); err != nil {
+				t.Errorf("decode request: %v", err)
+			}
+
+			requestStarted <- payload.Model
 			select {
 			case <-request.Context().Done():
 			case <-unblockRequest:
@@ -81,20 +100,25 @@ func TestPreparedResponsesCodexExecutionUsesTrackedEgressContext(t *testing.T) {
 			},
 		},
 	}
-	prepared, err := srv.prepareResponsesProvider(context.Background(), resolved)
+	request := httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
+	prepared, err := srv.prepareResponsesProvider(request, &resolved)
 	if err != nil {
 		t.Fatalf("prepareResponsesProvider() error = %v", err)
 	}
 
-	approvedTransport := prepared.codex.Transport
+	approvedModel := resolved.Model
+	resolved.Model = "changed-after-preparation"
 	executeDone := make(chan error, 1)
 	go func() {
-		_, executeErr := prepared.Execute(context.Background(), newProviderCollectorWriter(), srv)
+		_, executeErr := prepared.execute(context.Background(), newProviderCollectorWriter(), srv)
 		executeDone <- executeErr
 	}()
 
 	select {
-	case <-requestStarted:
+	case model := <-requestStarted:
+		if model != approvedModel {
+			t.Errorf("executed model = %q, want %q", model, approvedModel)
+		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("Codex request did not start")
 	}
@@ -153,13 +177,5 @@ func TestPreparedResponsesCodexExecutionUsesTrackedEgressContext(t *testing.T) {
 
 	if active := srv.egressRegistry.Count(); active != 0 {
 		t.Fatalf("active egress sessions after Execute = %d, want 0", active)
-	}
-
-	if !reflect.DeepEqual(prepared.codex.Transport, approvedTransport) {
-		t.Fatalf(
-			"prepared transport changed during execution: got %+v want %+v",
-			prepared.codex.Transport,
-			approvedTransport,
-		)
 	}
 }

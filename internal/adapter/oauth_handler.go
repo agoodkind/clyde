@@ -98,9 +98,9 @@ func (s *Server) anthropicIdentity(req ChatRequest) anthropic.Identity {
 		id.AccountUUID = uuid
 	}
 
-	switch {
-	case metadataString(req.Metadata, "cursorConversationId") != "":
-		id.SessionID = metadataString(req.Metadata, "cursorConversationId")
+	switch conversation := ingressContextForRequest(req).ConversationID; {
+	case conversation != "":
+		id.SessionID = conversation
 	case req.User != "":
 		id.SessionID = req.User
 	default:

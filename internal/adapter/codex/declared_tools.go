@@ -179,7 +179,7 @@ type toolPropertySchema struct {
 
 func parseToolParameterSchema(raw json.RawMessage) toolParameterSchema {
 	out := toolParameterSchema{Type: "", Format: "", Properties: nil}
-	if len(raw) == 0 || string(raw) == "null" {
+	if len(raw) == 0 || string(raw) == jsonNullLiteral {
 		return out
 	}
 
