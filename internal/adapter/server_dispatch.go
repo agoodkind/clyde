@@ -65,7 +65,7 @@ func (s *Server) handleModels(ctx context.Context, hctx *handlerCtx) error {
 		return nil
 	}
 
-	resp := ModelsResponse{Object: "list", Data: nil}
+	resp := ModelsResponse{Object: "list", Data: make([]ModelEntry, 0, len(entries))}
 
 	for _, m := range entries {
 		resp.Data = append(resp.Data, s.advertisedModelEntry(registry, m))
