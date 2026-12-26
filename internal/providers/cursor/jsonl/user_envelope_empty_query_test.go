@@ -2,16 +2,7 @@ package cursorjsonl
 
 import "testing"
 
-// TestUnwrapUserEnvelopeEmptyQueryBody covers the turn where the user typed
-// nothing and only attached context, which Cursor writes as an open marker, one
-// newline, and the close marker. Both query patterns claim that newline, so the
-// open match ends one byte past where the close match starts, and slicing the
-// body between them inverts. The deployed daemon panicked on exactly this shape
-// with "slice bounds out of range [345:344]".
-//
-// The envelope is well formed, so its markers still come out and the empty body
-// comes back empty. Leaving the markers in would put text the user never saw
-// into the search corpus.
+// Cursor writes an empty query when the user attaches context without typing.
 func TestUnwrapUserEnvelopeEmptyQueryBody(t *testing.T) {
 	t.Parallel()
 
@@ -84,6 +75,21 @@ func TestUnwrapUserEnvelopeKeepsTypedQuery(t *testing.T) {
 			name:  "one line",
 			input: "<user_query>\nhello\n</user_query>",
 			want:  "hello",
+		},
+		{
+			name:  "only Cursor padding comes off the end",
+			input: "<user_query>\n\n  hello\u00a0\v \t\f\r\n</user_query>",
+			want:  "\n  hello\u00a0\v",
+		},
+		{
+			name:  "duplicate closing marker",
+			input: "<user_query>hello</user_query></user_query>",
+			want:  "<user_query>hello</user_query></user_query>",
+		},
+		{
+			name:  "duplicate opening marker",
+			input: "<user_query><user_query>hello</user_query>",
+			want:  "<user_query><user_query>hello</user_query>",
 		},
 		{
 			name:  "indented paste keeps its shape",

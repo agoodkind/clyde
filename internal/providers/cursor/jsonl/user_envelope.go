@@ -7,42 +7,13 @@ import (
 	"time"
 )
 
-// Cursor wraps what the user typed in an envelope before storing it. A user
-// turn arrives as a `<timestamp>` line naming when the turn happened followed
-// by the typed text inside `<user_query>`, with any attachments the client
-// gathered in sibling tags. The envelope is Cursor's framing rather than
-// anything the user wrote or saw, so a reader that keeps it stores markup as
-// conversation: measured on this machine, 10,378 of 10,432 user text parts
-// carry a `<user_query>` wrapper and the framing accounts for 4.8% of user
-// text bytes.
-//
-// The timestamp is worse than noise, because two otherwise identical turns
-// differ only by the time inside them. Cursor's own injected prompts then read
-// as distinct content: one prompt appeared 576 times across 45 transcripts as
-// 58 distinct strings, so nothing downstream could see them as one message.
-var (
-	// userEnvelopeTimestampRe matches one timestamp element and the blank line
-	// Cursor pads it with. It is not anchored: Cursor writes the stamp first
-	// on most turns, but on a turn carrying attachments it writes them first
-	// and the stamp after, which is 516 of 5,240 stamped turns on this machine.
-	// What keeps a `<timestamp>` the user typed themselves in place is that
-	// only a value which parses as one of Cursor's own formats is removed.
-	// It takes the element and the newlines Cursor pads after it, at most the
-	// blank line it writes before the query, and never anything before it. A
-	// pattern that also ate the preceding newline would join the line above to
-	// the line below on a turn whose stamp sits between two attachment blocks.
-	userEnvelopeTimestampRe = regexp.MustCompile(`<timestamp>([^<]*)</timestamp>[ \t]*\n{0,2}`)
-	// userEnvelopeQueryOpenRe and userEnvelopeQueryCloseRe match the markers
-	// and the padding Cursor writes against them. Everything between and
-	// around the markers is kept, so an attachment tag Cursor wrote beside the
-	// query, and any text the user typed outside it, survive unchanged.
-	//
-	// The open pattern takes at most the one newline after the marker, never
-	// the spaces after that: a paste beginning on an indented line keeps its
-	// shape. The close pattern takes the whitespace before it, which is the
-	// blank line Cursor pads with rather than anything the user can see.
-	userEnvelopeQueryOpenRe  = regexp.MustCompile(`<user_query>\n?`)
-	userEnvelopeQueryCloseRe = regexp.MustCompile(`(?s)\s*</user_query>`)
+// Cursor may put the timestamp before or after attachments.
+// Remove at most two following newlines to preserve the preceding line.
+var userEnvelopeTimestampRe = regexp.MustCompile(`<timestamp>([^<]*)</timestamp>[ \t]*\n{0,2}`)
+
+const (
+	userQueryOpen  = "<user_query>"
+	userQueryClose = "</user_query>"
 )
 
 // userEnvelopeZoneRe splits Cursor's trailing zone off the timestamp value.
@@ -63,15 +34,16 @@ var userEnvelopeWallLayouts = []string{
 // UnwrapUserEnvelope returns the text the user typed and the time Cursor
 // recorded for the turn, given one user text part as stored.
 //
-// It removes the envelope's own markers and nothing else. Text that carries no
-// envelope comes back unchanged with a zero time, which is what a transcript
-// written before Cursor added the framing looks like.
+// It strips a single pair of query markers and preserves surrounding
+// attachments. It removes only timestamps that match a known format.
+//
+// Example output for <user_query>hello</user_query>
+//
+//	"hello", zero time
 func UnwrapUserEnvelope(text string) (string, time.Time) {
 	stamped := time.Time{}
 	remaining := text
-	// Only a value Cursor could have written comes out. A `<timestamp>` the
-	// user typed carries something else between the tags, so it fails to parse
-	// and stays exactly where they put it, text and tags alike.
+	// Keep literal timestamp tags the user typed.
 	if match := userEnvelopeTimestampRe.FindStringSubmatchIndex(remaining); match != nil {
 		if parsed := parseUserEnvelopeTimestamp(remaining[match[2]:match[3]]); !parsed.IsZero() {
 			stamped = parsed
@@ -79,40 +51,24 @@ func UnwrapUserEnvelope(text string) (string, time.Time) {
 		}
 	}
 
-	// A query marker without its partner means the envelope is not the shape
-	// this understands, so the text is left alone rather than half-unwrapped.
-	// Deleting one marker from text whose other half is missing would edit
-	// something the user may have typed themselves.
-	opens := userEnvelopeQueryOpenRe.FindAllStringIndex(remaining, -1)
-	closes := userEnvelopeQueryCloseRe.FindAllStringIndex(remaining, -1)
-	if len(opens) == 1 && len(closes) == 1 && opens[0][0] < closes[0][0] {
-		// The two matches are already located, so the markers come out by
-		// slicing around them. Replacing instead would scan the whole message
-		// twice more to find the same positions, on a path that runs for
-		// nearly every user turn in every conversation.
-		open, closed := opens[0], closes[0]
-		// The two patterns overlap on the newline after the open marker: the
-		// open pattern claims it, and the close pattern's leading `\s*` starts
-		// on it. A turn whose query is empty has nothing else between them, so
-		// the open match ends past where the close match starts and the body
-		// span runs backwards. An empty query has no body, so the span
-		// collapses instead. Cursor writes this shape whenever the user
-		// attaches context and types nothing.
-		bodyStart, bodyEnd := open[1], closed[0]
-		if bodyEnd < bodyStart {
-			bodyEnd = bodyStart
-		}
-
-		remaining = remaining[:open[0]] + remaining[bodyStart:bodyEnd] + remaining[closed[1]:]
+	// Only unwrap a single ordered pair. A pasted transcript can include
+	// duplicate markers inside the query or in the surrounding text.
+	before, rest, opened := strings.Cut(remaining, userQueryOpen)
+	if !opened || strings.Contains(rest, userQueryOpen) {
+		return remaining, stamped
 	}
 
-	// What is left is the user's, so it is returned as it stands. The patterns
-	// above consume the envelope's own newlines, and trimming further would
-	// take the leading indentation off a pasted code block: the composer store
-	// learned that in TestMapComposerBubbleIndentedCodeAfterEnvelopeSurvives.
-	// Text carrying no envelope is likewise byte-identical, which
-	// TestMapJSONLMessageUserRoleNeverStripped requires.
-	return remaining, stamped
+	body, after, closed := strings.Cut(rest, userQueryClose)
+	if !closed || strings.Contains(before, userQueryClose) ||
+		strings.Contains(after, userQueryClose) {
+		return remaining, stamped
+	}
+
+	// Keep indentation and remove only the ASCII padding Cursor writes.
+	body = strings.TrimPrefix(body, "\n")
+	body = strings.TrimRight(body, " \t\n\f\r")
+
+	return before + body + after, stamped
 }
 
 // parseUserEnvelopeTimestamp reads one `<timestamp>` value, returning the zero
