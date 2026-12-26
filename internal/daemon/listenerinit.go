@@ -7,6 +7,7 @@ import (
 
 	"goodkind.io/clyde/internal/adapter"
 	"goodkind.io/clyde/internal/adapter/files"
+	"goodkind.io/clyde/internal/adapter/openaiimport"
 	"goodkind.io/clyde/internal/adapter/replay"
 	"goodkind.io/clyde/internal/adapter/responsestore"
 	"goodkind.io/clyde/internal/authprofile"
@@ -42,6 +43,7 @@ func initAdapter(
 		ReplyStore:             replay.DefaultStore(),
 		Files:                  files.DefaultStore().WithOpenAI(fileKey, nil),
 		Responses:              responsestore.Default(),
+		OpenAIResponses:        openaiimport.NewClient(fileKey, nil),
 		Group:                  group,
 	}
 	server, err := adapter.New(ctx, cfg.Adapter, cfg.Logging, deps, log)

@@ -3,6 +3,7 @@ package adapter
 import (
 	adaptercodex "goodkind.io/clyde/internal/adapter/codex"
 	"goodkind.io/clyde/internal/adapter/files"
+	"goodkind.io/clyde/internal/adapter/openaiimport"
 	adapterprovider "goodkind.io/clyde/internal/adapter/provider"
 	"goodkind.io/clyde/internal/adapter/replay"
 	adapterresolver "goodkind.io/clyde/internal/adapter/resolver"
@@ -55,6 +56,8 @@ type Deps struct {
 	Files files.Store
 	// Responses stores reusable history across authenticated listeners.
 	Responses responsestore.Store
+	// OpenAIResponses reads history authorized by the OpenAI project key.
+	OpenAIResponses *openaiimport.Client
 	// Group is the daemon lifecycle group the adapter attaches its ingress,
 	// egress, and codex websocket session registries to. The daemon sets the
 	// real group; when nil (isolated adapter tests), New constructs a throwaway
