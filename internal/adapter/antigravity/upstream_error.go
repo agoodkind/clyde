@@ -91,7 +91,10 @@ func ParseUpstreamError(status int, body []byte) *UpstreamError {
 		envelope = errorEnvelope{Error: errorStatus{Code: 0, Message: "", Status: "", Details: nil}}
 	}
 
-	payload := envelope.Error
+	return classifyUpstreamError(status, envelope.Error)
+}
+
+func classifyUpstreamError(status int, payload errorStatus) *UpstreamError {
 	if status == 0 {
 		status = payload.Code
 	}
