@@ -301,6 +301,7 @@ type ToolCallFunction struct {
 
 // ContentPart is part of Clyde's typed adapter surface.
 type ContentPart struct {
+	File      *FileInput      `json:"file,omitempty"`
 	Type      string          `json:"type"`
 	Text      string          `json:"text,omitempty"`
 	Thinking  string          `json:"thinking,omitempty"`
@@ -641,18 +642,21 @@ func NormalizeContent(raw json.RawMessage) ([]ContentPart, ContentKind) {
 }
 
 func canonicalizeContentParts(parts []ContentPart) {
-	for i := range parts {
-		switch responsesInputPartType(parts[i].Type) {
+	for index := range parts {
+		switch responsesInputPartType(parts[index].Type) {
 		case "", responsesInputPartText, responsesInputPartInputText, responsesInputPartOutputText:
-			parts[i].Type = string(openAIChatContentPartText)
+			parts[index].Type = string(openAIChatContentPartText)
 		case responsesInputPartInputImage, responsesInputPartImageURL:
-			parts[i].Type = string(openAIChatContentPartImageURL)
+			parts[index].Type = string(openAIChatContentPartImageURL)
+		case responsesInputPartFile:
+			parts[index].Type = chatFilePart
 		}
 	}
 }
 
 func textContentPart(text string) ContentPart {
 	return ContentPart{
+		File:      nil,
 		Type:      string(responsesInputPartText),
 		Text:      text,
 		Thinking:  "",

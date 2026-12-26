@@ -88,12 +88,25 @@ func ToAPIRequest(
 	}, stats
 }
 
+const binaryEncoding = "base64"
+
 func anthContentBlockToWire(b AnthContentBlock) *anthropic.ContentBlock {
 	switch v := b.(type) {
 	case TextBlock:
 		return textBlockToWire(v)
 	case ImageBlock:
 		return imageBlockToWire(v)
+	case DocumentBlock:
+		var document anthropic.ContentBlock
+		document.Type = v.blockType()
+		document.Source = &anthropic.ImageSource{
+			Type:      binaryEncoding,
+			Data:      v.Data,
+			MediaType: "application/pdf",
+			URL:       "",
+		}
+
+		return &document
 	case ToolUseBlock:
 		return toolUseBlockToWire(v)
 	case ToolResultBlock:

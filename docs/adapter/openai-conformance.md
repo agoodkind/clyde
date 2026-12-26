@@ -50,6 +50,23 @@ Listing supports `purpose`, `limit`, `order` and `after`. If the file in
 `after` expires or a client deletes it, Clyde returns an invalid cursor
 error. Clients can restart the listing without `after`.
 
+Attach a PDF to a user message with an `input_file` part on Responses or
+a `file` part on Chat Completions. Each part accepts a stored file ID or
+inline base64 file data with a filename. An `input_image` part also accepts
+an image file ID. For example, a Responses client can reference a PDF it
+uploaded earlier.
+
+```json
+{"type":"input_file","file_id":"file-clyde-62ab15fd-b464-461c-a892-b597d4692920"}
+```
+
+Clyde converts UTF-8 text attachments to text and sends images to models
+that accept images. Direct Antigravity, Anthropic, and Codex requests
+support PDFs. Direct Antigravity also supports audio and video files.
+A client can supply WAV or MP3 data in an `input_audio` part.
+Clyde rejects unavailable files, unsupported media, and remote file URLs
+before generation.
+
 ## Account usage
 
 Clyde supports `GET /v1/usage/me` as an extension for clients that read

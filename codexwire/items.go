@@ -95,10 +95,11 @@ const (
 // lets callers spell the slice without leaking `any` in signatures.
 type ContentItems []ContentItem
 
-// ContentItem mirrors the codex-rs ContentItem enum. Only one of
-// Text or ImageURL is populated per item; Detail is optional and
-// only applies to input_image.
+// ContentItem encodes text, an image URL, or an inline file for Codex.
+// Only input_image accepts Detail.
 type ContentItem struct {
+	FileData string          `json:"file_data,omitempty"`
+	Filename string          `json:"filename,omitempty"`
 	Type     ContentItemType `json:"type"`
 	Text     string          `json:"text,omitempty"`
 	ImageURL string          `json:"image_url,omitempty"`
@@ -113,6 +114,7 @@ type ContentItemType string
 const (
 	ContentItemInputText  ContentItemType = "input_text"
 	ContentItemInputImage ContentItemType = "input_image"
+	ContentItemInputFile  ContentItemType = "input_file"
 	ContentItemOutputText ContentItemType = "output_text"
 	ContentItemPlainText  ContentItemType = "text"
 )
@@ -232,7 +234,7 @@ func (c ContentItems) Text() string {
 			if item.Text != "" {
 				parts = append(parts, item.Text)
 			}
-		case ContentItemInputImage:
+		case ContentItemInputImage, ContentItemInputFile:
 			continue
 		}
 	}

@@ -41,6 +41,12 @@ type TextBlock struct {
 func (TextBlock) isAnthContentBlock() {}
 func (TextBlock) blockType() string   { return string(openAIContentPartTypeText) }
 
+// DocumentBlock represents an inline PDF in a user message.
+type DocumentBlock struct{ Data string }
+
+func (DocumentBlock) isAnthContentBlock() {}
+func (DocumentBlock) blockType() string   { return "document" }
+
 // ImageBlock is an Anthropic "image" content block.
 type ImageBlock struct {
 	Source *AnthImageSource

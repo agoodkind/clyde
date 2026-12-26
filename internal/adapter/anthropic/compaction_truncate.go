@@ -546,6 +546,7 @@ func answerInterruptedToolCalls(kept []json.RawMessage) ([]json.RawMessage, erro
 				}
 			case content.PartText,
 				content.PartImage,
+				content.PartFile,
 				content.PartAudio,
 				content.PartRefusal,
 				content.PartThinking,

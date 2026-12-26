@@ -12,12 +12,16 @@ import (
 var errInvalidInputContentType = errors.New("invalid input content type")
 
 type responsesInputContentPart struct {
+	FileInput
+
+	Audio    *AudioInputRef  `json:"input_audio,omitempty"`
 	Type     string          `json:"type"`
 	Text     string          `json:"text,omitempty"`
 	ImageURL json.RawMessage `json:"image_url,omitempty"`
 }
 
 type openAIChatContentPart struct {
+	File     *FileInput      `json:"file,omitempty"`
 	Type     string          `json:"type"`
 	Text     string          `json:"text,omitempty"`
 	ImageURL json.RawMessage `json:"image_url,omitempty"`
@@ -38,6 +42,7 @@ const (
 	responsesInputPartOutputText responsesInputPartType = "output_text"
 	responsesInputPartImageURL   responsesInputPartType = "image_url"
 	responsesInputPartInputImage responsesInputPartType = "input_image"
+	responsesInputPartFile       responsesInputPartType = "input_file"
 )
 
 // NormalizeResponsesContent converts Responses content into Chat content JSON.
@@ -92,6 +97,25 @@ func normalizeResponsesContentParts(parts []responsesInputContentPart) (json.Raw
 	out := make([]openAIChatContentPart, 0, len(parts))
 	for _, part := range parts {
 		switch responsesInputPartType(part.Type) {
+		case responsesInputPartFile, responsesInputPartType(openAIChatContentPartInputAudio):
+			file := &part.FileInput
+			if part.Type == string(openAIChatContentPartInputAudio) {
+				var err error
+				file, err = audioFile(part.Audio)
+				if err != nil {
+					return nil, err
+				}
+			}
+
+			out = append(
+				out,
+				openAIChatContentPart{
+					Type:     chatFilePart,
+					Text:     "",
+					ImageURL: nil,
+					File:     file,
+				},
+			)
 		case responsesInputPartText, responsesInputPartInputText, responsesInputPartOutputText:
 			out = append(
 				out,
@@ -99,12 +123,32 @@ func normalizeResponsesContentParts(parts []responsesInputContentPart) (json.Raw
 					Type:     string(openAIChatContentPartText),
 					Text:     part.Text,
 					ImageURL: nil,
+					File:     nil,
 				},
 			)
 		case responsesInputPartImageURL, responsesInputPartInputImage:
+			if part.FileID != "" {
+				imageURL := bytes.TrimSpace(part.ImageURL)
+				if len(imageURL) != 0 && !bytes.Equal(imageURL, jsonNull) {
+					return nil, errAttachment
+				}
+
+				out = append(
+					out,
+					openAIChatContentPart{
+						Type:     "input_image",
+						Text:     "",
+						ImageURL: nil,
+						File:     &part.FileInput,
+					},
+				)
+
+				continue
+			}
+
 			image, ok := normalizeResponsesInputImageURL(part.ImageURL)
 			if !ok {
-				continue
+				return nil, errAttachment
 			}
 
 			out = append(
@@ -113,6 +157,7 @@ func normalizeResponsesContentParts(parts []responsesInputContentPart) (json.Raw
 					Type:     string(openAIChatContentPartImageURL),
 					Text:     "",
 					ImageURL: image,
+					File:     nil,
 				},
 			)
 		}

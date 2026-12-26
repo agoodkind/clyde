@@ -34,6 +34,7 @@ type openAIContentPartType string
 const (
 	openAIContentPartTypeText       openAIContentPartType = "text"
 	openAIContentPartTypeImageURL   openAIContentPartType = "image_url"
+	openAIContentPartTypeFile       openAIContentPartType = "file"
 	openAIContentPartTypeInputAudio openAIContentPartType = "input_audio"
 	openAIContentPartTypeRefusal    openAIContentPartType = "refusal"
 	openAIContentPartTypeToolResult openAIContentPartType = "tool_result"
@@ -53,6 +54,7 @@ const (
 )
 
 var (
+	errInvalidPDF = errors.New("expected inline PDF document")
 	// ErrAudioUnsupported is returned when a message includes an input_audio part.
 	ErrAudioUnsupported = errors.New(
 		"audio content parts are not supported by the Anthropic backend",
@@ -407,6 +409,13 @@ func openAIMessageToUserBlocks(
 
 	for partIdx, p := range parts {
 		switch openAIContentPartType(p.Type) {
+		case openAIContentPartTypeFile:
+			mimeType, data, ok := p.File.Inline()
+			if !ok || mimeType != "application/pdf" {
+				return nil, errInvalidPDF
+			}
+
+			blocks = append(blocks, DocumentBlock{Data: data})
 		case openAIContentPartTypeText:
 			if p.Text == "" {
 				continue
@@ -543,6 +552,10 @@ func mapToolResultPart(
 		return []AnthContentBlock{TextBlock{Text: p.Text}}, false
 	case openAIContentPartTypeImageURL:
 		return mapToolResultImagePart(toolUseID, partIdx, p, visionDisabled)
+	case openAIContentPartTypeFile:
+		_, data, _ := p.File.Inline()
+
+		return []AnthContentBlock{DocumentBlock{Data: data}}, true
 	case openAIContentPartTypeInputAudio:
 		return []AnthContentBlock{TextBlock{Text: "[audio]"}}, false
 	case openAIContentPartTypeRefusal:
@@ -695,6 +708,8 @@ func assistantPartToBlocks(
 		return materializeSyntheticAssistantText(p.Text, inboundThinkingStrategy), nil
 	case openAIContentPartTypeImageURL:
 		return assistantImagePart(msgIdx, partIdx, p)
+	case openAIContentPartTypeFile:
+		return nil, errInvalidPDF
 	case openAIContentPartTypeInputAudio:
 		log.Warn(
 			"adapter.anthropic.assistant_part.audio_rejected",
