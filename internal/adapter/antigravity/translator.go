@@ -19,8 +19,10 @@ var (
 )
 
 type streamTranslator struct {
-	result  provider.Result
-	pending pendingCall
+	result     provider.Result
+	pending    pendingCall
+	wroteEvent bool
+	hasOutput  bool
 }
 
 func (state *streamTranslator) translate(
@@ -41,6 +43,7 @@ func (state *streamTranslator) translate(
 		feedback.BlockReason != "BLOCK_REASON_UNSPECIFIED" {
 		state.result.FinishReason = "content_filter"
 		reason := cmp.Or(feedback.BlockReasonMessage, feedback.BlockReason)
+		state.wroteEvent = true
 		if err := writer.WriteEvent(render.RefusalDelta{Text: reason}); err != nil {
 			return geminiStreamError(ctx, "write refusal for", err)
 		}
@@ -67,19 +70,23 @@ func (state *streamTranslator) translate(
 			}
 		}
 
-		if candidate.FinishReason != "" {
+		if candidate.FinishReason != "" && candidate.FinishReason != "FINISH_REASON_UNSPECIFIED" {
 			if err := state.flushCall(ctx, writer); err != nil {
 				return err
 			}
 
-			state.result.FinishReason = finishreason.FromGemini(candidate.FinishReason)
-			if candidate.FinishReason == "STOP" && state.result.ToolCallCount > 0 {
-				state.result.FinishReason = "tool_calls"
-			}
+			state.finish(candidate.FinishReason)
 		}
 	}
 
 	return nil
+}
+
+func (state *streamTranslator) finish(reason string) {
+	state.result.FinishReason = finishreason.FromGemini(reason)
+	if reason == "STOP" && state.result.ToolCallCount > 0 {
+		state.result.FinishReason = "tool_calls"
+	}
 }
 
 func (usage streamUsage) openAIUsage() openai.Usage {
@@ -155,6 +162,8 @@ func (state *streamTranslator) writeCompletePart(
 		return nil
 	}
 
+	state.wroteEvent = true
+	state.hasOutput = state.hasOutput || part.Text != "" || part.FunctionCall != nil
 	if err := writer.WriteEvent(event); err != nil {
 		return geminiStreamError(ctx, "write event for", err)
 	}

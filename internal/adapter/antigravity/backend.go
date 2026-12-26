@@ -331,18 +331,17 @@ func (p *Provider) readPreparedGeneration(
 	toolMapper toolNameMapper,
 	writer provider.EventWriter,
 ) (provider.Result, error) {
-	response, err := p.openStream(ctx, token, envelope, headers)
+	prepared, err := prepareStream(ctx, token, envelope, headers)
 	if err != nil {
 		return provider.Result{}, err
 	}
-	defer response.Body.Close()
 
 	streamWriter := writer
 	if toolMapper.active() && writer != nil {
 		streamWriter = toolMapper.newEventWriter(writer)
 	}
 
-	streamResult, err := readGeneration(ctx, response.Body, streamWriter, turn)
+	streamResult, err := p.executeStream(ctx, prepared, streamWriter, turn)
 	toolMapper.restoreResult(&streamResult)
 
 	return streamResult, err
@@ -365,30 +364,33 @@ func (p *Provider) generationProject(
 	)
 }
 
-func (p *Provider) openStream(
+func (p *Provider) executeStream(
 	ctx context.Context,
-	token string,
-	envelope CodeAssistEnvelope,
-	headers http.Header,
-) (*http.Response, error) {
-	prepared, err := prepareStream(ctx, token, envelope, headers)
-	if err != nil {
-		return nil, err
-	}
-
-	var lastErr error
-
-	for attempt := range maxStreamRetries + 1 {
+	prepared *preparedStream,
+	writer provider.EventWriter,
+	turn *keepAliveTurn,
+) (provider.Result, error) {
+	for attempt := 0; ; attempt++ {
+		var result provider.Result
 		response, err := p.client.streamPrepared(ctx, prepared)
 		if err == nil {
-			return response, nil
+			state, readErr := readGeneration(ctx, response.Body, writer, turn)
+			_ = response.Body.Close()
+			result = state.result
+			if state.wroteEvent {
+				return result, readErr
+			}
+
+			err = readErr
 		}
 
-		lastErr = err
+		if err == nil {
+			return result, nil
+		}
 
 		var upstream *UpstreamError
 		if !errors.As(err, &upstream) {
-			return nil, err
+			return result, err
 		}
 
 		if upstream.Status == http.StatusTooManyRequests &&
@@ -402,12 +404,12 @@ func (p *Provider) openStream(
 				upstream.Code,
 			)
 
-			return nil, err
+			return result, err
 		}
 
 		delay, shouldRetry := streamRetryDelay(attempt, upstream)
 		if !shouldRetry {
-			return nil, err
+			return result, err
 		}
 
 		slog.DebugContext(
@@ -433,11 +435,9 @@ func (p *Provider) openStream(
 				sleepErr,
 			)
 
-			return nil, fmt.Errorf("wait for Antigravity stream retry: %w", sleepErr)
+			return result, fmt.Errorf("wait for Antigravity stream retry: %w", sleepErr)
 		}
 	}
-
-	return nil, lastErr
 }
 
 func streamRetryDelay(attempt int, upstream *UpstreamError) (time.Duration, bool) {

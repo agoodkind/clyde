@@ -20,9 +20,10 @@ import (
 )
 
 const (
-	promptReadFrame = `data: {"response":{"usageMetadata":{"promptTokenCount":100}}}` + "\n\n"
-	cachedFrame     = `data: {"response":{"usageMetadata":{"promptTokenCount":100,"cachedContentTokenCount":51}}}` + "\n\n"
-	equalFrame      = `data: {"response":{"usageMetadata":{"promptTokenCount":100,"cachedContentTokenCount":50}}}` + "\n\n"
+	promptReadFrame         = `data: {"response":{"usageMetadata":{"promptTokenCount":100}}}` + "\n\n"
+	cachedFrame             = `data: {"response":{"usageMetadata":{"promptTokenCount":100,"cachedContentTokenCount":51}}}` + "\n\n"
+	equalFrame              = `data: {"response":{"usageMetadata":{"promptTokenCount":100,"cachedContentTokenCount":50}}}` + "\n\n"
+	generationFinishedFrame = `data: {"response":{"candidates":[{"finishReason":"STOP"}]}}` + "\n\n"
 )
 
 func keepAliveResponse(body string) *http.Response {
@@ -112,7 +113,9 @@ func TestKeepAliveUsageAndLimit(t *testing.T) {
 								}
 
 								if sent.Request.Labels == nil {
-									return keepAliveResponse(promptReadFrame + cachedFrame), nil
+									return keepAliveResponse(
+										promptReadFrame + cachedFrame + generationFinishedFrame,
+									), nil
 								}
 
 								pings <- sent
@@ -168,9 +171,11 @@ func TestKeepAliveReplacementAndIsolation(t *testing.T) {
 
 					if sent.Request.Labels != nil {
 						pings <- sent.Request.SessionID
+
+						return keepAliveResponse(promptReadFrame), nil
 					}
 
-					return keepAliveResponse(promptReadFrame), nil
+					return keepAliveResponse(promptReadFrame + generationFinishedFrame), nil
 				},
 			)
 
@@ -227,7 +232,9 @@ func TestKeepAliveStopsBeforeSend(t *testing.T) {
 									return keepAliveResponse(promptReadFrame + "data: bad\n\n"), nil
 								}
 
-								return keepAliveResponse(promptReadFrame), nil
+								return keepAliveResponse(
+									promptReadFrame + generationFinishedFrame,
+								), nil
 							},
 						)
 						var login rotatingLogin
@@ -290,7 +297,9 @@ func TestKeepAliveRouteChange(t *testing.T) {
 							func(*http.Request) (*http.Response, error) {
 								calls.Add(1)
 
-								return keepAliveResponse(promptReadFrame), nil
+								return keepAliveResponse(
+									promptReadFrame + generationFinishedFrame,
+								), nil
 							},
 						)
 						if tc.close {

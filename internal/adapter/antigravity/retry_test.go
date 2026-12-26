@@ -8,11 +8,23 @@ import (
 	"strings"
 	"testing"
 	"testing/synctest"
+
+	"goodkind.io/clyde/internal/adapter/render"
 )
 
 func TestRetryReusesEncodedGeneration(t *testing.T) {
 	synctest.Test(t, testGenerationRetry)
 }
+
+type generationEvents []render.Event
+
+func (events *generationEvents) WriteEvent(event render.Event) error {
+	*events = append(*events, event)
+
+	return nil
+}
+
+func (*generationEvents) Flush() error { return nil }
 
 func testGenerationRetry(t *testing.T) {
 	var envelope CodeAssistEnvelope
@@ -36,7 +48,21 @@ func testGenerationRetry(t *testing.T) {
 			}, nil
 		}
 
-		return &http.Response{StatusCode: http.StatusOK, Body: http.NoBody}, nil
+		if len(attempts) == 2 {
+			const usage = `data: {"response":{"usageMetadata":{"promptTokenCount":20,"totalTokenCount":20}}}` + "\n"
+
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Body:       io.NopCloser(strings.NewReader(usage)),
+			}, nil
+		}
+
+		const answer = `data: {"response":{"candidates":[{"content":{"parts":[{"text":"answer"}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":3,"totalTokenCount":4}}}` + "\n"
+
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Body:       io.NopCloser(strings.NewReader(answer)),
+		}, nil
 	})
 	client, err := NewClient(ClientOptions{
 		BaseURL:    "https://localhost",
@@ -46,24 +72,30 @@ func testGenerationRetry(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	backend := Provider{client: client}
-	if _, err := backend.openStream(t.Context(), "", envelope, nil); !errors.Is(
+	if _, err := prepareStream(t.Context(), "", envelope, nil); !errors.Is(
 		err,
 		errMissingAccessToken,
 	) {
 		t.Fatalf("missing token error = %v", err)
 	}
 
-	response, err := backend.openStream(t.Context(), "fixture-token", envelope, nil)
+	prepared, err := prepareStream(t.Context(), "fixture-token", envelope, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer response.Body.Close()
 
-	if len(attempts) != 2 || !bytes.Contains(attempts[0], []byte("original")) ||
-		!bytes.Equal(attempts[0], attempts[1]) {
+	backend := Provider{client: client}
+	var events generationEvents
+	result, err := backend.executeStream(t.Context(), prepared, &events, nil)
+	if err != nil || len(events) != 1 || result.FinishReason != "stop" ||
+		result.Usage.TotalTokens != 4 {
+		t.Fatalf("result %+v, events %v, error %v", result, events, err)
+	}
+
+	if len(attempts) != 3 || !bytes.Contains(attempts[0], []byte("original")) ||
+		!bytes.Equal(attempts[0], attempts[1]) || !bytes.Equal(attempts[0], attempts[2]) {
 		t.Fatalf(
-			"expected two identical requests with original content, got %d attempts",
+			"expected three identical requests with original content, got %d attempts",
 			len(attempts),
 		)
 	}
