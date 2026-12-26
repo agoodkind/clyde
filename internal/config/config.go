@@ -290,6 +290,27 @@ type AdapterAnthropic struct {
 	// [AdapterAnthropicReasoning]. Empty values resolve to documented
 	// defaults via [AdapterAnthropicReasoning.ResolvedInboundThinking].
 	Reasoning AdapterAnthropicReasoning `json:"reasoning,omitzero" toml:"reasoning,omitempty"`
+	// PromptCacheKeepAlive configures background prompt cache keepalive
+	// pings for active Anthropic chats.
+	PromptCacheKeepAlive anthropicKeepAlive `json:"promptCacheKeepAlive,omitzero" toml:"prompt_cache_keepalive,omitempty"`
+}
+
+type anthropicKeepAlive = AnthropicPromptCacheKeepAliveConfig
+
+// AnthropicPromptCacheKeepAliveConfig configures background prompt cache
+// keepalive pings for the Anthropic provider.
+type AnthropicPromptCacheKeepAliveConfig struct {
+	// Enabled toggles background prompt cache keepalive pings.
+	Enabled bool `json:"enabled,omitempty" toml:"enabled,omitempty"`
+	// Interval overrides the delay between keepalive pings. Zero selects
+	// the TTL-derived default (270s for 5m cache, 55m for 1h cache).
+	Interval Duration `json:"interval,omitempty" toml:"interval,omitempty"`
+	// MaxPings caps the number of keepalive pings scheduled per turn.
+	// Zero selects the default of 3.
+	MaxPings int `json:"maxPings,omitempty" toml:"max_pings,omitempty"`
+	// StopOnClose cancels active keepalive timers for a chat when the
+	// chat switches to another provider route.
+	StopOnClose bool `json:"stopOnClose,omitempty" toml:"stop_on_close,omitempty"`
 }
 
 // AdapterAnthropicReasoning is the per-provider reasoning lever block for the

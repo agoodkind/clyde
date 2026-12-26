@@ -417,6 +417,9 @@ func (s *Server) registerAnthropicProvider(
 		},
 		anthropic.ProviderOptions{
 			CaptureStore:    deps.CaptureStore,
+			Client:          s.anthr,
+			KeepAliveGroup:  s.cliGroup,
+			KeepAliveConfig: cfg.Anthropic.PromptCacheKeepAlive,
 			Prepare:         s.prepareAnthropicProviderRequest,
 			ExecutePrepared: executor.Execute,
 			FileLog: anthropic.FileLogRotationConfig{

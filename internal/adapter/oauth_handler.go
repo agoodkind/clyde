@@ -1,6 +1,7 @@
 package adapter
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"log/slog"
@@ -10,8 +11,12 @@ import (
 	"github.com/google/uuid"
 	"goodkind.io/clyde/internal/adapter/anthropic"
 	anthropicbackend "goodkind.io/clyde/internal/adapter/anthropic/backend"
+	adapterprovider "goodkind.io/clyde/internal/adapter/provider"
 	adapterrender "goodkind.io/clyde/internal/adapter/render"
 	adapterresolver "goodkind.io/clyde/internal/adapter/resolver"
+	"goodkind.io/clyde/internal/authprofile"
+	"goodkind.io/clyde/internal/clydeingress"
+	"goodkind.io/gklog/correlation"
 )
 
 var (
@@ -133,4 +138,126 @@ func isSubagentRequest(req ChatRequest) bool {
 	}
 
 	return false
+}
+
+func (s *Server) scheduleAnthropicKeepAlive(
+	ctx context.Context,
+	prepared anthropic.PreparedRequest,
+	result adapterprovider.Result,
+) {
+	if s == nil || s.providerRegistry == nil || prepared.Resolved == nil {
+		return
+	}
+
+	if !hasPromptCacheActivity(result) {
+		return
+	}
+
+	if clydeingress.ChatKeySource(
+		prepared.Resolved.Correlation,
+	) == clydeingress.ChatKeySourceAnonymousReplay {
+		return
+	}
+
+	chat := cmp.Or(
+		strings.TrimSpace(prepared.Resolved.Cursor.ConversationID),
+		clydeingress.ChatKey(prepared.Resolved.Correlation),
+		clydeingress.ChatKey(correlation.FromContext(ctx)),
+	)
+	if chat == "" {
+		return
+	}
+
+	backend, err := s.providerRegistry.Lookup(BackendAnthropic)
+	if err != nil {
+		return
+	}
+
+	scheduler, ok := backend.(interface {
+		ScheduleKeepAlive(ctx context.Context, entry anthropic.KeepAliveEntry)
+	})
+	if !ok {
+		return
+	}
+
+	profile := s.resolveAnthropicKeepAliveProfile(ctx)
+	login := ""
+	if s.anthr != nil {
+		if accountID, err := s.anthr.AccountID(ctx); err == nil {
+			login = strings.TrimSpace(accountID)
+		}
+	}
+
+	scheduler.ScheduleKeepAlive(
+		ctx,
+		anthropic.KeepAliveEntry{
+			Profile: profile,
+			Chat:    chat,
+			Login:   login,
+			LastReq: prepared.Request,
+			TTL:     anthropicRequestCacheTTL(prepared.Request),
+		},
+	)
+}
+
+func hasPromptCacheActivity(result adapterprovider.Result) bool {
+	return result.Usage.CachedTokens() > 0 ||
+		result.Usage.CacheReadTokens > 0 ||
+		result.Usage.WrittenTokens() > 0 ||
+		result.DerivedCacheCreationTokens > 0
+}
+
+func (s *Server) resolveAnthropicKeepAliveProfile(ctx context.Context) authprofile.ProfileID {
+	providerKey := authprofile.ProviderKey(adapterresolver.ProviderAnthropic.String())
+	if s.deps.AuthDispatcher != nil {
+		if profile, err := s.deps.AuthDispatcher.ResolveProfile(ctx, providerKey); err == nil &&
+			profile != "" {
+			return profile
+		}
+	}
+
+	if profile, ok := authprofile.ProfileOverrideFromContext(
+		ctx,
+		providerKey,
+	); ok && profile != "" {
+		return profile
+	}
+
+	return authprofile.DefaultProfile
+}
+
+func anthropicRequestCacheTTL(req anthropic.Request) string {
+	ttl := ""
+
+	for _, block := range req.SystemBlocks {
+		if block.CacheControl == nil || block.CacheControl.TTL == "" {
+			continue
+		}
+
+		if block.CacheControl.TTL == "1h" {
+			return "1h"
+		}
+
+		if ttl == "" {
+			ttl = block.CacheControl.TTL
+		}
+	}
+
+	for _, msg := range req.Messages {
+		for _, block := range msg.Content {
+			if block.CacheControl == nil || block.CacheControl.TTL == "" {
+				continue
+			}
+
+			if block.CacheControl.TTL == "1h" {
+				return "1h"
+			}
+
+			if ttl == "" {
+				ttl = block.CacheControl.TTL
+			}
+		}
+	}
+
+	return ttl
 }

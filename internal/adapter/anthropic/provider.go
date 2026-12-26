@@ -9,6 +9,8 @@ import (
 	"goodkind.io/clyde/internal/adapter/openai"
 	adapterprovider "goodkind.io/clyde/internal/adapter/provider"
 	adapterresolver "goodkind.io/clyde/internal/adapter/resolver"
+	"goodkind.io/clyde/internal/config"
+	"goodkind.io/clyde/internal/livetrack"
 	"goodkind.io/clyde/internal/mitm/capture"
 )
 
@@ -80,9 +82,11 @@ func (e *ExecuteError) Unwrap() error {
 // Provider is the Anthropic direct-OAuth implementation of the
 // upstream-agnostic adapter/provider.Provider contract.
 type Provider struct {
-	usage   *usageClient
-	log     *slog.Logger
-	prepare func(context.Context, adapterresolver.ResolvedRequest, string) (
+	usage      *usageClient
+	client     *Client
+	keepAlives *keepAliveManager
+	log        *slog.Logger
+	prepare    func(context.Context, adapterresolver.ResolvedRequest, string) (
 		PreparedRequest,
 		error,
 	)
@@ -98,7 +102,15 @@ type Provider struct {
 type ProviderOptions struct {
 	// CaptureStore records redacted Claude account usage reads.
 	CaptureStore *capture.Store
-	Prepare      func(context.Context, adapterresolver.ResolvedRequest, string) (
+	// Client is the Anthropic Messages client used for background prompt
+	// cache warming and keepalive pings.
+	Client *Client
+	// KeepAliveGroup registers the prompt cache keepalive shutdown hook
+	// with the daemon lifecycle group.
+	KeepAliveGroup *livetrack.Group
+	// KeepAliveConfig controls background prompt cache keepalive pings.
+	KeepAliveConfig config.AnthropicPromptCacheKeepAliveConfig
+	Prepare         func(context.Context, adapterresolver.ResolvedRequest, string) (
 		PreparedRequest,
 		error,
 	)
@@ -124,6 +136,8 @@ func NewProvider(deps adapterprovider.Deps, opts ProviderOptions) *Provider {
 
 	return &Provider{
 		usage:           newUsageClient(deps, opts.CaptureStore),
+		client:          opts.Client,
+		keepAlives:      newKeepAliveManager(opts.KeepAliveGroup, opts.KeepAliveConfig, deps.Now),
 		log:             log.With("component", "adapter", "subcomponent", "anthropic_provider"),
 		prepare:         opts.Prepare,
 		executePrepared: opts.ExecutePrepared,

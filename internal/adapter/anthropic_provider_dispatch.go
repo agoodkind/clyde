@@ -503,6 +503,7 @@ func (s *Server) executeAnthropicPreparedCollect(
 	)
 	providerResult := anthropicProviderResultFromResponse(&resp)
 	providerResult.UsageNoticeWindows = usageWindows()
+	s.scheduleAnthropicKeepAlive(ctx, prepared, providerResult)
 
 	return providerResult, nil
 }
@@ -572,6 +573,8 @@ func (s *Server) executeAnthropicPreparedStream(
 
 		return providerResult, fmt.Errorf("run anthropic stream execution: %w", err)
 	}
+
+	s.scheduleAnthropicKeepAlive(ctx, prepared, providerResult)
 
 	return providerResult, nil
 }
