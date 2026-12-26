@@ -427,7 +427,7 @@ func (s *Server) handleChat(ctx context.Context, hctx *handlerCtx) (err error) {
 	}
 
 	s.emitChatProviderSendStartedLeg(ctx, recorder, corr, req, &resolvedReq, effort, bodyFacets)
-	s.dispatchResolvedChat(w, r, req, effort, reqID, body, ingressCtx, resolvedReq)
+	s.dispatchResolvedChat(w, r, req, effort, reqID, body, resolvedReq)
 	s.completeChatDispatchLegs(ctx, recorder, corr, req, &resolvedReq, effort, bodyFacets)
 
 	return nil

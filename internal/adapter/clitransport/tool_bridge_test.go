@@ -6,9 +6,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
-	"sync"
 	"testing"
-	"time"
 
 	adapteropenai "goodkind.io/clyde/internal/adapter/openai"
 	"goodkind.io/clyde/internal/livetrack"
@@ -63,7 +61,7 @@ func TestToolBridgeListsToolsAndBridgesParallelCalls(t *testing.T) {
 		},
 	}
 
-	bridge, err := NewToolBridge(t.Context(), group, tools, 5*time.Second, nil)
+	bridge, err := NewSupervisor(group, nil).NewToolBridge(t.Context(), tools)
 	if err != nil {
 		t.Fatalf("NewToolBridge: %v", err)
 	}
@@ -94,80 +92,55 @@ func TestToolBridgeListsToolsAndBridgesParallelCalls(t *testing.T) {
 		t.Fatalf("tools/list = %d %s", status, body)
 	}
 
-	var wg sync.WaitGroup
-	results := make(chan string, 2)
+	_, body = postMCP(
+		t,
+		bridge.EndpointURL(),
+		bridge.AuthToken(),
+		`{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"undeclared"}}`,
+	)
+	if !strings.Contains(string(body), "tool was not declared") {
+		t.Fatalf("unexpected tool error %s", body)
+	}
 
-	for _, arg := range []string{`{"path":"a.txt"}`, `{"path":"b.txt"}`} {
-		wg.Add(1)
-		go func(arguments string) {
-			defer wg.Done()
-			payload := `{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"read_file","arguments":` + arguments + `}}`
-			_, respBody := postMCP(t, bridge.EndpointURL(), bridge.AuthToken(), payload)
-			results <- string(respBody)
-		}(
-			arg,
+	finished := make(chan bool, 2)
+
+	for _, arg := range []string{"a.txt", "b.txt"} {
+		req, err := http.NewRequestWithContext(
+			t.Context(),
+			http.MethodPost,
+			bridge.EndpointURL(),
+			strings.NewReader(
+				`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"read_file","arguments":{"path":"`+arg+`"}}}`,
+			),
 		)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		req.Header.Set("Authorization", "Bearer "+bridge.AuthToken())
+		go func() {
+			response, err := http.DefaultClient.Do(req)
+			if err == nil {
+				response.Body.Close()
+			}
+
+			finished <- err != nil
+		}()
 	}
 
 	first := <-bridge.Calls()
 	second := <-bridge.Calls()
-	if bridge.PendingCount() != 2 {
-		t.Fatalf("PendingCount = %d, want 2", bridge.PendingCount())
+	if first.ID == second.ID || first.Function.Arguments == second.Function.Arguments {
+		t.Fatalf("calls lack distinct IDs and arguments %+v %+v", first, second)
 	}
 
-	delivered, err := bridge.DeliverToolResults(map[string]string{
-		first.ID:  "contents-1",
-		second.ID: "contents-2",
-	})
-	if err != nil || delivered != 2 {
-		t.Fatalf("DeliverToolResults = %d %v, want 2 nil", delivered, err)
+	if err := bridge.Close("request.done"); err != nil {
+		t.Fatal(err)
 	}
 
-	wg.Wait()
-	close(results)
-
-	combined := ""
-
-	for res := range results {
-		combined += res
-	}
-
-	if !strings.Contains(combined, "contents-1") || !strings.Contains(combined, "contents-2") {
-		t.Fatalf("combined MCP results = %s, want contents-1 and contents-2", combined)
-	}
-}
-
-func TestToolBridgeCancelPendingUnblocksParkedCalls(t *testing.T) {
-	t.Parallel()
-
-	group := livetrack.NewGroup(livetrack.GroupOptions{Log: nil})
-	bridge, err := NewToolBridge(t.Context(), group, nil, 5*time.Second, nil)
-	if err != nil {
-		t.Fatalf("NewToolBridge: %v", err)
-	}
-
-	defer func() { _ = bridge.Close("test.done") }()
-
-	respCh := make(chan string, 1)
-	go func() {
-		_, body := postMCP(
-			t,
-			bridge.EndpointURL(),
-			bridge.AuthToken(),
-			`{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"read_file","arguments":{}}}`,
-		)
-		respCh <- string(body)
-	}()
-
-	<-bridge.Calls()
-	bridge.CancelPending(errBridgeClosed)
-
-	select {
-	case body := <-respCh:
-		if !strings.Contains(body, `"isError":true`) {
-			t.Fatalf("cancelled response = %s, want isError=true", body)
+	for range 2 {
+		if !<-finished {
+			t.Fatal("tool server returned a local result")
 		}
-	case <-time.After(3 * time.Second):
-		t.Fatal("parked MCP call did not unblock on CancelPending")
 	}
 }

@@ -61,6 +61,7 @@ func (s *Server) resolveChatForDispatch(
 		s.logChatResolved(ctx, corr, corr.RequestID, req, ingressCtx, ingress, &resolved, effort)
 		s.emitChatModelResolveLeg(ctx, recorder, corr, &resolved, effort, bodyFacets)
 		s.logResolverOutcome(ctx, corr, corr.RequestID, req, ingressCtx, &resolved, nil)
+		applyReplayIdentity(ctx, &resolved)
 
 		return resolved, nil
 	}

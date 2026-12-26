@@ -104,16 +104,7 @@ func appendAssistantInput(
 	}
 
 	if msg.ReplayParts != nil {
-		input = emitReasoningItems(input, msg.ReplayParts, cfg)
-		text := sanitizeAssistantParts(msg.ReplayParts, strategy, cfg.RoundTripEncrypted)
-		if strings.TrimSpace(text) != "" {
-			input = append(
-				input,
-				MessageContent("assistant", string(codexwire.ContentItemOutputText), text),
-			)
-		}
-
-		return input
+		return appendReplayParts(input, msg.ReplayParts, strategy, cfg)
 	}
 
 	input = emitReasoningItemsFromAssistantContent(input, rawText, cfg)
@@ -127,6 +118,21 @@ func appendAssistantInput(
 	}
 
 	return input
+}
+
+func appendReplayParts(
+	input []codexwire.InputItem,
+	parts []adapterrender.SyntheticPart,
+	strategy adapterrender.MaterializationStrategy,
+	cfg RequestBuilderConfig,
+) []codexwire.InputItem {
+	input = emitReasoningItems(input, parts, cfg)
+	text := sanitizeAssistantParts(parts, strategy, cfg.RoundTripEncrypted)
+	if strings.TrimSpace(text) == "" {
+		return input
+	}
+
+	return append(input, MessageContent("assistant", string(codexwire.ContentItemOutputText), text))
 }
 
 // appendToolResultInput emits one tool/function role message as the

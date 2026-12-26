@@ -67,6 +67,14 @@ enabled = true
 
 [adapter.codex]
 enabled = true
+transport = "upstream"
+
+# Set transport to "cli" for one isolated Codex prediction per request.
+# [adapter.codex.cli]
+# binary = "codex"
+# args = []
+# turn_timeout = "120s"
+# max_workers = 1
 
 # [adapter.antigravity]
 # enabled = true

@@ -97,7 +97,7 @@ func prepareHistoricalReply(
 	if reason != "" {
 		logReplayMiss(ctx, log, reason)
 
-		return ref, nil
+		return empty, nil
 	}
 
 	message.ReplayParts = parts

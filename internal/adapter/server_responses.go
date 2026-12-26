@@ -10,7 +10,6 @@ import (
 	"strconv"
 	"strings"
 
-	adaptercodex "goodkind.io/clyde/internal/adapter/codex"
 	adaptercompat "goodkind.io/clyde/internal/adapter/compat"
 	adapteropenai "goodkind.io/clyde/internal/adapter/openai"
 	adapterprovider "goodkind.io/clyde/internal/adapter/provider"
@@ -18,7 +17,6 @@ import (
 	adapterresolver "goodkind.io/clyde/internal/adapter/resolver"
 	"goodkind.io/clyde/internal/clock"
 	"goodkind.io/clyde/internal/clydeingress"
-	"goodkind.io/gklog/correlation"
 	"goodkind.io/gklog/trace"
 )
 
@@ -42,7 +40,6 @@ func (s *Server) handleResponses(ctx context.Context, hctx *handlerCtx) (err err
 	}
 
 	corr := hctx.Correlation
-	reqID := corr.RequestID
 	clydeingress.SetHTTPHeaders(corr, w.Header())
 
 	upload, readErr := openResponsesUpload(w, r, s.cfg.ChatRequestBodyLimit())
@@ -81,27 +78,9 @@ func (s *Server) handleResponses(ctx context.Context, hctx *handlerCtx) (err err
 	}
 
 	if capW := s.beginIngressCapture(hctx); capW != nil {
-		w = hctx.Writer
 		defer func() {
 			s.finishIngressCapture(capW, hctx.Correlation, r, wireBody, started, err)
 		}()
-	}
-
-	handledNative, nativeErr := s.tryDispatchNativeCodexResponses(
-		ctx,
-		w,
-		r,
-		reqID,
-		wireBody,
-		body,
-		corr,
-	)
-	if nativeErr != nil {
-		return nativeErr
-	}
-
-	if handledNative {
-		return nil
 	}
 
 	rr, parseErr := adapteropenai.UnmarshalResponsesRequest(body)
@@ -122,11 +101,6 @@ func (s *Server) dispatchResponsesInput(
 ) error {
 	writer, request, corr := hctx.Writer, hctx.Request, hctx.Correlation
 	reqID := corr.RequestID
-	responseID := responsesResponseID(reqID)
-	if s.savesResponses(&responseRequest) {
-		responseID = newSavedResponseID()
-	}
-
 	if rejected := adaptercompat.RejectedParam(
 		func(param string) int { return responsesProjectionPresence(responseRequest, param) },
 	); rejected != "" {
@@ -147,28 +121,51 @@ func (s *Server) dispatchResponsesInput(
 
 	req, droppedTools, projectionErr := projectResponsesRequest(responseRequest, messages)
 	if projectionErr != nil {
-		return projectionErr
+		if !errors.Is(projectionErr, errResponsesProjectionInputRequired) || body == nil ||
+			previous != nil {
+			return projectionErr
+		}
+
+		req.Model = responseRequest.Model
 	}
 
-	resolvedReq, resolveErr := s.resolveProjectedResponses(ctx, &req)
+	resolvedReq, resolveErr := s.resolveProjectedResponses(
+		ctx,
+		hctx,
+		&req,
+		&responseRequest,
+		body == nil,
+	)
 	if resolveErr != nil {
 		return resolveErr
 	}
 
-	if body == nil && !s.canStreamResponses(resolvedReq.Provider) {
-		return adapterErrInvalidRequest("model routing changed during upload", nil)
+	if previous == nil && body != nil && !adapteropenai.ContainsFile(req.Messages, true) {
+		handled, err := s.tryNativeResponses(
+			ctx,
+			hctx,
+			&req,
+			&resolvedReq,
+			wireBody,
+			body,
+			projectionErr != nil,
+		)
+		if handled || err != nil {
+			return err
+		}
 	}
 
-	resolvedReq.RequestID = reqID
-	resolvedReq.Correlation = corr
-	resolvedReq.Responses = &responseRequest
-	resolvedReq.ResponsesFields = responseRequest.Fields
+	if projectionErr != nil {
+		return projectionErr
+	}
+
 	if openAIIngressSurface(ctx) == adapterresolver.IngressCursor && s.ingress != nil {
 		ctx, request, corr = s.applyResponsesCursorIdentity(ctx, request, corr, req, &resolvedReq)
 		hctx.Request = request
 		hctx.Correlation = corr
 	}
 
+	applyResponsesThread(request, &resolvedReq)
 	request, err := s.prepareResponseTurn(ctx, request, &req, droppedTools, &resolvedReq, previous)
 	if err != nil {
 		return err
@@ -186,9 +183,29 @@ func (s *Server) dispatchResponsesInput(
 		return nil
 	}
 
+	s.renderResponsesInput(ctx, writer, request, req, body, resolvedReq, droppedTools)
+
+	return nil
+}
+
+func (s *Server) renderResponsesInput(
+	ctx context.Context,
+	writer http.ResponseWriter,
+	request *http.Request,
+	req ChatRequest,
+	body []byte,
+	resolvedReq adapterresolver.ResolvedRequest,
+	droppedTools []string,
+) {
+	reqID := resolvedReq.RequestID
+	responseID := responsesResponseID(reqID)
+	if s.savesResponses(resolvedReq.Responses) {
+		responseID = newSavedResponseID()
+	}
+
 	warnings := responsesCompatibilityWarnings(
 		ctx,
-		responseRequest,
+		*resolvedReq.Responses,
 		resolvedReq.Provider,
 		droppedTools,
 		s.cliCapabilitiesFor(resolvedReq.Provider),
@@ -203,27 +220,16 @@ func (s *Server) dispatchResponsesInput(
 		resolvedReq,
 		warnings,
 	)
-
-	return nil
 }
 
 func (s *Server) validateResponsesDispatch(
 	ctx context.Context,
-	r *http.Request,
 	req *ChatRequest,
 	rr *adapteropenai.ResponsesRequest,
 	droppedTools []string,
 	resolvedReq *adapterresolver.ResolvedRequest,
 	reqID string,
 ) error {
-	if overrideErr := s.applyBackendOverride(r, *req, resolvedReq, reqID); overrideErr != nil {
-		return overrideErr
-	}
-
-	if providerErr := s.ensureProviderAllowed(ctx, resolvedReq.Provider); providerErr != nil {
-		return providerErr
-	}
-
 	if listenerFollowsDocumentedContract(ctx) {
 		check := *rr
 		if s.deps.Responses.Dir != "" && s.token != "" {
@@ -253,7 +259,10 @@ func (s *Server) validateResponsesDispatch(
 
 func (s *Server) resolveProjectedResponses(
 	ctx context.Context,
+	hctx *handlerCtx,
 	request *ChatRequest,
+	input *adapteropenai.ResponsesRequest,
+	streamed bool,
 ) (adapterresolver.ResolvedRequest, error) {
 	forceStreamUsageOptIn(request)
 	resolved, err := resolveResponsesRequest(
@@ -265,160 +274,91 @@ func (s *Server) resolveProjectedResponses(
 		return resolved, nativeResponsesResolverError(err)
 	}
 
+	resolved.RequestID = hctx.Correlation.RequestID
+	resolved.Correlation = hctx.Correlation
+	resolved.Responses = input
+	resolved.ResponsesFields = input.Fields
+	if err := s.applyBackendOverride(
+		hctx.Request,
+		*request,
+		&resolved,
+		resolved.RequestID,
+	); err != nil {
+		return resolved, err
+	}
+
+	if err := s.ensureProviderAllowed(ctx, resolved.Provider); err != nil {
+		return resolved, err
+	}
+
+	if streamed && !s.canStreamResponses(resolved.Provider) {
+		return resolved, adapterErrInvalidRequest("model routing changed during upload", nil)
+	}
+
 	return resolved, nil
 }
 
-func (s *Server) tryDispatchNativeCodexResponses(
-	ctx context.Context,
-	w http.ResponseWriter,
-	r *http.Request,
-	requestID string,
-	wireBody []byte,
-	decodedBody []byte,
-	corr correlation.Context,
-) (bool, error) {
-	raw, model, native := nativeCodexResponsesRequest(wireBody, decodedBody, r.Header, corr)
-	if !native {
-		return false, nil
-	}
-
-	decodedRaw := raw
-	decodedRaw.Body = decodedBody
-	rr, parseErr := adapteropenai.UnmarshalResponsesRequest(decodedBody)
-	if parseErr != nil {
-		return false, adapterErrInvalidJSON("invalid JSON: "+parseErr.Error(), parseErr)
-	}
-
-	if hasSavedResponseID(rr) {
-		return false, nil
-	}
-
-	if rejected := adaptercompat.RejectedParam(
-		func(param string) int { return int(rr.Fields.Presence(param)) },
-	); rejected != "" {
-		return false, adapterErrInvalidRequest(rejected+" is not supported by Clyde", nil)
-	}
-
-	req, _, projectionErr := responsesRequestToChatRequest(rr)
-	if projectionErr != nil {
-		if !errors.Is(projectionErr, errResponsesProjectionInputRequired) ||
-			(!adaptercodex.IsRawResponsesV1CompactionRequest(raw) &&
-				!adaptercodex.HasRawResponsesNativeContinuationItem(decodedRaw)) {
-			return false, projectionErr
-		}
-
-		var rawCompactionRequest ChatRequest
-		rawCompactionRequest.Model = model
-		req = rawCompactionRequest
-	}
-
-	resolvedReq, resolveErr := s.resolveProjectedResponses(ctx, &req)
-	if resolveErr != nil {
-		return false, resolveErr
-	}
-
-	resolvedReq.RequestID = requestID
-	resolvedReq.Correlation = corr
-	resolvedReq.Responses = &rr
-	resolvedReq.ResponsesFields = rr.Fields
-	if overrideErr := s.applyBackendOverride(r, req, &resolvedReq, requestID); overrideErr != nil {
-		return false, overrideErr
-	}
-
-	if providerErr := s.ensureProviderAllowed(ctx, resolvedReq.Provider); providerErr != nil {
-		return false, providerErr
-	}
-
-	if resolvedReq.Provider != adapterresolver.ProviderCodex ||
-		adapteropenai.ContainsFile(req.Messages, true) {
-		return false, nil
-	}
-
-	if preErr := s.preflightChat(ctx, &req, &resolvedReq, requestID); preErr != nil {
-		return false, preErr
-	}
-
-	resolvedRaw, resolvedBody, rewriteErr := rewriteNativeCodexResponses(
-		raw,
-		decodedRaw,
-		decodedBody,
-		model,
-		resolvedReq.Model,
-		s.savesResponses(&rr) && rr.Store != nil && *rr.Store,
-	)
-	if rewriteErr != nil {
-		return false, rewriteErr
-	}
-
-	transformedRaw, compactionTransformer, v2Plan, v2Recovery := prepareNativeCodexResponsesCompaction(
-		resolvedRaw,
-		resolvedBody,
-		s.deps.RawResponsesCompaction,
-		s.compactionV2,
-	)
-	s.dispatchNativeCodexResponses(
-		w,
-		r,
-		requestID,
-		transformedRaw,
-		resolvedReq,
-		compactionTransformer,
-		v2Plan,
-		v2Recovery,
-	)
-
-	return true, nil
+type nativeResponsesProvider interface {
+	MatchNativeResponses(header http.Header, decoded []byte) (native, standalone bool)
+	ServeNativeResponses(
+		ctx context.Context,
+		request adapterprovider.NativeRequest,
+		deliver func(adapterprovider.NativeResponse) bool,
+	) error
 }
 
-func rewriteNativeCodexResponses(
-	raw adaptercodex.RawResponsesRequest,
-	decodedRaw adaptercodex.RawResponsesRequest,
-	decodedBody []byte,
-	model string,
-	resolvedModel string,
-	disableUpstreamStore bool,
-) (adaptercodex.RawResponsesRequest, []byte, error) {
-	if model == resolvedModel && !disableUpstreamStore {
-		return raw, decodedBody, nil
+func (s *Server) tryNativeResponses(
+	ctx context.Context,
+	hctx *handlerCtx,
+	req *ChatRequest,
+	resolved *adapterresolver.ResolvedRequest,
+	wire []byte,
+	decoded []byte,
+	missingInput bool,
+) (bool, error) {
+	if s.providerRegistry == nil || hasSavedResponseID(*resolved.Responses) {
+		return false, nil
 	}
 
-	rewrittenRaw := decodedRaw
-	var rawErr error
-	if model != resolvedModel {
-		rewrittenRaw, rawErr = rewrittenRaw.MarshalWithModel(resolvedModel)
-		if rawErr != nil {
-			return adaptercodex.RawResponsesRequest{}, nil, adapterErrInvalidRequest(
-				rawErr.Error(),
-				rawErr,
-			)
-		}
+	route, lookupErr := s.providerRegistry.LookupRoute(resolved.Provider)
+	if errors.Is(lookupErr, adapterprovider.ErrProviderNotRegistered) {
+		return false, nil
 	}
 
-	if disableUpstreamStore {
-		rewrittenRaw, rawErr = rewrittenRaw.DisableStore()
-		if rawErr != nil {
-			return adaptercodex.RawResponsesRequest{}, nil, adapterErrInvalidRequest(
-				rawErr.Error(),
-				rawErr,
-			)
-		}
+	if lookupErr != nil {
+		return false, adapterErrInternal("select native provider", lookupErr)
 	}
 
-	resolvedBody := rewrittenRaw.Body
-	forwardBody, encoded := encodeNativeResponsesBody(
-		resolvedBody,
-		raw.Header.Get("Content-Encoding"),
-	)
-	if !encoded {
-		return adaptercodex.RawResponsesRequest{}, nil, adapterErrInvalidRequest(
-			"failed to encode resolved Responses request",
-			nil,
-		)
+	if route.Dispatch == nil {
+		return false, nil
 	}
 
-	rewrittenRaw.Body = forwardBody
+	backend, ok := route.Provider.(nativeResponsesProvider)
+	if !ok {
+		return false, nil
+	}
 
-	return rewrittenRaw, resolvedBody, nil
+	header := hctx.Request.Header
+	native, standalone := backend.MatchNativeResponses(header, decoded)
+	if !native || (missingInput && !standalone) {
+		return false, nil
+	}
+
+	if failure := s.preflightChat(ctx, req, resolved, resolved.RequestID); failure != nil {
+		return false, failure
+	}
+
+	rr := resolved.Responses
+	request := adapterprovider.NativeRequest{
+		Header:       header,
+		Wire:         wire,
+		Decoded:      decoded,
+		Resolved:     resolved,
+		DisableStore: s.savesResponses(rr) && rr.Store != nil && *rr.Store,
+	}
+	s.dispatchNativeResponses(ctx, hctx, backend, request, route.Dispatch.ProviderPath())
+
+	return true, nil
 }
 
 func nativeResponsesResolverError(resolverErr error) *adapterError {
@@ -448,7 +388,7 @@ func (s *Server) forwardPassthroughResponsesWire(
 
 	contentEncoding := r.Header.Get("Content-Encoding")
 	body := wireBody
-	if !nativeResponsesZstdEncoded(contentEncoding) {
+	if !adapteropenai.ResponsesZstdEncoded(contentEncoding) {
 		body = decodedBody
 		contentEncoding = ""
 	}
@@ -463,7 +403,7 @@ func (s *Server) forwardPassthroughResponsesWire(
 
 	if modelOverride != "" || effort != "" {
 		rewrittenBody := passthroughResponsesBody(decodedBody, modelOverride, effort)
-		encodedBody, encoded := encodeNativeResponsesBody(rewrittenBody, contentEncoding)
+		encodedBody, encoded := adapteropenai.EncodeResponsesBody(rewrittenBody, contentEncoding)
 		if !encoded {
 			s.respondAdapterError(
 				w,
@@ -499,238 +439,95 @@ func (s *Server) forwardPassthroughResponsesWire(
 	)
 }
 
-func nativeCodexResponsesRequest(
-	wireBody []byte,
-	decodedBody []byte,
-	header http.Header,
-	corr correlation.Context,
-) (adaptercodex.RawResponsesRequest, string, bool) {
-	var request struct {
-		Model  string `json:"model"`
-		Stream bool   `json:"stream"`
-	}
-	if err := json.Unmarshal(decodedBody, &request); err != nil ||
-		strings.TrimSpace(request.Model) == "" {
-		var zero adaptercodex.RawResponsesRequest
-		return zero, "", false
-	}
-
-	raw := adaptercodex.RawResponsesRequest{
-		Body:        decodedBody,
-		Header:      header.Clone(),
-		RequestID:   corr.RequestID,
-		Correlation: corr,
-		Stream:      request.Stream,
-	}
-	if !raw.HasValidTurnMetadata() {
-		var zero adaptercodex.RawResponsesRequest
-		return zero, "", false
-	}
-
-	raw.Body = wireBody
-
-	return raw, request.Model, true
-}
-
-func (s *Server) dispatchNativeCodexResponses(
-	w http.ResponseWriter,
-	r *http.Request,
-	requestID string,
-	raw adaptercodex.RawResponsesRequest,
-	resolved adapterresolver.ResolvedRequest,
-	compactionTransformer *adaptercodex.RawResponsesCompactionTransformer,
-	v2Plan *adaptercodex.RawResponsesCompactionV2Plan,
-	v2Recovery *adaptercodex.RawResponsesCompactionV2Recovery,
-) {
-	if s.codexProvider == nil {
-		if v2Recovery != nil {
-			v2Recovery.ReleaseRecovery()
-		}
-
-		s.respondAdapterError(
-			w,
-			r,
-			codexProviderAdapterError(adaptercodex.ErrCodexProviderNotConfigured),
-		)
-
-		return
-	}
-
-	ctx, lifecycle := s.beginProviderRequestLifecycle(
-		r.Context(),
-		&resolved,
-		"direct",
-		requestID,
-		resolved.Model,
-		raw.Stream,
-	)
-	egressCtx, releaseEgress := s.codexRawResponsesEgressContext(ctx, requestID)
-	defer releaseEgress("codex.raw_responses.done")
-	response, err := s.codexProvider.OpenRawResponses(egressCtx, raw)
-	if err != nil {
-		if v2Recovery != nil {
-			v2Recovery.ReleaseRecovery()
-		}
-
-		var result adapterprovider.Result
-		lifecycle.terminal(ctx, result, err)
-		s.respondAdapterError(w, r, codexProviderAdapterError(err))
-
-		return
-	}
-
-	if response.StatusCode >= http.StatusMultipleChoices &&
-		openAIIngressSurface(ctx) == adapterresolver.IngressCursor {
-		defer func() { _ = response.Body.Close() }()
-		if v2Recovery != nil {
-			v2Recovery.ReleaseRecovery()
-		}
-
-		s.rejectNativeResponse(ctx, w, r, response, lifecycle)
-
-		return
-	}
-
-	streamingResponse := strings.Contains(
-		strings.ToLower(response.Header.Get("Content-Type")),
-		"text/event-stream",
-	) ||
-		(raw.Stream && response.StatusCode >= http.StatusOK && response.StatusCode < http.StatusMultipleChoices)
-	if compactionTransformer != nil {
-		response = transformNativeCodexCompactionResponse(
-			response,
-			compactionTransformer,
-			streamingResponse,
-		)
-	}
-
-	if v2Plan != nil {
-		response = adaptercodex.ObserveRawResponsesCompactionV2Response(
-			response,
-			*v2Plan,
-			s.compactionV2,
-		)
-	}
-
-	v2Transformer := adaptercodex.NewRawResponsesCompactionV2FinalAnswerTransformer(raw, v2Recovery)
-	if v2Transformer != nil {
-		response = transformNativeCodexCompactionResponse(
-			response,
-			v2Transformer,
-			streamingResponse,
-		)
-	}
-
-	s.copyNativeResponses(
-		ctx,
-		w,
-		response,
-		lifecycle,
-		streamingResponse,
-		v2Plan,
-		v2Recovery,
-		v2Transformer,
-		resolved,
-	)
-}
-
-func (s *Server) rejectNativeResponse(
+func (s *Server) dispatchNativeResponses(
 	ctx context.Context,
-	writer http.ResponseWriter,
-	request *http.Request,
-	response *http.Response,
-	lifecycle *providerRequestLifecycle,
+	hctx *handlerCtx,
+	backend nativeResponsesProvider,
+	req adapterprovider.NativeRequest,
+	path string,
 ) {
-	snippet, readErr := io.ReadAll(io.LimitReader(response.Body, passthroughModelLookupLimit))
-	if readErr != nil {
-		s.log.WarnContext(ctx, "adapter.codex.error_body_read_failed", "err", readErr)
-	}
-
-	failure := &adaptercodex.UpstreamStatusError{
-		Status:     response.StatusCode,
-		Snippet:    string(snippet),
-		RetryAfter: response.Header.Get("Retry-After"),
-	}
+	resolved := req.Resolved
+	request, writer := hctx.Request, hctx.Writer
+	stream := resolved.Responses.Stream
+	ctx, lifecycle := s.beginProviderRequestLifecycle(
+		ctx,
+		resolved,
+		path,
+		resolved.RequestID,
+		resolved.Model,
+		stream != nil && *stream,
+	)
 	var result adapterprovider.Result
+	err := backend.ServeNativeResponses(
+		ctx,
+		req,
+		func(exchange adapterprovider.NativeResponse) bool {
+			if exchange.HTTP.StatusCode >= http.StatusMultipleChoices &&
+				openAIIngressSurface(ctx) == adapterresolver.IngressCursor {
+				snippet, readErr := io.ReadAll(
+					io.LimitReader(exchange.HTTP.Body, passthroughModelLookupLimit),
+				)
+				if readErr != nil {
+					s.log.WarnContext(
+						ctx,
+						"adapter.responses.error_body_read_failed",
+						"err",
+						readErr,
+					)
+				}
 
-	lifecycle.terminal(ctx, result, failure)
-	s.respondAdapterError(writer, request, codexProviderAdapterError(failure))
+				failure := exchange.Failure(string(snippet))
+				lifecycle.terminal(ctx, result, failure)
+				s.respondAdapterError(writer, request, s.classifyProviderError(*resolved, failure))
+
+				return false
+			}
+
+			return s.copyNativeResponses(ctx, writer, exchange, lifecycle, *resolved)
+		},
+	)
+	if err != nil {
+		lifecycle.terminal(ctx, result, err)
+		s.respondAdapterError(writer, request, s.classifyProviderError(*resolved, err))
+	}
 }
 
 func (s *Server) copyNativeResponses(
 	ctx context.Context,
 	writer http.ResponseWriter,
-	response *http.Response,
+	exchange adapterprovider.NativeResponse,
 	lifecycle *providerRequestLifecycle,
-	streamingResponse bool,
-	v2Plan *adaptercodex.RawResponsesCompactionV2Plan,
-	v2Recovery *adaptercodex.RawResponsesCompactionV2Recovery,
-	v2Transformer *adaptercodex.RawResponsesCompactionTransformer,
 	resolved adapterresolver.ResolvedRequest,
-) {
-	defer func() { _ = response.Body.Close() }()
-	if streamingResponse {
+) bool {
+	response := exchange.HTTP
+	if exchange.Stream {
 		lifecycle.streamOpened(ctx)
 	}
 
-	responseSucceeded := response.StatusCode >= http.StatusOK &&
+	success := response.StatusCode >= http.StatusOK &&
 		response.StatusCode < http.StatusMultipleChoices
-	storage := s.observeNativeResponse(
-		writer,
-		response,
-		resolved,
-		streamingResponse,
-		responseSucceeded,
-	)
-	copyResult, copyErr := s.copyObservedPassthroughResponse(
+	storage := s.observeNativeResponse(writer, response, resolved, exchange.Stream, success)
+	copied, err := s.copyObservedPassthroughResponse(
 		ctx,
 		writer,
 		response,
-		streamingResponse,
+		exchange.Stream,
 		storage,
 	)
-	if copyErr == nil && responseSucceeded && v2Plan != nil {
-		adaptercodex.ArmRawResponsesCompactionV2Response(response)
-	}
-
-	if copyErr != nil && v2Plan != nil {
-		adaptercodex.ReleaseRawResponsesCompactionV2Response(response)
-	}
-
-	if v2Recovery != nil {
-		if copyErr == nil && responseSucceeded && v2Transformer != nil &&
-			v2Transformer.DidMutateResponse() {
-			v2Recovery.CompleteRecovery()
-		} else {
-			v2Recovery.ReleaseRecovery()
-		}
-	}
-
-	if storage != nil && storage.readBuffered(ctx, copyErr == nil) == nil {
+	if storage != nil && storage.readBuffered(ctx, err == nil) == nil {
 		s.persistNativeResponse(ctx, storage)
 	}
 
-	terminalErr := copyErr
-	if terminalErr == nil && !responseSucceeded {
-		terminalErr = &adaptercodex.UpstreamStatusError{
-			RetryAfter: response.Header.Get("Retry-After"),
-			Status:     response.StatusCode,
-			Snippet:    strings.TrimSpace(string(copyResult.body)),
-		}
+	if err != nil {
+		s.log.WarnContext(ctx, "adapter.responses.copy_failed", "err", err)
+	} else if !success {
+		err = exchange.Failure(strings.TrimSpace(string(copied.body)))
 	}
 
 	var result adapterprovider.Result
-	lifecycle.terminal(ctx, result, terminalErr)
-	if copyErr != nil {
-		s.log.WarnContext(
-			ctx,
-			"adapter.codex.raw_responses.copy_failed",
-			"concern",
-			"adapter.providers.codex.request",
-			"err",
-			copyErr,
-		)
-	}
+	lifecycle.terminal(ctx, result, err)
+
+	return err == nil && success
 }
 
 func responsesSystemMessage(instructions string) ChatMessage {
@@ -801,23 +598,9 @@ func (s *Server) dispatchResolvedResponsesWithID(
 		}
 	}
 
-	if resolvedReq.Provider == adapterresolver.ProviderAntigravity {
-		if err := s.prepareResponsesReplay(r, &resolvedReq); err != nil {
-			s.respondAdapterError(w, r, adapterErrInternal("could not prepare tool replay", err))
-
-			return
-		}
-	}
-
-	providerContext := responsesProviderContext(r.Context(), resolvedReq)
-	prepared, prepareErr := s.prepareResponsesProvider(providerContext, resolvedReq)
+	prepared, prepareErr := s.prepareResponsesProvider(r, &resolvedReq)
 	if prepareErr != nil {
-		mappedErr := responsesPreparedProviderError(
-			resolvedReq.Provider,
-			alias,
-			resolvedReq,
-			prepareErr,
-		)
+		mappedErr := s.classifyProviderError(resolvedReq, prepareErr)
 		mappedErr.Warnings = warnings.Slice()
 		s.respondAdapterError(w, r, mappedErr)
 
@@ -834,8 +617,7 @@ func (s *Server) dispatchResolvedResponsesWithID(
 }
 
 // dispatchResponsesStream runs the provider with the streaming Responses
-// writer. Antigravity commits headers on its first event. A provider
-// error after headers have been committed surfaces as response.failed.
+// writer. After the writer commits headers, errors use response.failed.
 func (s *Server) dispatchResponsesStream(
 	w http.ResponseWriter,
 	r *http.Request,
@@ -845,7 +627,7 @@ func (s *Server) dispatchResponsesStream(
 	prepared preparedResponsesProvider,
 	warnings []adaptercompat.CompatibilityWarning,
 ) {
-	ctx := responsesProviderContext(r.Context(), resolvedReq)
+	ctx := r.Context()
 	writer, err := newResponsesStreamWriter(w, responseID, alias, warnings, s.log)
 	if err != nil {
 		s.respondAdapterError(w, r, adapterErrInternal(err.Error(), err))
@@ -857,7 +639,7 @@ func (s *Server) dispatchResponsesStream(
 	writer.saveCompleted = s.responseSaver(ctx, resolvedReq)
 	writer.requireUsageDetails = listenerFollowsDocumentedContract(ctx)
 
-	if prepared.provider != adapterresolver.ProviderAntigravity {
+	if !prepared.beginOnFirstEvent {
 		if beginErr := writer.begin(); beginErr != nil {
 			s.log.LogAttrs(
 				ctx,
@@ -876,7 +658,7 @@ func (s *Server) dispatchResponsesStream(
 	ctx, lifecycle := s.beginProviderRequestLifecycle(
 		ctx,
 		&resolvedReq,
-		responsesProviderPath(prepared.provider),
+		prepared.path,
 		resolvedReq.RequestID,
 		resolvedReq.Model,
 		true,
@@ -887,10 +669,10 @@ func (s *Server) dispatchResponsesStream(
 		writer.onBegin = func() { lifecycle.streamOpened(ctx) }
 	}
 
-	result, runErr := prepared.Execute(ctx, writer, s)
+	result, runErr := prepared.execute(ctx, writer, s)
 	lifecycle.terminal(ctx, result, runErr)
 	if runErr != nil {
-		mappedErr := responsesPreparedProviderError(prepared.provider, alias, resolvedReq, runErr)
+		mappedErr := s.classifyProviderError(resolvedReq, runErr)
 		if !writer.began {
 			mappedErr.Warnings = warnings
 			s.respondAdapterError(w, r, mappedErr)
@@ -940,20 +722,20 @@ func (s *Server) dispatchResponsesCollect(
 	prepared preparedResponsesProvider,
 	warnings []adaptercompat.CompatibilityWarning,
 ) {
-	ctx := responsesProviderContext(r.Context(), resolvedReq)
+	ctx := r.Context()
 	collector := newProviderCollectorWriter()
 	ctx, lifecycle := s.beginProviderRequestLifecycle(
 		ctx,
 		&resolvedReq,
-		responsesProviderPath(prepared.provider),
+		prepared.path,
 		resolvedReq.RequestID,
 		resolvedReq.Model,
 		false,
 	)
-	result, runErr := prepared.Execute(ctx, collector, s)
+	result, runErr := prepared.execute(ctx, collector, s)
 	lifecycle.terminal(ctx, result, runErr)
 	if runErr != nil {
-		mappedErr := responsesPreparedProviderError(prepared.provider, alias, resolvedReq, runErr)
+		mappedErr := s.classifyProviderError(resolvedReq, runErr)
 		mappedErr.Warnings = warnings
 		s.respondAdapterError(w, r, mappedErr)
 
@@ -983,7 +765,7 @@ func (s *Server) dispatchResponsesCollect(
 				w,
 				r,
 				adapterErrUpstreamFailed(
-					responsesProviderPath(prepared.provider),
+					prepared.path,
 					"model provider omitted usage."+missing,
 					nil,
 				),

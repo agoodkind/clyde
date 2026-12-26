@@ -86,7 +86,11 @@ func TestPrepareReplayChecksReplyContent(t *testing.T) {
 					wantConversationID = test.nativeID
 				}
 
-				if next.ConversationID != wantConversationID || next.ReplyID == ref.ReplyID {
+				if !test.restore && test.nativeID == "" {
+					if next.ConversationID == "" || next.ConversationID == ref.ConversationID {
+						t.Fatal("unverified reference selected the conversation")
+					}
+				} else if next.ConversationID != wantConversationID || next.ReplyID == ref.ReplyID {
 					t.Fatalf("new reference = %+v", next)
 				}
 

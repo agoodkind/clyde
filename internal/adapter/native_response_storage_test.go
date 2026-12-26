@@ -18,6 +18,7 @@ import (
 
 	"goodkind.io/clyde/internal/adapter/codex"
 	"goodkind.io/clyde/internal/adapter/openai"
+	"goodkind.io/clyde/internal/adapter/provider"
 	"goodkind.io/clyde/internal/adapter/resolver"
 	"goodkind.io/clyde/internal/adapter/responsestore"
 	"goodkind.io/clyde/internal/clock"
@@ -300,7 +301,13 @@ func TestNativeResponseStorageBeforeInterruptedEOF(t *testing.T) {
 					Provider:  resolver.ProviderCodex,
 					Responses: new(openai.ResponsesRequest),
 				}
-				srv.copyNativeResponses(ctx, writer, response, nil, true, nil, nil, nil, resolved)
+				srv.copyNativeResponses(
+					ctx,
+					writer,
+					provider.NativeResponse{HTTP: response, Stream: true},
+					nil,
+					resolved,
+				)
 				if !bytes.Equal(recorder.Body.Bytes(), wire) {
 					t.Fatal("the native stream bytes changed")
 				}

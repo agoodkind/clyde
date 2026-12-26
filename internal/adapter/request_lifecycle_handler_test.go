@@ -90,7 +90,6 @@ func TestProviderBackedHandlersEmitOneLifecycle(t *testing.T) {
 			},
 		},
 	)
-	server.anthropicProvider = provider
 	server.providerRegistry.Register(provider)
 
 	testCases := []struct {

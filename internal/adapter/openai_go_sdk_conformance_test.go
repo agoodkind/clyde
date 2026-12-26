@@ -310,7 +310,7 @@ func checkCodexSDK(t *testing.T, client openai.Client, cursor bool) {
 func newAnthropicSDKAdapter(t *testing.T, usage anthropic.Usage) *Server {
 	t.Helper()
 	srv := newSDKAdapter(t)
-	srv.anthropicProvider = anthropic.NewProvider(
+	backend := anthropic.NewProvider(
 		adapterprovider.Deps{},
 		anthropic.ProviderOptions{
 			Prepare: func(
@@ -358,7 +358,7 @@ func newAnthropicSDKAdapter(t *testing.T, usage anthropic.Usage) *Server {
 			},
 		},
 	)
-	srv.providerRegistry.Register(srv.anthropicProvider)
+	srv.providerRegistry.Register(backend)
 
 	return srv
 }

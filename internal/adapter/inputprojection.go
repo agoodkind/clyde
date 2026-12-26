@@ -8,19 +8,8 @@ import (
 	adapteropenai "goodkind.io/clyde/internal/adapter/openai"
 )
 
-// responsesRequestToChatRequest projects a typed Responses request into
-// the ChatRequest the shared resolve pipeline consumes. It carries the
-// model, streaming flag, reasoning, sampling, and Responses input fields
-// through unchanged, folds `input` into messages, and prepends
-// `instructions` as a system message. It splits the raw Responses tools
-// array and keeps client function tools. The caller receives the type
-// labels for discarded built-in or custom tools.
-func responsesRequestToChatRequest(
-	responseRequest adapteropenai.ResponsesRequest,
-) (ChatRequest, []string, *adapterError) {
-	return projectResponsesRequest(responseRequest, nil)
-}
-
+// projectResponsesRequest converts the caller's input into chat messages.
+// A streaming upload can supply the messages it has already decoded.
 func projectResponsesRequest(
 	responseRequest adapteropenai.ResponsesRequest,
 	messages []ChatMessage,

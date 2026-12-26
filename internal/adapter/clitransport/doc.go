@@ -1,9 +1,4 @@
-// Package clitransport defines the provider-neutral boundary for executing
-// adapter requests through a local provider CLI instead of calling a cloud
-// HTTP endpoint directly.
-//
-// Provider packages (such as internal/adapter/antigravity/clidriver or future
-// codex app-server drivers) implement Driver and own all vendor CLI protocol
-// details. This package owns only neutral contracts, livetrack-supervised child
-// process management, and the loopback HTTP MCP tool bridge.
+// Package clitransport manages supervised CLI workers, JSON-RPC over
+// standard input and output, and request-scoped MCP tool listeners.
+// Each driver handles its own protocol methods and payloads.
 package clitransport

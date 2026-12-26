@@ -62,6 +62,7 @@ type ProcessSpec struct {
 // through a livetrack.Group so daemon reloads and shutdowns terminate them.
 type Supervisor struct {
 	registry *livetrack.Registry[ProcessMeta]
+	bridges  *livetrack.Registry[BridgeMeta]
 	log      *slog.Logger
 }
 
@@ -100,6 +101,7 @@ func NewSupervisor(group *livetrack.Group, log *slog.Logger) *Supervisor {
 
 	return &Supervisor{
 		registry: reg,
+		bridges:  attachBridgeRegistry(group, log),
 		log:      log,
 	}
 }

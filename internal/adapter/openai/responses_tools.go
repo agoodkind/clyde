@@ -63,13 +63,21 @@ const (
 	ProjectedToolKindToolSearch
 )
 
-// customToolInputSchema is the JSON Schema used when projecting a freeform
-// Responses `type: "custom"` tool into a provider-compatible function tool.
-var customToolInputSchema = json.RawMessage(
-	`{"type":"object","properties":{"input":{"type":"string",` +
-		`"description":"Raw tool input payload."}},` +
-		`"required":["input"],"additionalProperties":false}`,
-)
+// CustomToolInputSchema defines the arguments for a freeform tool.
+//
+// Providers that require function tools accept the raw payload as a
+// single string. The caller supplies the text in the input field.
+//
+// Example arguments
+//
+//	{"input":"replace line 2"}
+func CustomToolInputSchema() json.RawMessage {
+	return json.RawMessage(
+		`{"type":"object","properties":{"input":{"type":"string",` +
+			`"description":"Raw tool input payload."}},` +
+			`"required":["input"],"additionalProperties":false}`,
+	)
+}
 
 // defaultToolSearchSchema is the fallback JSON Schema used when a client
 // `type: "tool_search"` tool omits an explicit parameters schema.
@@ -411,7 +419,7 @@ func customToolFromEnvelope(
 		Function: ToolFunctionSchema{
 			Name:        projectedName,
 			Description: description,
-			Parameters:  customToolInputSchema,
+			Parameters:  CustomToolInputSchema(),
 			Strict:      nil,
 		},
 		Format: nil,
@@ -588,7 +596,14 @@ func decodeArgumentsString(raw json.RawMessage) string {
 	return string(trimmed)
 }
 
-func marshalCustomToolInput(input string) string {
+// MarshalCustomToolInput wraps freeform text for a function call.
+//
+// The JSON string preserves the original payload, including line breaks.
+//
+// Example output for two lines
+//
+//	{"input":"first\nsecond"}
+func MarshalCustomToolInput(input string) string {
 	encoded, err := json.Marshal(customToolInputPayload{Input: input})
 	if err != nil {
 		return "{}"
@@ -658,7 +673,7 @@ func (item ResponsesInputMessage) ToolMessage() (ChatMessage, bool, error) {
 				Type:  string(openAIToolWireTypeFunction),
 				Function: ToolCallFunction{
 					Name:      ProjectFunctionName(item.Namespace, item.Name),
-					Arguments: marshalCustomToolInput(item.Input),
+					Arguments: MarshalCustomToolInput(item.Input),
 				},
 			},
 		}

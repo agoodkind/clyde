@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
 	"net/http"
 	"strings"
@@ -23,16 +22,16 @@ import (
 func (s *Server) dispatchAnthropicProvider(
 	w http.ResponseWriter,
 	r *http.Request,
-	effort string,
+	backend adapterprovider.Provider,
 	reqID string,
 	resolvedReq adapterresolver.ResolvedRequest,
 ) {
 	ctx := anthropic.WithRequestID(r.Context(), reqID)
 	var err error
 	if resolvedReq.OpenAI.Stream {
-		err = s.dispatchAnthropicProviderStream(ctx, w, reqID, resolvedReq)
+		err = s.dispatchAnthropicProviderStream(ctx, w, backend, reqID, resolvedReq)
 	} else {
-		err = s.dispatchAnthropicProviderCollect(ctx, w, effort, reqID, resolvedReq)
+		err = s.dispatchAnthropicProviderCollect(ctx, w, backend, reqID, resolvedReq)
 	}
 
 	if err != nil {
@@ -43,7 +42,7 @@ func (s *Server) dispatchAnthropicProvider(
 func (s *Server) dispatchAnthropicProviderCollect(
 	ctx context.Context,
 	w http.ResponseWriter,
-	_ string,
+	backend adapterprovider.Provider,
 	reqID string,
 	resolvedReq adapterresolver.ResolvedRequest,
 ) error {
@@ -51,15 +50,15 @@ func (s *Server) dispatchAnthropicProviderCollect(
 	ctx, lifecycle := s.beginProviderRequestLifecycle(
 		ctx,
 		&resolvedReq,
-		"oauth",
+		s.dispatchFor(backend.ID()).path,
 		reqID,
 		resolvedReq.Model,
 		false,
 	)
-	result, runErr := s.anthropicProvider.Execute(ctx, resolvedReq, collector)
+	result, runErr := backend.Execute(ctx, resolvedReq, collector)
 	lifecycle.terminal(ctx, result, runErr)
 	if runErr != nil {
-		return anthropicProviderAdapterError(runErr)
+		return s.classifyProviderError(resolvedReq, runErr)
 	}
 
 	if result.FinalResponse == nil {
@@ -115,6 +114,7 @@ func (s *Server) dispatchAnthropicProviderCollect(
 func (s *Server) dispatchAnthropicProviderStream(
 	ctx context.Context,
 	w http.ResponseWriter,
+	backend adapterprovider.Provider,
 	reqID string,
 	resolvedReq adapterresolver.ResolvedRequest,
 ) error {
@@ -138,13 +138,13 @@ func (s *Server) dispatchAnthropicProviderStream(
 	ctx, lifecycle := s.beginProviderRequestLifecycle(
 		ctx,
 		&resolvedReq,
-		"oauth",
+		s.dispatchFor(backend.ID()).path,
 		reqID,
 		resolvedReq.Model,
 		true,
 	)
 	streamWriter.onStreamOpened = func() { lifecycle.streamOpened(ctx) }
-	result, runErr := s.anthropicProvider.Execute(ctx, resolvedReq, streamWriter)
+	result, runErr := backend.Execute(ctx, resolvedReq, streamWriter)
 	lifecycle.terminal(ctx, result, runErr)
 	// Anthropic streams sometimes end with a non-nil runErr after the
 	// answer text has fully streamed (a late SSE error frame, a
@@ -160,7 +160,7 @@ func (s *Server) dispatchAnthropicProviderStream(
 		return s.handleAnthropicStreamRunErr(
 			ctx,
 			streamWriter,
-			alias,
+			resolvedReq,
 			reqID,
 			runErr,
 			result,
@@ -211,13 +211,14 @@ func (s *Server) dispatchAnthropicProviderStream(
 func (s *Server) handleAnthropicStreamRunErr(
 	ctx context.Context,
 	streamWriter *providerStreamWriter,
-	alias string,
+	resolvedReq adapterresolver.ResolvedRequest,
 	reqID string,
 	runErr error,
 	result adapterprovider.Result,
 	includeUsage bool,
 ) error {
-	aerr := anthropicProviderAdapterError(runErr)
+	alias := anthropicRequestAlias(resolvedReq)
+	aerr := s.classifyProviderError(resolvedReq, runErr)
 	if streamWriter.reply != nil && streamWriter.headersWritten {
 		return streamWriter.writeStreamError(ctx, aerr)
 	}
@@ -354,44 +355,6 @@ func (s *Server) executeAnthropicPreparedRequest(
 	prepared anthropic.PreparedRequest,
 	writer adapterprovider.EventWriter,
 ) (adapterprovider.Result, error) {
-	if s.anthr == nil {
-		result := adapterprovider.Result{
-			Usage: emptyAnthropicOpenAIUsage(),
-
-			FinalResponse:              nil,
-			FinishReason:               "",
-			SystemFingerprint:          "",
-			ReasoningSignaled:          false,
-			ReasoningVisible:           false,
-			ReasoningSummary:           "",
-			DerivedCacheCreationTokens: 0,
-			UpstreamResponseID:         "",
-			ToolCallCount:              0,
-			ToolCallNames:              nil,
-			HasSubagentToolCall:        false,
-			UsageNoticeWindows:         nil,
-			UsageNotices:               nil,
-		}
-		executeErr := &anthropic.ExecuteError{
-			Status:  http.StatusInternalServerError,
-			Code:    "oauth_unconfigured",
-			Message: "adapter built without anthropic client; set adapter.direct_oauth=true and restart",
-			Cause:   nil,
-		}
-
-		return result, executeErr
-	}
-
-	if err := s.acquire(ctx); err != nil {
-		return adapterprovider.Result{}, &anthropic.ExecuteError{
-			Status:  http.StatusTooManyRequests,
-			Code:    "rate_limited",
-			Message: fmt.Sprint(err),
-			Cause:   err,
-		}
-	}
-
-	defer s.release()
 	if prepared.Stream || prepared.Request.Stream {
 		return s.executeAnthropicPreparedStream(ctx, prepared, writer)
 	}
@@ -404,43 +367,6 @@ func (s *Server) executeAnthropicPreparedCollect(
 	prepared anthropic.PreparedRequest,
 	writer adapterprovider.EventWriter,
 ) (adapterprovider.Result, error) {
-	if prepared.NativeIngress {
-		nativeWriter, ok := writer.(*nativeAnthropicJSONWriter)
-		if !ok || nativeWriter == nil {
-			result := adapterprovider.Result{
-				Usage: emptyAnthropicOpenAIUsage(),
-
-				FinalResponse:              nil,
-				FinishReason:               "",
-				SystemFingerprint:          "",
-				ReasoningSignaled:          false,
-				ReasoningVisible:           false,
-				ReasoningSummary:           "",
-				DerivedCacheCreationTokens: 0,
-				UpstreamResponseID:         "",
-				ToolCallCount:              0,
-				ToolCallNames:              nil,
-				HasSubagentToolCall:        false,
-				UsageNoticeWindows:         nil,
-				UsageNotices:               nil,
-			}
-			executeErr := &anthropic.ExecuteError{
-				Status:  http.StatusInternalServerError,
-				Code:    "internal_error",
-				Message: "anthropic native collect path requires a native response writer",
-				Cause:   nil,
-			}
-
-			return result, executeErr
-		}
-
-		return adapterprovider.Result{}, s.executeAnthropicPreparedCollectNative(
-			ctx,
-			prepared,
-			nativeWriter,
-		)
-	}
-
 	collector, ok := writer.(*providerCollectorWriter)
 	if !ok || collector == nil {
 		result := adapterprovider.Result{
@@ -462,7 +388,7 @@ func (s *Server) executeAnthropicPreparedCollect(
 		}
 		executeErr := &anthropic.ExecuteError{
 			Status:  http.StatusInternalServerError,
-			Code:    "internal_error",
+			Code:    adapterErrorDefaultsByClass[adapterErrorInternal].Code,
 			Message: "anthropic collect provider requires a collector event writer",
 			Cause:   nil,
 		}
@@ -479,7 +405,7 @@ func (s *Server) executeAnthropicPreparedCollect(
 		s.egressRegistry,
 		egressSessionKindHTTP,
 		EgressMeta{
-			Provider:          "anthropic",
+			Provider:          BackendAnthropic.String(),
 			UpstreamURL:       s.anthr.MessagesURL(),
 			UpstreamRequestID: "",
 			AttemptNo:         0,
@@ -542,39 +468,6 @@ func (s *Server) executeAnthropicPreparedStream(
 	prepared anthropic.PreparedRequest,
 	writer adapterprovider.EventWriter,
 ) (adapterprovider.Result, error) {
-	if prepared.NativeIngress {
-		nativeWriter, ok := writer.(*nativeAnthropicStreamWriter)
-		if !ok || nativeWriter == nil {
-			result := adapterprovider.Result{
-				Usage: emptyAnthropicOpenAIUsage(),
-
-				FinalResponse:              nil,
-				FinishReason:               "",
-				SystemFingerprint:          "",
-				ReasoningSignaled:          false,
-				ReasoningVisible:           false,
-				ReasoningSummary:           "",
-				DerivedCacheCreationTokens: 0,
-				UpstreamResponseID:         "",
-				ToolCallCount:              0,
-				ToolCallNames:              nil,
-				HasSubagentToolCall:        false,
-				UsageNoticeWindows:         nil,
-				UsageNotices:               nil,
-			}
-			executeErr := &anthropic.ExecuteError{
-				Status:  http.StatusInternalServerError,
-				Code:    "internal_error",
-				Message: "anthropic native stream path requires a native response writer",
-				Cause:   nil,
-			}
-
-			return result, executeErr
-		}
-
-		return s.executeAnthropicPreparedStreamNative(ctx, prepared, nativeWriter)
-	}
-
 	// Register this outbound Anthropic SSE call in the egress registry.
 	// The context cancel propagates through the SSE scan goroutine so
 	// force-close under the reload deadline unblocks a wedged reader.
@@ -583,7 +476,7 @@ func (s *Server) executeAnthropicPreparedStream(
 		s.egressRegistry,
 		egressSessionKindHTTP,
 		EgressMeta{
-			Provider:          "anthropic",
+			Provider:          BackendAnthropic.String(),
 			UpstreamURL:       s.anthr.MessagesURL(),
 			UpstreamRequestID: "",
 			AttemptNo:         0,
@@ -639,109 +532,6 @@ func (s *Server) executeAnthropicPreparedStream(
 	return providerResult, nil
 }
 
-func (s *Server) executeAnthropicPreparedCollectNative(
-	ctx context.Context,
-	prepared anthropic.PreparedRequest,
-	writer *nativeAnthropicJSONWriter,
-) error {
-	resp, err := s.anthr.Do(ctx, prepared.Request)
-	if err != nil {
-		s.log.WarnContext(
-			ctx,
-			"adapter.anthropic.native_collect_request_failed",
-			"concern",
-			"adapter.providers.anthropic.request",
-			"request_id",
-			prepared.RequestID,
-			"err",
-			err,
-		)
-
-		return fmt.Errorf("execute native anthropic collect request: %w", err)
-	}
-
-	body, readErr := io.ReadAll(resp.Body)
-	_ = resp.Body.Close()
-	if readErr != nil {
-		s.log.WarnContext(
-			ctx,
-			"adapter.anthropic.native_collect_read_failed",
-			"concern",
-			"adapter.providers.anthropic.request",
-			"request_id",
-			prepared.RequestID,
-			"err",
-			readErr,
-		)
-
-		return fmt.Errorf("read native anthropic collect response: %w", readErr)
-	}
-
-	return writer.capture(resp.Header.Clone(), body)
-}
-
-func (s *Server) executeAnthropicPreparedStreamNative(
-	ctx context.Context,
-	prepared anthropic.PreparedRequest,
-	writer *nativeAnthropicStreamWriter,
-) (adapterprovider.Result, error) {
-	resp, err := s.anthr.Do(ctx, prepared.Request)
-	if err != nil {
-		s.log.WarnContext(
-			ctx,
-			"adapter.anthropic.native_stream_request_failed",
-			"concern",
-			"adapter.providers.anthropic.request",
-			"request_id",
-			prepared.RequestID,
-			"err",
-			err,
-		)
-
-		return adapterprovider.Result{}, fmt.Errorf(
-			"execute native anthropic stream request: %w",
-			err,
-		)
-	}
-
-	defer func() { _ = resp.Body.Close() }()
-	if err := writer.relay(resp); err != nil {
-		s.log.WarnContext(
-			ctx,
-			"adapter.anthropic.native_stream_relay_failed",
-			"concern",
-			"adapter.providers.anthropic.request",
-			"request_id",
-			prepared.RequestID,
-			"err",
-			err,
-		)
-
-		return adapterprovider.Result{}, fmt.Errorf(
-			"relay native anthropic stream response: %w",
-			err,
-		)
-	}
-
-	return adapterprovider.Result{
-		Usage: emptyAnthropicOpenAIUsage(),
-
-		FinalResponse:              nil,
-		FinishReason:               "",
-		SystemFingerprint:          "",
-		ReasoningSignaled:          false,
-		ReasoningVisible:           false,
-		ReasoningSummary:           "",
-		DerivedCacheCreationTokens: 0,
-		UpstreamResponseID:         "",
-		ToolCallCount:              0,
-		ToolCallNames:              nil,
-		HasSubagentToolCall:        false,
-		UsageNoticeWindows:         nil,
-		UsageNotices:               nil,
-	}, nil
-}
-
 // anthropicOverloadedStatus is Anthropic's non-standard HTTP status for
 // server-side capacity shedding. The same condition arrives on a 200
 // stream as an SSE `event: error` frame with error.type
@@ -766,7 +556,7 @@ func anthropicProviderAdapterError(err error) *adapterError {
 	var authErr *anthropic.AuthCredentialError
 	if errors.As(err, &authErr) {
 		aerr := newAdapterError(adapterErrorUpstreamAuthFailed, authErr.Error())
-		aerr.Provider = "anthropic"
+		aerr.Provider = BackendAnthropic.String()
 		aerr.Cause = err
 
 		return aerr

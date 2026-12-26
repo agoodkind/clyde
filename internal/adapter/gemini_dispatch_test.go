@@ -677,8 +677,8 @@ func TestAntigravityCLITransportRegistrationAndCrashErrorMapping(t *testing.T) {
 		t.Fatalf("New with CLI transport: %v", err)
 	}
 
-	if _, err := srv.cliDrivers.Capabilities(adapterresolver.ProviderAntigravity); err != nil {
-		t.Fatalf("expected Antigravity CLI driver registered: %v", err)
+	if srv.cliCapabilitiesFor(adapterresolver.ProviderAntigravity) == nil {
+		t.Fatal("missing Antigravity CLI capabilities")
 	}
 
 	const body = `{"model":"gemini-fixture","messages":[{"role":"user","content":"hello"}]}`

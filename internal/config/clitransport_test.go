@@ -6,6 +6,47 @@ import (
 	"time"
 )
 
+func TestCodexTransport(t *testing.T) {
+	t.Parallel()
+
+	var defaults AdapterCodex
+	if defaults.ResolvedTransport() != AdapterTransportUpstream {
+		t.Fatal("Codex must use upstream by default")
+	}
+
+	dir := t.TempDir()
+	writeModelConfig(
+		t,
+		dir,
+		`
+[adapter.codex]
+enabled = true
+transport = "CLI"
+[adapter.codex.cli]
+binary = "local-codex"
+max_workers = 2
+turn_timeout = "25s"
+`,
+	)
+	cfg, err := loadConfig(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	got := cfg.Adapter.Codex
+	if got.ResolvedTransport() != AdapterTransportCLI || got.CLI.Binary != "local-codex" ||
+		got.CLI.ResolvedMaxWorkers() != 2 || got.CLI.ResolvedTurnTimeout() != 25*time.Second {
+		t.Fatal("Codex did not use the configured CLI worker settings")
+	}
+
+	invalid := t.TempDir()
+	writeModelConfig(t, invalid, "[adapter.codex]\ntransport = \"unknown\"")
+	if _, err := loadConfig(invalid); err == nil ||
+		!strings.Contains(err.Error(), "adapter.codex.transport") {
+		t.Fatalf("expected a Codex transport configuration error, got %v", err)
+	}
+}
+
 func TestLoadAntigravityCLITransportConfig(t *testing.T) {
 	t.Parallel()
 
@@ -20,7 +61,6 @@ binary = "/usr/local/bin/agy"
 args = ["--disable-telemetry"]
 app_data_dir = "/tmp/agy-profile-1"
 turn_timeout = "45s"
-tool_wait_timeout = "2m"
 max_workers = 2
 `
 	writeModelConfig(t, dir, raw)
@@ -43,10 +83,6 @@ max_workers = 2
 		t.Fatalf("ResolvedTurnTimeout = %v, want 45s", got.CLI.ResolvedTurnTimeout())
 	}
 
-	if got.CLI.ResolvedToolWaitTimeout() != 2*time.Minute {
-		t.Fatalf("ResolvedToolWaitTimeout = %v, want 2m", got.CLI.ResolvedToolWaitTimeout())
-	}
-
 	if got.CLI.ResolvedMaxWorkers() != 2 {
 		t.Fatalf("ResolvedMaxWorkers = %d, want 2", got.CLI.ResolvedMaxWorkers())
 	}
@@ -66,10 +102,6 @@ func TestLoadAntigravityCLITransportDefaultsAndValidation(t *testing.T) {
 
 	if defaults.ResolvedTurnTimeout() != 120*time.Second {
 		t.Fatalf("default turn timeout = %v, want 120s", defaults.ResolvedTurnTimeout())
-	}
-
-	if defaults.ResolvedToolWaitTimeout() != 5*time.Minute {
-		t.Fatalf("default tool wait timeout = %v, want 5m", defaults.ResolvedToolWaitTimeout())
 	}
 
 	if defaults.ResolvedMaxWorkers() != 1 {

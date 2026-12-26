@@ -30,7 +30,6 @@ import (
 	"goodkind.io/clyde/internal/reorientinject"
 	"goodkind.io/clyde/internal/reorienttag"
 	"goodkind.io/clyde/internal/tokencount"
-	"goodkind.io/gklog/correlation"
 )
 
 // nativeCodexSplitter is the production splitter the daemon builds for the
@@ -46,29 +45,6 @@ func nativeCodexSplitter(budget int) adaptercodex.CompactionSplitter {
 			tokencount.Settings{},
 		),
 	})
-}
-
-func TestNativeCodexResponsesRequestCarriesIngressCorrelation(t *testing.T) {
-	correlationContext := correlation.Context{
-		TraceID:            "0123456789abcdef0123456789abcdef",
-		SpanID:             "0123456789abcdef",
-		ParentSpanID:       "fedcba9876543210",
-		RequestID:          "req-native",
-		IdentityAttributes: nil,
-	}
-	raw, model, native := nativeCodexResponsesRequest(
-		[]byte(`{"model":"gpt-native","input":"native"}`),
-		[]byte(`{"model":"gpt-native","input":"native"}`),
-		http.Header{
-			http.CanonicalHeaderKey(adaptercodex.CodexTurnMetadataHeader): {nativeTurnMetadata(t)},
-		},
-		correlationContext,
-	)
-	if !native || model != "gpt-native" || raw.RequestID != "req-native" ||
-		raw.Correlation.TraceID != correlationContext.TraceID ||
-		raw.Correlation.SpanID != correlationContext.SpanID {
-		t.Fatalf("native=%t model=%q raw=%+v", native, model, raw)
-	}
 }
 
 func TestNativeCodexResponsesPreservesRawRequestAndResponse(t *testing.T) {
@@ -317,7 +293,7 @@ func TestNativeCodexResponsesZstdCompactionPassesThroughOversizedWireResponse(t 
 		},
 		Body: io.NopCloser(bytes.NewReader(wireBody)),
 	}
-	transformed := transformNativeCodexCompactionResponse(response, transformer, false)
+	transformed := adapteropenai.TransformResponse(response, transformer, false)
 	got, err := io.ReadAll(transformed.Body)
 	if err != nil {
 		t.Fatalf("read preserved wire response: %v", err)
@@ -349,7 +325,7 @@ func TestNativeCodexResponsesZstdCompactionPassesThroughOversizedDecodedResponse
 		},
 		Body: io.NopCloser(bytes.NewReader(wireBody)),
 	}
-	transformed := transformNativeCodexCompactionResponse(response, transformer, false)
+	transformed := adapteropenai.TransformResponse(response, transformer, false)
 	got, err := io.ReadAll(transformed.Body)
 	if err != nil {
 		t.Fatalf("read preserved decoded-limit response: %v", err)
@@ -375,7 +351,7 @@ func TestNativeCodexResponsesZstdCompactionPreservesUndecodableStreamingResponse
 		},
 		Body: io.NopCloser(bytes.NewReader(wireBody)),
 	}
-	transformed := transformNativeCodexCompactionResponse(response, transformer, true)
+	transformed := adapteropenai.TransformResponse(response, transformer, true)
 	got, err := io.ReadAll(transformed.Body)
 	if err != nil {
 		t.Fatalf("read preserved malformed stream: %v", err)
@@ -507,7 +483,7 @@ func TestNativeCodexResponsesZstdCompactionBoundsStreamingDecoderMemory(t *testi
 		},
 		Body: io.NopCloser(bytes.NewReader(wireBody)),
 	}
-	transformed := transformNativeCodexCompactionResponse(response, transformer, true)
+	transformed := adapteropenai.TransformResponse(response, transformer, true)
 	got, readErr := io.ReadAll(transformed.Body)
 	if readErr != nil {
 		t.Fatalf("read preserved oversized-window stream: %v", readErr)
@@ -1918,53 +1894,6 @@ func TestNativeCodexResponsesCompactionV2RecoveryServerFailsOpenForNonregularAnd
 			}
 		},
 	)
-}
-
-func TestNativeCodexResponsesCompactionV2RecoveryReleasesWhenProviderMissing(t *testing.T) {
-	registry := adaptercodex.NewRawResponsesCompactionV2Registry(nil)
-	if !registry.Arm(
-		"native-session",
-		"cipher",
-		reorienttag.WrapInjection("recovered transcript", ""),
-	) {
-		t.Fatal("arm registry")
-	}
-
-	body := []byte(
-		`{"model":"gpt-native","input":[{"type":"compaction","encrypted_content":"cipher"}]}`,
-	)
-	raw := adaptercodex.RawResponsesRequest{
-		Body: body,
-		Header: http.Header{
-			adaptercodex.CodexTurnMetadataHeader: {nativeFinalAnswerTurnMetadata()},
-		},
-	}
-	transformed, _, _, recovery := prepareNativeCodexResponsesCompaction(raw, body, nil, registry)
-	if recovery == nil {
-		t.Fatal("missing recovery")
-	}
-
-	srv := &Server{compactionV2: registry}
-	request := httptest.NewRequest(http.MethodPost, "/v1/responses", bytes.NewReader(body))
-	recorder := httptest.NewRecorder()
-	srv.dispatchNativeCodexResponses(
-		recorder,
-		request,
-		"request",
-		transformed,
-		adapterresolver.ResolvedRequest{},
-		nil,
-		nil,
-		recovery,
-	)
-	if recorder.Code != http.StatusBadRequest {
-		t.Fatalf("status=%d", recorder.Code)
-	}
-
-	_, nextRecovery, changed := adaptercodex.InjectRawResponsesCompactionV2Recovery(raw, registry)
-	if !changed || nextRecovery == nil {
-		t.Fatal("missing provider left recovery leased")
-	}
 }
 
 func TestNativeCodexResponsesCompactionV2OpenDoesNotCompleteOrMutateRecovery(t *testing.T) {

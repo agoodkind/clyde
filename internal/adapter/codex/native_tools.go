@@ -27,7 +27,7 @@ func FunctionToolSpec(
 		spec.Description = desc
 	}
 
-	if len(parameters) > 0 && string(parameters) != "null" {
+	if len(parameters) > 0 && string(parameters) != jsonNullLiteral {
 		// Validate the parameters value parses as JSON; preserve the
 		// caller's raw bytes so the spec round-trips byte-identically.
 		var sink json.RawMessage

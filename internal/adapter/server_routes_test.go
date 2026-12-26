@@ -337,7 +337,7 @@ func TestAnthropicMessagesRouteUsesNativeIngress(t *testing.T) {
 		t.Fatalf("new server: %v", err)
 	}
 
-	srv.anthropicProvider = anthropic.NewProvider(
+	backend := anthropic.NewProvider(
 		adapterprovider.Deps{},
 		anthropic.ProviderOptions{
 			ExecutePrepared: func(
@@ -379,6 +379,7 @@ func TestAnthropicMessagesRouteUsesNativeIngress(t *testing.T) {
 			},
 		},
 	)
+	srv.providerRegistry.Register(backend)
 
 	req := httptest.NewRequest(
 		http.MethodPost,
@@ -426,7 +427,7 @@ func TestAnthropicMessagesRoutePreservesNativeClaudeModelID(t *testing.T) {
 		t.Fatalf("new server: %v", err)
 	}
 
-	srv.anthropicProvider = anthropic.NewProvider(
+	backend := anthropic.NewProvider(
 		adapterprovider.Deps{},
 		anthropic.ProviderOptions{
 			ExecutePrepared: func(
@@ -464,6 +465,7 @@ func TestAnthropicMessagesRoutePreservesNativeClaudeModelID(t *testing.T) {
 			},
 		},
 	)
+	srv.providerRegistry.Register(backend)
 
 	req := httptest.NewRequest(
 		http.MethodPost,
@@ -494,7 +496,7 @@ func TestAnthropicMessagesRoutePreservesSSEFramesWithClaudeBetaQuery(t *testing.
 		t.Fatalf("new server: %v", err)
 	}
 
-	srv.anthropicProvider = anthropic.NewProvider(
+	backend := anthropic.NewProvider(
 		adapterprovider.Deps{},
 		anthropic.ProviderOptions{
 			ExecutePrepared: func(
@@ -535,6 +537,7 @@ func TestAnthropicMessagesRoutePreservesSSEFramesWithClaudeBetaQuery(t *testing.
 			},
 		},
 	)
+	srv.providerRegistry.Register(backend)
 
 	req := httptest.NewRequest(
 		http.MethodPost,

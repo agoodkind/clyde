@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"goodkind.io/clyde/internal/adapter/anthropic"
+	anthropicbackend "goodkind.io/clyde/internal/adapter/anthropic/backend"
 	"goodkind.io/clyde/internal/adapter/clitransport"
 	adaptercodex "goodkind.io/clyde/internal/adapter/codex"
 	adaptercompat "goodkind.io/clyde/internal/adapter/compat"
@@ -83,24 +84,22 @@ type Server struct {
 	// (Anthropic Messages HTTP, Codex Responses websocket, retry
 	// attempts) so Shutdown can drain or force-close them under the
 	// reload deadline.
-	egressRegistry       *livetrack.Registry[EgressMeta]
-	sem                  chan struct{}
-	token                string
-	mux                  *http.ServeMux
-	httpSrvMu            sync.RWMutex
-	httpSrv              *http.Server
-	requests             *livetrack.Registry[IngressMeta]
-	anthr                *anthropic.Client
-	httpClient           *http.Client
-	ctxUsage             *contextUsageTracker
-	usageNoticeGate      *adapterruntime.UsageNoticeGate
-	providerRegistry     *adapterprovider.Registry
-	cliGroup             *livetrack.Group
-	cliSupervisor        *clitransport.Supervisor
-	cliDrivers           *clitransport.Registry
-	codexProvider        *adaptercodex.Provider
-	anthropicProvider    *anthropic.Provider
-	antigravityProvider  adapterprovider.Provider
+	egressRegistry   *livetrack.Registry[EgressMeta]
+	sem              chan struct{}
+	token            string
+	mux              *http.ServeMux
+	httpSrvMu        sync.RWMutex
+	httpSrv          *http.Server
+	requests         *livetrack.Registry[IngressMeta]
+	anthr            *anthropic.Client
+	messages         nativeMessages
+	httpClient       *http.Client
+	ctxUsage         *contextUsageTracker
+	usageNoticeGate  *adapterruntime.UsageNoticeGate
+	providerRegistry *adapterprovider.Registry
+	cliGroup         *livetrack.Group
+	cliSupervisor    *clitransport.Supervisor
+
 	errorRenderers       map[adapterRouteFamily]errcontract.ErrorRenderer
 	streamErrorRenderers map[adapterRouteFamily]errcontract.StreamErrorRenderer
 	// ingress is this Server's own ingress contract. It owns a
@@ -188,18 +187,16 @@ func New(
 		httpSrv:        nil,
 		requests:       newAdapterIngressRegistry(group, adapterLog),
 		anthr:          nil,
+		messages:       nil,
 		httpClient: &http.Client{
 			Timeout: 120 * time.Second,
 		},
-		ctxUsage:             newContextUsageTracker(),
-		usageNoticeGate:      adapterruntime.NewUsageNoticeGateWithLogger(log),
-		providerRegistry:     nil,
-		cliGroup:             group,
-		cliSupervisor:        clitransport.NewSupervisor(group, adapterLog),
-		cliDrivers:           clitransport.NewRegistry(),
-		codexProvider:        nil,
-		anthropicProvider:    nil,
-		antigravityProvider:  nil,
+		ctxUsage:         newContextUsageTracker(),
+		usageNoticeGate:  adapterruntime.NewUsageNoticeGateWithLogger(log),
+		providerRegistry: adapterprovider.NewRegistry(),
+		cliGroup:         group,
+		cliSupervisor:    clitransport.NewSupervisor(group, adapterLog),
+
 		errorRenderers:       defaultBoundaryRegistry.snapshotRenderers(),
 		streamErrorRenderers: defaultBoundaryRegistry.snapshotStreamErrorRenderers(),
 		ingress:              newServerIngress(),
@@ -207,7 +204,6 @@ func New(
 		compactionV2:         adaptercodex.NewRawResponsesCompactionV2Registry(nil),
 	}
 	s.setConfigRegistry(registry)
-	s.providerRegistry = adapterprovider.NewRegistry()
 	policies, err := resolveAdapterLogPolicies(ctx, log, logging)
 	if err != nil {
 		return nil, err
@@ -337,46 +333,16 @@ func (s *Server) registerProviders(
 	wsReg *livetrack.Registry[adaptercodex.WsSessionMeta],
 	policies logpolicy.PolicySet,
 ) error {
-	if cfg.Codex.Enabled {
-		codexAuth := deps.authForProvider(adapterresolver.ProviderCodex)
-		if codexAuth == nil {
-			codexAuth = adaptercodex.NewAuthManager(
-				cfg.Codex.AuthFile,
-				adaptercodex.AuthManagerOptions{
-					HTTPClient: s.httpClient,
-					Log: slogger.WithConcern(
-						log.With("subcomponent", "codex_auth"),
-						slogger.ConcernAdapterProviderCodex,
-					),
-					Now:        nil,
-					RefreshURL: "",
-				},
-			)
-		}
+	s.messages = anthropicbackend.Messages{
+		Client:      s.httpClient,
+		MessagesURL: cfg.Anthropic.OAuth.MessagesURL,
+		Version:     cfg.Anthropic.OAuth.AnthropicVersion,
+	}
 
-		s.codexProvider = adaptercodex.NewProvider(
-			adapterprovider.Deps{
-				Config: cfg,
-				Auth:   codexAuth,
-				Logger: slogger.WithConcern(
-					log.With("subcomponent", "codex_provider"),
-					slogger.ConcernAdapterProviderCodex,
-				),
-				HTTPClient: s.httpClient,
-				Telemetry:  nil,
-				Now:        nil,
-			},
-			codexProviderOptionsWithRegistry(wsReg, policies, deps.CaptureStore),
-		)
-		s.providerRegistry.Register(s.codexProvider)
-		log.LogAttrs(
-			ctx,
-			slog.LevelInfo,
-			"adapter.provider_registry.registered",
-			slog.String("concern", "adapter.http.ingress"),
-			slog.String("provider", adapterresolver.ProviderCodex.String()),
-			slog.Int("registered_count", len(s.providerRegistry.IDs())),
-		)
+	if cfg.Codex.Enabled {
+		if err := s.registerCodexProvider(ctx, cfg, deps, log, wsReg, policies); err != nil {
+			return err
+		}
 	}
 
 	if cfg.Anthropic.Enabled || cfg.DirectOAuth {
@@ -427,7 +393,13 @@ func (s *Server) registerAnthropicProvider(
 		},
 	)
 	anthropicSidecarRotation := policies.Sinks[logpolicy.SinkAnthropicSidecar].Rotation
-	s.anthropicProvider = anthropic.NewProvider(
+	executor := anthropic.RequestExecutor{
+		Send:      s.anthr.Do,
+		Acquire:   s.acquire,
+		Release:   s.release,
+		Projected: s.executeAnthropicPreparedRequest,
+	}
+	backend := anthropic.NewProvider(
 		adapterprovider.Deps{
 			Config: cfg,
 			Auth:   claudeAuth,
@@ -442,7 +414,7 @@ func (s *Server) registerAnthropicProvider(
 		anthropic.ProviderOptions{
 			CaptureStore:    deps.CaptureStore,
 			Prepare:         s.prepareAnthropicProviderRequest,
-			ExecutePrepared: s.executeAnthropicPreparedRequest,
+			ExecutePrepared: executor.Execute,
 			FileLog: anthropic.FileLogRotationConfig{
 				MaxSizeMB:  anthropicSidecarRotation.MaxSizeMB,
 				MaxBackups: anthropicSidecarRotation.MaxBackups,
@@ -451,14 +423,14 @@ func (s *Server) registerAnthropicProvider(
 			},
 		},
 	)
-	s.providerRegistry.Register(s.anthropicProvider)
-	s.log.LogAttrs(
+	s.registerBackend(
 		ctx,
-		slog.LevelInfo,
-		"adapter.provider_registry.registered",
-		slog.String("concern", "adapter.http.ingress"),
-		slog.String("provider", adapterresolver.ProviderAnthropic.String()),
-		slog.Int("registered_count", len(s.providerRegistry.IDs())),
+		backend,
+		providerDispatch{
+			chat:     s.dispatchAnthropicProvider,
+			classify: anthropicProviderAdapterError,
+			path:     "oauth",
+		},
 	)
 	s.log.LogAttrs(
 		ctx,
@@ -468,28 +440,7 @@ func (s *Server) registerAnthropicProvider(
 		slog.Int("max_concurrent", maxConcurrent),
 	)
 
-	modelLister, err := anthropic.NewModelLister(
-		s.anthr,
-		s.httpClient,
-		cfg.Anthropic.OAuth.AnthropicBeta,
-	)
-	if err != nil {
-		s.log.WarnContext(
-			ctx,
-			"adapter.models.discovery_unavailable",
-			"concern",
-			slogger.ConcernAdapterModelsCatalog,
-			"provider",
-			adapterresolver.ProviderAnthropic.String(),
-			"err",
-			err,
-		)
-
-		return
-	}
-
-	s.catalog.lister = modelLister
-	s.catalog.provider = adapterresolver.ProviderAnthropic.String()
+	s.registerAnthropicModelLister(ctx)
 }
 
 // codexProviderOptionsWithRegistry builds the codex provider's startup
@@ -628,26 +579,147 @@ func (s *Server) release() {
 	}
 }
 
-func (s *Server) cliCapabilitiesFor(
-	provider adapterresolver.ProviderID,
-) *adaptercompat.CLICapabilities {
-	if s == nil || s.cliDrivers == nil {
+func (s *Server) registerAnthropicModelLister(ctx context.Context) {
+	modelLister, err := anthropic.NewModelLister(
+		s.anthr,
+		s.httpClient,
+		s.cfg.Anthropic.OAuth.AnthropicBeta,
+	)
+	if err != nil {
+		s.log.WarnContext(
+			ctx,
+			"adapter.models.discovery_unavailable",
+			"concern",
+			slogger.ConcernAdapterModelsCatalog,
+			"provider",
+			adapterresolver.ProviderAnthropic.String(),
+			"err",
+			err,
+		)
+
+		return
+	}
+
+	s.catalog.lister = modelLister
+	s.catalog.provider = adapterresolver.ProviderAnthropic.String()
+}
+
+func (s *Server) registerCodexProvider(
+	ctx context.Context,
+	cfg config.AdapterConfig,
+	deps Deps,
+	log *slog.Logger,
+	wsReg *livetrack.Registry[adaptercodex.WsSessionMeta],
+	policies logpolicy.PolicySet,
+) error {
+	codexAuth := deps.authForProvider(adapterresolver.ProviderCodex)
+	if codexAuth == nil {
+		codexAuth = adaptercodex.NewAuthManager(
+			cfg.Codex.AuthFile,
+			adaptercodex.AuthManagerOptions{
+				HTTPClient: s.httpClient,
+				Log: slogger.WithConcern(
+					log.With("subcomponent", "codex_auth"),
+					slogger.ConcernAdapterProviderCodex,
+				),
+				Now:        nil,
+				RefreshURL: "",
+			},
+		)
+	}
+
+	inputs := adapterprovider.Deps{
+		Config: cfg,
+		Auth:   codexAuth,
+		Logger: slogger.WithConcern(
+			log.With("subcomponent", "codex_provider"),
+			slogger.ConcernAdapterProviderCodex,
+		),
+		HTTPClient: s.httpClient,
+		Telemetry:  nil,
+		Now:        nil,
+	}
+	dispatch := providerDispatch{
+		chat:     s.dispatchCodexProvider,
+		classify: codexProviderAdapterError,
+		path:     "direct",
+	}
+	if cfg.Codex.ResolvedTransport() == config.AdapterTransportCLI {
+		driver, err := adaptercodex.NewCLIDriver(inputs, s.cliSupervisor, s.cliGroup)
+		if err != nil {
+			s.log.WarnContext(ctx, "adapter.codex.cli_register_failed", "err", err)
+			return fmt.Errorf("register Codex CLI driver: %w", err)
+		}
+
+		s.registerBackend(ctx, driver, dispatch)
+
 		return nil
 	}
 
-	caps, err := s.cliDrivers.Capabilities(provider)
+	backend := &adaptercodex.TrackedProvider{
+		Provider: adaptercodex.NewProvider(
+			inputs,
+			codexProviderOptionsWithRegistry(wsReg, policies, deps.CaptureStore),
+		),
+		Track:       s.codexEgressContext,
+		TrackNative: s.codexRawResponsesEgressContext,
+		Splitter:    func() adaptercodex.CompactionSplitter { return s.deps.RawResponsesCompaction },
+		Recovery:    s.compactionV2,
+	}
+	s.registerBackend(ctx, backend, dispatch)
+
+	return nil
+}
+
+func (s *Server) registerBackend(
+	ctx context.Context,
+	backend adapterprovider.Provider,
+	dispatch providerDispatch,
+) {
+	transport := config.AdapterTransportUpstream
+	if driver, ok := backend.(clitransport.Driver); ok {
+		transport = config.AdapterTransportCLI
+		dispatch.path = string(transport)
+		s.cliGroup.AddHookBefore(
+			livetrack.PhaseWorkers,
+			"adapter.cli."+driver.ID().String(),
+			driver.Close,
+		)
+	}
+
+	s.providerRegistry.RegisterRoute(backend, dispatch)
+	s.log.InfoContext(
+		ctx,
+		"adapter.provider_registry.registered",
+		"provider",
+		backend.ID().String(),
+		"transport",
+		string(transport),
+		"registered_count",
+		len(s.providerRegistry.IDs()),
+	)
+}
+
+func (s *Server) cliCapabilitiesFor(
+	provider adapterresolver.ProviderID,
+) *adaptercompat.CLICapabilities {
+	if s == nil || s.providerRegistry == nil {
+		return nil
+	}
+
+	backend, err := s.providerRegistry.Lookup(provider)
 	if err != nil {
 		return nil
 	}
 
-	return &adaptercompat.CLICapabilities{
-		SupportsTemperature:     caps.SupportsTemperature,
-		SupportsTopP:            caps.SupportsTopP,
-		SupportsMaxOutputTokens: caps.SupportsMaxOutputTokens,
-		SupportsStopSequences:   caps.SupportsStopSequences,
-		SupportsResponseFormat:  caps.SupportsResponseFormat,
-		SupportsToolChoice:      caps.SupportsToolChoice,
+	driver, ok := backend.(clitransport.Driver)
+	if !ok {
+		return nil
 	}
+
+	caps := driver.Capabilities()
+
+	return &caps
 }
 
 var idLock sync.Mutex

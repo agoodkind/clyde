@@ -253,10 +253,7 @@ func TestResponsesCodexAutoToolChoiceDoesNotWarn(t *testing.T) {
 func TestResponsesPreparationFailurePrecedesStreamingHeadersAndFrames(t *testing.T) {
 	fakes := newRoutingFakeEndpoints(t)
 	srv := newRoutingIntegrationServer(t, fakes)
-	// Responses dispatch must use the concrete provider retained by Server,
-	// not the generic registry entry. Removing this preparation dependency
-	// leaves the registry intact and distinguishes the two boundaries.
-	srv.codexProvider = nil
+	srv.providerRegistry.Register(&failingPreparation{})
 	openAIURL, cursorURL := startRoutingListeners(t, srv)
 
 	for _, listener := range []struct {
@@ -379,7 +376,7 @@ func TestResponsesProjectionPreservesAnthropicOutputCapSpellings(t *testing.T) {
 		t.Fatalf("UnmarshalResponsesRequest: %v", err)
 	}
 
-	projected, _, projectionErr := responsesRequestToChatRequest(request)
+	projected, _, projectionErr := projectResponsesRequest(request, nil)
 	if projectionErr != nil {
 		t.Fatalf("responsesRequestToChatRequest: %v", projectionErr)
 	}
@@ -403,7 +400,7 @@ func TestResponsesProjectionPreservesAnthropicOutputCapSpellings(t *testing.T) {
 		t.Fatalf("UnmarshalResponsesRequest omitted: %v", err)
 	}
 
-	omittedProjection, _, omittedErr := responsesRequestToChatRequest(omitted)
+	omittedProjection, _, omittedErr := projectResponsesRequest(omitted, nil)
 	if omittedErr != nil {
 		t.Fatalf("responsesRequestToChatRequest omitted: %v", omittedErr)
 	}

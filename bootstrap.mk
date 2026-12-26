@@ -27,19 +27,8 @@ GO_MK_BOOTSTRAP_URL := $(GO_MK_BOOTSTRAP_BASE_URL)/$(GO_MK_API_REPO)/$(GO_MK_API
 # It never removes an existing helper, so a warm checkout stays usable when the
 # network is gone, and only a cold offline start fails here.
 #
-# This is a consumer-committed fetch, so it cannot be hardened later the way
-# a fetched file can: any future change here needs another consumer PR, which
-# is exactly the round this task exists to end. The curl flags below give it
-# the same treatment provision() in go-mk-bootstrap.sh got. --speed-limit/
-# --speed-time abort a stalled connection by lack of progress rather than
-# elapsed time (a stall dies in ~3s instead of riding --max-time out), and
-# --retry-max-time caps the retry cascade at two attempts instead of leaving
-# it unbounded (curl treats a speed-limit or max-time abort as a retriable
-# transient error, so uncapped retries would cost roughly 4x --max-time).
-# --connect-timeout is 5, not tighter, for the same reason provision()'s is:
-# connect time (DNS, TCP, TLS setup) has nothing to do with stall detection,
-# and this is the very first network call a cold consumer makes, so it must
-# not fail a slow-but-working link before retrying has a chance to help.
+# A cold checkout must download the helper before make can run any target.
+# Use the download limits from agoodkind/go-makefile#307 and report curl errors.
 define _go_mk_get_bootstrap
 	if [ -n "$(GO_MK_DEV_DIR)" ] && [ -f "$(GO_MK_DEV_DIR)/scripts/go-mk-bootstrap.sh" ]; then \
 		mkdir -p .make/scripts; \
@@ -57,9 +46,9 @@ define _go_mk_get_bootstrap
 		mkdir -p .make/scripts; \
 		tmp=$$(mktemp "$(GO_MK_BOOTSTRAP).tmp.XXXXXX") || exit 1; \
 		if curl -fsSL --connect-timeout 5 --max-time 15 \
-			--speed-limit 1024 --speed-time 3 \
-			--retry 3 --retry-delay 2 --retry-max-time 4 \
-			"$(GO_MK_BOOTSTRAP_URL)" -o "$$tmp" 2>/dev/null && [ -s "$$tmp" ]; then \
+			--speed-limit 1024 --speed-time 10 \
+			--retry 3 --retry-delay 2 --retry-max-time 30 \
+			"$(GO_MK_BOOTSTRAP_URL)" -o "$$tmp" && [ -s "$$tmp" ]; then \
 			mv "$$tmp" "$(GO_MK_BOOTSTRAP)"; \
 		else \
 			rm -f "$$tmp"; \

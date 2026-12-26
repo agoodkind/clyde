@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"math"
+	"net/http"
 	"strconv"
 
 	adapteranthropic "goodkind.io/clyde/internal/adapter/anthropic"
@@ -52,8 +53,59 @@ func init() {
 	antigravity.RegisterBackendFacet(defaultBackendFacetRegistry)
 }
 
+type providerDispatch struct {
+	chat func(
+		http.ResponseWriter,
+		*http.Request,
+		adapterprovider.Provider,
+		string,
+		adapterresolver.ResolvedRequest,
+	)
+	classify func(error) *adapterError
+	path     string
+}
+
+func (d providerDispatch) ProviderPath() string { return d.path }
+
+type providerExecution func(
+	context.Context,
+	adapterresolver.ResolvedRequest,
+	adapterprovider.Provider,
+	adapterprovider.EventWriter,
+) (adapterprovider.Result, error)
+
+// The direct transport uses account failover and tool signatures.
+type antigravityBackend struct {
+	*antigravity.Provider
+
+	run    providerExecution
+	replay providerExecution
+}
+
+func (b *antigravityBackend) Execute(
+	ctx context.Context,
+	req adapterresolver.ResolvedRequest,
+	writer adapterprovider.EventWriter,
+) (adapterprovider.Result, error) {
+	return b.run(ctx, req, b.Provider, writer)
+}
+
+func (b *antigravityBackend) ExecuteWithReplay(
+	ctx context.Context,
+	req adapterresolver.ResolvedRequest,
+	writer adapterprovider.EventWriter,
+) (adapterprovider.Result, error) {
+	return b.replay(ctx, req, b, writer)
+}
+
 func (s *Server) registerAntigravityProvider(ctx context.Context) error {
 	logger := slogger.WithConcern(s.log, slogger.ConcernAdapterProviderAntigravity)
+	dispatch := providerDispatch{
+		chat:     s.dispatchAntigravityProvider,
+		classify: antigravityProviderAdapterError,
+		path:     "oauth",
+	}
+
 	if s.cfg.Antigravity.ResolvedTransport() == config.AdapterTransportCLI {
 		driver, err := antigravitycli.NewDriver(antigravitycli.DriverDeps{
 			Config:      s.cfg.Antigravity,
@@ -68,17 +120,7 @@ func (s *Server) registerAntigravityProvider(ctx context.Context) error {
 			return fmt.Errorf("register Antigravity CLI driver: %w", err)
 		}
 
-		s.cliDrivers.Register(driver)
-		s.antigravityProvider = driver
-		s.providerRegistry.Register(driver)
-		s.log.InfoContext(
-			ctx,
-			"adapter.provider_registry.registered",
-			"provider",
-			driver.ID().String(),
-			"transport",
-			string(config.AdapterTransportCLI),
-		)
+		s.registerBackend(ctx, driver, dispatch)
 
 		return nil
 	}
@@ -101,14 +143,12 @@ func (s *Server) registerAntigravityProvider(ctx context.Context) error {
 		return fmt.Errorf("register Antigravity provider: %w", err)
 	}
 
-	s.antigravityProvider = backend
-	s.providerRegistry.Register(backend)
-	s.log.InfoContext(
-		ctx,
-		"adapter.provider_registry.registered",
-		"provider",
-		backend.ID().String(),
-	)
+	registered := &antigravityBackend{
+		Provider: backend,
+		run:      s.trackedHTTPExecution(s.cfg.Antigravity.ResolvedBaseURL(), dispatch.classify),
+		replay:   s.executeResponsesWithReplay,
+	}
+	s.registerBackend(ctx, registered, dispatch)
 
 	return nil
 }

@@ -12,6 +12,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -25,23 +26,17 @@ const (
 	mcpServerName           = "clyde-tool-bridge"
 	mcpServerVersion        = "1.0.0"
 	mcpPath                 = "/mcp"
-	mcpContentTypeText      = "text"
+	bridgeCallsBufferSize   = 32
 	maxMCPRequestBodyBytes  = 16 * 1024 * 1024
 	bridgeCloseGrace        = 2 * time.Second
 	bridgeReadHeaderTimeout = 10 * time.Second
 	bridgeTokenBytes        = 32
 	bridgeCallIDBytes       = 12
-	bridgeCallsBufferSize   = 32
 	bridgeComponent         = "adapter.clitransport.bridge"
 	bridgeSessionKind       = "adapter.cli.mcp_bridge"
-	defaultBridgeWait       = 5 * time.Minute
 )
 
-var (
-	errBridgeClosed      = errors.New("clitransport: tool bridge closed")
-	errBridgeWaitTimeout = errors.New("clitransport: tool result wait timed out")
-	errBridgePanic       = errors.New("clitransport: tool bridge goroutine panic")
-)
+var errBridgePanic = errors.New("clitransport: tool bridge goroutine panic")
 
 // BridgeMeta records livetrack metadata for one loopback HTTP MCP server.
 type BridgeMeta struct {
@@ -69,32 +64,6 @@ const (
 	mcpMethodToolsList                mcpMethod = "tools/list"
 	mcpMethodToolsCall                mcpMethod = "tools/call"
 )
-
-// BridgedToolCall describes one tool invocation received from a provider CLI.
-type BridgedToolCall struct {
-	ID        string
-	Name      string
-	Arguments json.RawMessage
-}
-
-type mcpRequest struct {
-	JSONRPC string          `json:"jsonrpc"`
-	ID      json.RawMessage `json:"id,omitempty"`
-	Method  string          `json:"method"`
-	Params  json.RawMessage `json:"params,omitempty"`
-}
-
-type mcpResponse struct {
-	JSONRPC string          `json:"jsonrpc"`
-	ID      json.RawMessage `json:"id,omitempty"`
-	Result  json.RawMessage `json:"result,omitempty"`
-	Error   *mcpRPCError    `json:"error,omitempty"`
-}
-
-type mcpRPCError struct {
-	Code    int    `json:"code"`
-	Message string `json:"message"`
-}
 
 type mcpInitializeResult struct {
 	ProtocolVersion string                `json:"protocolVersion"`
@@ -130,73 +99,33 @@ type mcpCallToolParams struct {
 	Arguments json.RawMessage `json:"arguments,omitempty"`
 }
 
-type mcpTextContent struct {
-	Type string `json:"type"`
-	Text string `json:"text"`
-}
-
-type mcpCallToolResult struct {
-	Content []mcpTextContent `json:"content"`
-	IsError bool             `json:"isError"`
-}
-
-type pendingToolCall struct {
-	call     BridgedToolCall
-	resultCh chan toolCallOutcome
-}
-
-type toolCallOutcome struct {
-	output  string
-	isError bool
-}
-
-// ToolBridge exposes caller-declared OpenAI tools over an ephemeral loopback
-// HTTP MCP server on [::1]:0 and pauses each tool invocation until the caller
-// returns its tool result on the next HTTP turn.
+// ToolBridge reports caller-declared tools for one generation request.
 type ToolBridge struct {
+	calls       chan adapteropenai.ToolCall
 	listener    net.Listener
 	server      *http.Server
 	token       string
 	endpointURL string
 	tools       []mcpToolDefinition
-	waitTimeout time.Duration
 	registry    *livetrack.Registry[BridgeMeta]
 	session     *livetrack.Session[BridgeMeta]
 	log         *slog.Logger
 
-	mu        sync.Mutex
-	closed    bool
-	pending   map[string]*pendingToolCall
-	callsCh   chan BridgedToolCall
 	closeOnce sync.Once
 }
 
 // NewToolBridge starts a loopback HTTP MCP server advertising tools on [::1].
 //
-// The server registers with group so daemon reloads and shutdowns close it.
+// The supervisor tracks the listener until request completion or shutdown.
 //
 // Results:
 //   - bridge: running ToolBridge with EndpointURL and AuthToken ready.
 //   - error: listener bind, token generation, or livetrack registration error.
-func NewToolBridge(
+func (s *Supervisor) NewToolBridge(
 	ctx context.Context,
-	group *livetrack.Group,
 	tools []adapteropenai.Tool,
-	waitTimeout time.Duration,
-	log *slog.Logger,
 ) (*ToolBridge, error) {
-	if waitTimeout <= 0 {
-		waitTimeout = defaultBridgeWait
-	}
-
-	if log == nil {
-		log = slog.Default()
-	}
-
-	if group == nil {
-		group = livetrack.NewGroup(livetrack.GroupOptions{Log: log})
-	}
-
+	log := s.log
 	token, err := randomHexToken(bridgeTokenBytes)
 	if err != nil {
 		log.Warn("clitransport.bridge.token_failed", "err", err)
@@ -212,7 +141,7 @@ func NewToolBridge(
 	}
 
 	defs := buildMCPToolDefinitions(tools)
-	reg := attachBridgeRegistry(group, log)
+	reg := s.bridges
 
 	bridge := &ToolBridge{
 		listener:    listener,
@@ -220,14 +149,10 @@ func NewToolBridge(
 		token:       token,
 		endpointURL: "http://" + listener.Addr().String() + mcpPath,
 		tools:       defs,
-		waitTimeout: waitTimeout,
 		registry:    reg,
 		session:     nil,
 		log:         log,
-		mu:          sync.Mutex{},
-		closed:      false,
-		pending:     make(map[string]*pendingToolCall),
-		callsCh:     make(chan BridgedToolCall, bridgeCallsBufferSize),
+		calls:       make(chan adapteropenai.ToolCall, bridgeCallsBufferSize),
 		closeOnce:   sync.Once{},
 	}
 
@@ -242,6 +167,7 @@ func NewToolBridge(
 		Address:   listener.Addr().String(),
 		ToolCount: len(defs),
 	}
+
 	sess, regErr := reg.Register(ctx, bridgeSessionKind, meta, bridge)
 	if regErr != nil {
 		_ = listener.Close()
@@ -330,83 +256,14 @@ func (b *ToolBridge) EndpointURL() string { return b.endpointURL }
 //   - token: random hex bearer token generated for this bridge instance.
 func (b *ToolBridge) AuthToken() string { return b.token }
 
-// Calls returns the channel that receives each incoming CLI tool invocation.
+// Calls reports tools that the client must run.
 //
-// Callers read from Calls while an ACP turn is active to emit OpenAI deltas.
+// The server waits for the request to end and never runs the tool locally.
 //
-// Results:
-//   - calls: read-only channel of BridgedToolCall events.
-func (b *ToolBridge) Calls() <-chan BridgedToolCall { return b.callsCh }
+//   - A read request includes the tool name, its arguments and a call ID.
+func (b *ToolBridge) Calls() <-chan adapteropenai.ToolCall { return b.calls }
 
-// PendingCount reports how many tool calls are currently parked waiting for
-// caller results.
-//
-// Results:
-//   - count: number of parked tool calls.
-func (b *ToolBridge) PendingCount() int {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-
-	return len(b.pending)
-}
-
-// DeliverToolResults unblocks every parked tool call present in results.
-//
-// Calls whose IDs are not present in results remain parked.
-//
-// Results:
-//   - delivered: number of parked calls resolved from results.
-//   - error: errBridgeClosed when the bridge is already closed.
-func (b *ToolBridge) DeliverToolResults(results map[string]string) (int, error) {
-	b.mu.Lock()
-	if b.closed {
-		b.mu.Unlock()
-
-		return 0, errBridgeClosed
-	}
-
-	delivered := 0
-
-	for callID, output := range results {
-		entry, ok := b.pending[callID]
-		if !ok {
-			continue
-		}
-
-		delete(b.pending, callID)
-		delivered++
-		entry.resultCh <- toolCallOutcome{output: output, isError: false}
-	}
-
-	b.mu.Unlock()
-
-	return delivered, nil
-}
-
-// CancelPending unblocks all parked tool calls with an error message.
-//
-// Callers invoke this when an HTTP turn is cancelled or the session resets.
-//
-// Results:
-//   - none: resolves all parked handlers with isError=true.
-func (b *ToolBridge) CancelPending(reason error) {
-	message := "tool call cancelled"
-	if reason != nil {
-		message = reason.Error()
-	}
-
-	b.mu.Lock()
-	pending := b.pending
-	b.pending = make(map[string]*pendingToolCall)
-	b.mu.Unlock()
-
-	for _, entry := range pending {
-		entry.resultCh <- toolCallOutcome{output: message, isError: true}
-	}
-}
-
-// Close satisfies livetrack.Closer, cancels parked calls, and stops the HTTP
-// listener.
+// Close stops the listener and interrupts all active tool requests.
 //
 // Results:
 //   - error: listener shutdown error, if any.
@@ -417,16 +274,6 @@ func (b *ToolBridge) Close(reason string) error {
 
 	var closeErr error
 	b.closeOnce.Do(func() {
-		b.mu.Lock()
-		b.closed = true
-		pending := b.pending
-		b.pending = make(map[string]*pendingToolCall)
-		b.mu.Unlock()
-
-		for _, entry := range pending {
-			entry.resultCh <- toolCallOutcome{output: errBridgeClosed.Error(), isError: true}
-		}
-
 		closeErr = b.server.Close()
 		if errors.Is(closeErr, http.ErrServerClosed) {
 			closeErr = nil
@@ -458,7 +305,7 @@ func (b *ToolBridge) handleMCP(writer http.ResponseWriter, request *http.Request
 		return
 	}
 
-	var rpc mcpRequest
+	var rpc RPCEnvelope
 	if err := json.Unmarshal(body, &rpc); err != nil {
 		b.log.Warn("clitransport.bridge.invalid_json", "err", err)
 		writeMCPError(writer, nil, -32700, "invalid JSON-RPC payload")
@@ -480,6 +327,7 @@ func (b *ToolBridge) handleMCP(writer http.ResponseWriter, request *http.Request
 				Version: mcpServerVersion,
 			},
 		}
+
 		writeMCPResult(writer, rpc.ID, result)
 	case mcpMethodNotificationsInitialized:
 		writer.WriteHeader(http.StatusNoContent)
@@ -495,11 +343,22 @@ func (b *ToolBridge) handleMCP(writer http.ResponseWriter, request *http.Request
 func (b *ToolBridge) handleToolsCall(
 	writer http.ResponseWriter,
 	request *http.Request,
-	rpc mcpRequest,
+	rpc RPCEnvelope,
 ) {
 	var params mcpCallToolParams
 	if err := json.Unmarshal(rpc.Params, &params); err != nil || params.Name == "" {
 		writeMCPError(writer, rpc.ID, -32602, "invalid tools/call parameters")
+
+		return
+	}
+
+	if !slices.ContainsFunc(
+		b.tools,
+		func(tool mcpToolDefinition) bool {
+			return tool.Name == params.Name
+		},
+	) {
+		writeMCPError(writer, rpc.ID, -32602, "tool was not declared")
 
 		return
 	}
@@ -516,81 +375,20 @@ func (b *ToolBridge) handleToolsCall(
 		return
 	}
 
-	call := BridgedToolCall{
-		ID:        "call_" + callID,
-		Name:      params.Name,
-		Arguments: args,
-	}
-	entry := &pendingToolCall{
-		call:     call,
-		resultCh: make(chan toolCallOutcome, 1),
+	call := adapteropenai.ToolCall{
+		Index:    0,
+		ID:       "call_" + callID,
+		Type:     "function",
+		Function: adapteropenai.ToolCallFunction{Name: params.Name, Arguments: string(args)},
 	}
 
-	b.mu.Lock()
-	if b.closed {
-		b.mu.Unlock()
-		writeMCPToolTextResult(writer, rpc.ID, errBridgeClosed.Error(), true)
-
-		return
-	}
-
-	b.pending[call.ID] = entry
-	b.mu.Unlock()
-
+	// Wait for the driver to close the request. A reply here would let the
+	// worker start another generation before the caller executes the tool.
 	select {
-	case b.callsCh <- call:
+	case b.calls <- call:
+		<-request.Context().Done()
 	case <-request.Context().Done():
-		b.removePending(call.ID)
-		writeMCPToolTextResult(writer, rpc.ID, request.Context().Err().Error(), true)
-
-		return
 	}
-
-	b.waitForToolOutcome(writer, request, rpc.ID, call.ID, entry)
-}
-
-func (b *ToolBridge) waitForToolOutcome(
-	writer http.ResponseWriter,
-	request *http.Request,
-	rpcID json.RawMessage,
-	callID string,
-	entry *pendingToolCall,
-) {
-	timer := time.NewTimer(b.waitTimeout)
-	defer timer.Stop()
-
-	select {
-	case outcome := <-entry.resultCh:
-		writeMCPToolTextResult(writer, rpcID, outcome.output, outcome.isError)
-	case <-timer.C:
-		b.removePending(callID)
-		writeMCPToolTextResult(writer, rpcID, errBridgeWaitTimeout.Error(), true)
-	case <-request.Context().Done():
-		b.removePending(callID)
-		writeMCPToolTextResult(writer, rpcID, request.Context().Err().Error(), true)
-	}
-}
-
-func writeMCPToolTextResult(
-	writer http.ResponseWriter,
-	rpcID json.RawMessage,
-	text string,
-	isError bool,
-) {
-	writeMCPResult(
-		writer,
-		rpcID,
-		mcpCallToolResult{
-			Content: []mcpTextContent{{Type: mcpContentTypeText, Text: text}},
-			IsError: isError,
-		},
-	)
-}
-
-func (b *ToolBridge) removePending(callID string) {
-	b.mu.Lock()
-	delete(b.pending, callID)
-	b.mu.Unlock()
 }
 
 func writeMCPResult(writer http.ResponseWriter, rpcID json.RawMessage, payload mcpMarshaler) {
@@ -601,13 +399,15 @@ func writeMCPResult(writer http.ResponseWriter, rpcID json.RawMessage, payload m
 		return
 	}
 
-	resp := mcpResponse{
-		JSONRPC: "2.0",
-		ID:      rpcID,
-		Result:  encoded,
-		Error:   nil,
-	}
-	raw, err := json.Marshal(resp)
+	var reply RPCEnvelope
+	reply.ID = rpcID
+	reply.Result = encoded
+	writeMCPReply(writer, reply)
+}
+
+func writeMCPReply(writer http.ResponseWriter, reply RPCEnvelope) {
+	reply.JSONRPC = "2.0"
+	raw, err := json.Marshal(reply)
 	if err != nil {
 		writer.WriteHeader(http.StatusInternalServerError)
 
@@ -624,24 +424,12 @@ type mcpMarshaler interface {
 
 func (mcpInitializeResult) mcpResultMarker() {}
 func (mcpListToolsResult) mcpResultMarker()  {}
-func (mcpCallToolResult) mcpResultMarker()   {}
 
 func writeMCPError(writer http.ResponseWriter, rpcID json.RawMessage, code int, message string) {
-	resp := mcpResponse{
-		JSONRPC: "2.0",
-		ID:      rpcID,
-		Result:  nil,
-		Error:   &mcpRPCError{Code: code, Message: message},
-	}
-	raw, err := json.Marshal(resp)
-	if err != nil {
-		writer.WriteHeader(http.StatusInternalServerError)
-
-		return
-	}
-
-	writer.Header().Set("Content-Type", "application/json")
-	_, _ = writer.Write(raw)
+	var reply RPCEnvelope
+	reply.ID = rpcID
+	reply.Error = &RPCError{Code: code, Message: message}
+	writeMCPReply(writer, reply)
 }
 
 func randomHexToken(byteCount int) (string, error) {

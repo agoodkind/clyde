@@ -354,10 +354,11 @@ func TestAdapterAuthErrorEnvelopeFollowsRouteFamily(t *testing.T) {
 func TestAdapterInvalidJSONEnvelopeFollowsRouteFamily(t *testing.T) {
 	t.Parallel()
 	srv, _ := newLoggingServer(t, config.LoggingConfig{})
-	srv.anthropicProvider = anthropic.NewProvider(
+	backend := anthropic.NewProvider(
 		adapterprovider.Deps{},
 		anthropic.ProviderOptions{},
 	)
+	srv.providerRegistry.Register(backend)
 
 	openAIReq := httptest.NewRequest(
 		http.MethodPost,
@@ -416,10 +417,11 @@ func TestAnthropicMessagesModelErrorUsesNativeEnvelope(t *testing.T) {
 			cfg.Codex.Enabled = true
 		},
 	)
-	srv.anthropicProvider = anthropic.NewProvider(
+	backend := anthropic.NewProvider(
 		adapterprovider.Deps{},
 		anthropic.ProviderOptions{},
 	)
+	srv.providerRegistry.Register(backend)
 
 	req := httptest.NewRequest(
 		http.MethodPost,

@@ -5,188 +5,98 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
 
-	"goodkind.io/clyde/internal/adapter/anthropic"
-	adaptercodex "goodkind.io/clyde/internal/adapter/codex"
 	adapterprovider "goodkind.io/clyde/internal/adapter/provider"
 	adapterresolver "goodkind.io/clyde/internal/adapter/resolver"
 )
 
-// preparedResponsesProvider retains provider preparation required before
-// the Responses writer commits headers.
+// preparedResponsesProvider keeps execution independent of provider wire types.
 type preparedResponsesProvider struct {
-	provider    adapterresolver.ProviderID
-	codex       *adaptercodex.PreparedRequest
-	anthropic   *anthropic.PreparedRequest
-	antigravity *adapterresolver.ResolvedRequest
+	provider          adapterresolver.ProviderID
+	path              string
+	beginOnFirstEvent bool
+	run               adapterprovider.Execution
 }
 
-func responsesProviderPath(provider adapterresolver.ProviderID) string {
-	if provider == adapterresolver.ProviderAnthropic ||
-		provider == adapterresolver.ProviderAntigravity {
-		return "oauth"
-	}
-
-	return "direct"
+type replayProvider interface {
+	ExecuteWithReplay(
+		ctx context.Context,
+		req adapterresolver.ResolvedRequest,
+		writer adapterprovider.EventWriter,
+	) (adapterprovider.Result, error)
 }
 
-func responsesProviderContext(
-	ctx context.Context,
-	resolved adapterresolver.ResolvedRequest,
-) context.Context {
-	if resolved.Provider == adapterresolver.ProviderAnthropic {
-		return anthropic.WithRequestID(ctx, resolved.RequestID)
-	}
-
-	return ctx
-}
-
-// prepareResponsesProvider keeps the Responses-only concrete provider switch
-// separate from the generic provider.Provider registry used by Chat ingress.
 func (s *Server) prepareResponsesProvider(
-	ctx context.Context,
-	resolved adapterresolver.ResolvedRequest,
+	request *http.Request,
+	req *adapterresolver.ResolvedRequest,
 ) (preparedResponsesProvider, error) {
-	switch resolved.Provider {
-	case adapterresolver.ProviderCodex:
-		if s.codexProvider == nil {
-			return preparedResponsesProvider{}, s.responsesProviderError(
-				ctx,
-				"prepare",
-				resolved.Provider,
-				adaptercodex.ErrCodexProviderNotConfigured,
-			)
-		}
-
-		prepared, err := s.codexProvider.Prepare(resolved)
-		if err != nil {
-			return preparedResponsesProvider{}, s.responsesProviderError(
-				ctx,
-				"prepare",
-				resolved.Provider,
-				err,
-			)
-		}
-
-		return preparedResponsesProvider{
-			provider:    adapterresolver.ProviderCodex,
-			codex:       &prepared,
-			anthropic:   nil,
-			antigravity: nil,
-		}, nil
-	case adapterresolver.ProviderAnthropic:
-		if s.anthropicProvider == nil {
-			return preparedResponsesProvider{}, fmt.Errorf(
-				"prepare Anthropic Responses request: provider is not configured",
-			)
-		}
-
-		prepared, err := s.anthropicProvider.Prepare(ctx, resolved)
-		if err != nil {
-			return preparedResponsesProvider{}, s.responsesProviderError(
-				ctx,
-				"prepare",
-				resolved.Provider,
-				err,
-			)
-		}
-
-		return preparedResponsesProvider{
-			provider:    adapterresolver.ProviderAnthropic,
-			codex:       nil,
-			anthropic:   &prepared,
-			antigravity: nil,
-		}, nil
-	case adapterresolver.ProviderAntigravity:
-		if s.antigravityProvider == nil {
-			return preparedResponsesProvider{}, upstreamUnavailableForProvider(
-				resolved.Provider,
-				&resolved,
-				resolvedRequestAlias(&resolved),
-			)
-		}
-
-		return preparedResponsesProvider{
-			provider:    resolved.Provider,
-			codex:       nil,
-			anthropic:   nil,
-			antigravity: &resolved,
-		}, nil
-	case BackendClaude, BackendPassthroughOverride:
-		fallthrough
-	default:
-		return preparedResponsesProvider{}, fmt.Errorf(
-			"prepare Responses request: unsupported provider %q",
-			resolved.Provider,
-		)
+	ctx := request.Context()
+	route, failure := s.lookupResolvedProvider(req, resolvedRequestAlias(req))
+	if failure != nil {
+		return preparedResponsesProvider{}, failure
 	}
+
+	backend := route.Provider
+	replay, useReplay := backend.(replayProvider)
+	if useReplay {
+		if err := s.prepareResponsesReplay(request, req); err != nil {
+			return preparedResponsesProvider{}, adapterErrInternal(
+				"could not prepare tool replay",
+				err,
+			)
+		}
+	}
+
+	resolved := *req
+	prepared := preparedResponsesProvider{
+		provider:          backend.ID(),
+		path:              route.Dispatch.ProviderPath(),
+		beginOnFirstEvent: true,
+		run:               nil,
+	}
+	if builder, ok := backend.(adapterprovider.Preparer); ok {
+		run, err := builder.PrepareExecution(ctx, resolved)
+		if err != nil {
+			return preparedResponsesProvider{}, s.responsesProviderError(
+				ctx,
+				"prepare",
+				backend.ID(),
+				err,
+			)
+		}
+
+		prepared.run = run
+		prepared.beginOnFirstEvent = false
+
+		return prepared, nil
+	}
+
+	prepared.run = func(ctx context.Context, w adapterprovider.EventWriter) (
+		adapterprovider.Result,
+		error,
+	) {
+		if useReplay {
+			return replay.ExecuteWithReplay(ctx, resolved, w)
+		}
+
+		return backend.Execute(ctx, resolved, w)
+	}
+
+	return prepared, nil
 }
 
-// Execute runs the request selected by prepareResponsesProvider.
-//
-// The adapter supplies a streaming or collecting event writer for the call.
-//
-// Results:
-//   - result: provider usage, finish reason, and tool call metadata.
-//   - error: provider execution failure or unsupported provider error.
-func (p preparedResponsesProvider) Execute(
+func (p preparedResponsesProvider) execute(
 	ctx context.Context,
 	w adapterprovider.EventWriter,
 	s *Server,
 ) (adapterprovider.Result, error) {
-	switch p.provider {
-	case adapterresolver.ProviderCodex:
-		if p.codex == nil || s.codexProvider == nil {
-			return adapterprovider.Result{}, fmt.Errorf(
-				"execute prepared Codex Responses request: provider is not configured",
-			)
-		}
-
-		egressCtx, releaseEgress := s.codexEgressContext(
-			ctx,
-			p.codex.Resolved.RequestID,
-			adaptercodex.WebsocketURL(""),
-		)
-		defer releaseEgress("codex.responses.done")
-		result, err := s.codexProvider.ExecutePrepared(egressCtx, *p.codex, w)
-		if err != nil {
-			return adapterprovider.Result{}, s.responsesProviderError(
-				ctx,
-				"execute",
-				p.provider,
-				err,
-			)
-		}
-
-		return result, nil
-	case adapterresolver.ProviderAnthropic:
-		if p.anthropic == nil || s.anthropicProvider == nil {
-			return adapterprovider.Result{}, fmt.Errorf(
-				"execute prepared Anthropic Responses request: provider is not configured",
-			)
-		}
-
-		result, err := s.anthropicProvider.ExecutePrepared(ctx, *p.anthropic, w)
-		if err != nil {
-			return adapterprovider.Result{}, s.responsesProviderError(
-				ctx,
-				"execute",
-				p.provider,
-				err,
-			)
-		}
-
-		return result, nil
-	case adapterresolver.ProviderAntigravity:
-		return s.executeResponsesWithReplay(ctx, *p.antigravity, w)
-	case BackendClaude, BackendPassthroughOverride:
-		fallthrough
-	default:
-		return adapterprovider.Result{}, fmt.Errorf(
-			"execute prepared Responses request: unsupported provider %q",
-			p.provider,
-		)
+	result, err := p.run(ctx, w)
+	if err != nil {
+		return result, s.responsesProviderError(ctx, "execute", p.provider, err)
 	}
+
+	return result, nil
 }
 
 func (s *Server) responsesProviderError(
@@ -210,31 +120,23 @@ func (s *Server) responsesProviderError(
 	return err
 }
 
-func responsesPreparedProviderError(
-	providerID adapterresolver.ProviderID,
-	alias string,
+func (s *Server) classifyProviderError(
 	resolved adapterresolver.ResolvedRequest,
 	err error,
 ) *adapterError {
-	if providerID == adapterresolver.ProviderAnthropic {
-		return anthropicProviderAdapterError(err)
+	if mapped, ok := errors.AsType[*adapterError](err); ok {
+		return mapped
 	}
 
-	if providerID == adapterresolver.ProviderAntigravity {
-		if mapped, ok := errors.AsType[*adapterError](err); ok {
-			return mapped
-		}
-
-		return antigravityDispatchError(resolved, err)
-	}
+	dispatch := s.dispatchFor(resolved.Provider)
 
 	var aerr *adapterError
-	if providerID == adapterresolver.ProviderCodex {
-		aerr = codexProviderAdapterError(err)
+	if dispatch.classify != nil {
+		aerr = dispatch.classify(err)
 	} else {
 		aerr = mapUpstreamForFamily(
 			adapterRouteOpenAI,
-			providerID.String(),
+			resolved.Provider.String(),
 			0,
 			upstreamClassServerError,
 			"",
@@ -243,7 +145,7 @@ func responsesPreparedProviderError(
 	}
 
 	aerr.Backend = resolved.Provider.String()
-	aerr.ModelAlias = alias
+	aerr.ModelAlias = resolvedRequestAlias(&resolved)
 	aerr.ResolvedModelName = resolved.Model
 	aerr.Cause = err
 

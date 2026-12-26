@@ -6,7 +6,6 @@ import (
 	"net/http"
 	"strings"
 
-	"goodkind.io/clyde/internal/adapter/ingresscontract"
 	adaptermodel "goodkind.io/clyde/internal/adapter/model"
 	adapterprovider "goodkind.io/clyde/internal/adapter/provider"
 	adapterresolver "goodkind.io/clyde/internal/adapter/resolver"
@@ -31,20 +30,14 @@ func (s *Server) applyBackendOverride(
 
 	original := resolved.Provider
 	overrideBackend := adaptermodel.BackendID(override)
-	switch overrideBackend {
-	case BackendClaude,
-		BackendAnthropic,
-		BackendPassthroughOverride,
-		BackendCodex,
-		BackendAntigravity:
-		resolved.Provider = overrideBackend
-	default:
+	if !overrideBackend.Valid() {
 		return newAdapterError(
 			adapterErrorUnsupportedBackend,
 			"X-Clyde-Backend must be one of: anthropic, passthrough_override, codex, antigravity",
 		)
 	}
 
+	resolved.Provider = overrideBackend
 	attrs := []slog.Attr{
 		slog.String("request_id", reqID),
 		slog.String("alias", req.Model),
@@ -72,7 +65,6 @@ func (s *Server) dispatchResolvedChat(
 	effort string,
 	reqID string,
 	body []byte,
-	ingressCtx ingresscontract.IngressContext,
 	resolvedReq adapterresolver.ResolvedRequest,
 ) {
 	attrs := []slog.Attr{
@@ -123,75 +115,63 @@ func (s *Server) dispatchResolvedChat(
 	// and anthropic backends (the model registry rewrites claude to
 	// anthropic only under direct_oauth), so a BackendClaude resolution
 	// without that rewrite must still resolve to the anthropic provider.
-	provider, lookupAdapterErr := s.lookupResolvedProvider(&resolvedReq, req.Model)
+	route, lookupAdapterErr := s.lookupResolvedProvider(&resolvedReq, req.Model)
 	if lookupAdapterErr != nil {
 		s.respondAdapterError(w, r, lookupAdapterErr)
 		return
 	}
 
-	// TODO(BackendID dispatch): route by the looked-up provider's ID()
-	// instead of unifying the execution path. The anthropic and codex
-	// dispatch helpers carry genuinely provider-specific wrapping that a
-	// single generic Execute path cannot absorb without behavior change:
-	// the anthropic helper wraps the context with anthropic.WithRequestID,
-	// owns its own headers-written stream-runerr finalize fallback, and
-	// maps errors through anthropicProviderAdapterError; the codex helper
-	// registers a parent egress session with per-attempt child hooks via
-	// codexEgressContext, emits codex-specific completed/terminal telemetry,
-	// and maps errors through codexProviderAdapterError plus context-window
-	// classification. Unifying them belongs in a later phase.
-	switch provider.ID() {
-	case adapterresolver.ProviderAnthropic:
-		s.dispatchAnthropicProvider(w, r, effort, reqID, resolvedReq)
-	case adapterresolver.ProviderCodex:
-		s.dispatchCodexProvider(w, r, req, reqID, ingressCtx, resolvedReq)
-	case adapterresolver.ProviderAntigravity:
-		s.dispatchAntigravityProvider(w, r, reqID, resolvedReq, provider)
-	case BackendClaude, BackendPassthroughOverride:
-		fallthrough
-	default:
+	dispatch, ok := route.Dispatch.(providerDispatch)
+	if !ok || dispatch.chat == nil {
 		s.respondAdapterError(w, r, unsupportedBackendError(&resolvedReq, req.Model))
+		return
 	}
+
+	dispatch.chat(w, r, route.Provider, reqID, resolvedReq)
 }
 
 func (s *Server) lookupResolvedProvider(
 	resolved *adapterresolver.ResolvedRequest,
 	alias string,
-) (adapterprovider.Provider, *adapterError) {
+) (adapterprovider.Route, *adapterError) {
 	lookupID, known := canonicalProviderID(resolved.Provider)
 	if !known {
-		return nil, unsupportedBackendError(resolved, alias)
+		return adapterprovider.Route{}, unsupportedBackendError(resolved, alias)
 	}
 
-	provider, lookupErr := s.providerRegistry.Lookup(lookupID)
-	if lookupErr != nil || provider == nil {
-		return nil, upstreamUnavailableForProvider(lookupID, resolved, alias)
+	route, lookupErr := s.providerRegistry.LookupRoute(lookupID)
+	if lookupErr != nil || route.Provider == nil || route.Dispatch == nil {
+		return adapterprovider.Route{}, upstreamUnavailableForProvider(lookupID, resolved, alias)
 	}
 
-	return provider, nil
+	return route, nil
 }
 
-// canonicalProviderID maps a resolved backend identity to the provider
-// identity the registry is keyed on, and reports whether the backend
-// belongs to a known provider family. BackendClaude and BackendAnthropic
-// both map to ProviderAnthropic because the anthropic provider serves
-// both. Codex and Antigravity each map to their own provider.
-// The dispatcher handles passthrough before the registry lookup.
-func canonicalProviderID(id adapterresolver.ProviderID) (adapterresolver.ProviderID, bool) {
-	switch id {
-	case BackendClaude, BackendAnthropic:
-		return adapterresolver.ProviderAnthropic, true
-	case BackendCodex:
-		return adapterresolver.ProviderCodex, true
-	case BackendAntigravity:
-		return adapterresolver.ProviderAntigravity, true
-	case BackendPassthroughOverride:
-		// Passthrough is dispatched before this lookup; treat it as unknown
-		// here so a stray passthrough id cannot reach the provider switch.
-		return id, false
+func (s *Server) dispatchFor(id adapterresolver.ProviderID) providerDispatch {
+	var dispatch providerDispatch
+	key, known := canonicalProviderID(id)
+	if !known || s.providerRegistry == nil {
+		return dispatch
 	}
 
-	return id, false
+	route, err := s.providerRegistry.LookupRoute(key)
+	if err != nil {
+		return dispatch
+	}
+
+	dispatch, _ = route.Dispatch.(providerDispatch)
+
+	return dispatch
+}
+
+// The legacy Claude alias uses the Anthropic registration.
+// Raw passthrough requests bypass the provider registry.
+func canonicalProviderID(id adapterresolver.ProviderID) (adapterresolver.ProviderID, bool) {
+	if id == BackendClaude {
+		return adapterresolver.ProviderAnthropic, true
+	}
+
+	return id, id.Valid() && id != BackendPassthroughOverride
 }
 
 // unsupportedBackendError builds the typed unsupported-backend adapter
@@ -217,32 +197,15 @@ func unsupportedBackendError(
 	return err
 }
 
-// upstreamUnavailableForProvider builds the typed upstream-unavailable
-// adapter error for a known provider family whose provider is not
-// registered (or registered as nil), meaning the upstream is not enabled
-// in config. The provider-scoped message matches what the previous
-// per-backend arms produced.
 func upstreamUnavailableForProvider(
 	id adapterresolver.ProviderID,
 	resolved *adapterresolver.ResolvedRequest,
 	alias string,
 ) *adapterError {
-	message := "backend " + id.String() + " is not enabled"
-	provider := id.String()
-	switch id {
-	case adapterresolver.ProviderAnthropic:
-		message = "anthropic backend is not enabled in [adapter]"
-		provider = "anthropic"
-	case adapterresolver.ProviderCodex:
-		message = "codex backend is not enabled in [adapter.codex]"
-		provider = adapterresolver.ProviderCodex.String()
-	case adapterresolver.ProviderAntigravity:
-		message = "antigravity backend is not enabled in [adapter.antigravity]"
-	case BackendClaude, BackendPassthroughOverride:
-	}
+	message := fmt.Sprintf("%s backend is not enabled in [adapter.%s]", id, id)
 
 	err := newAdapterError(adapterErrorUpstreamUnavailable, message)
-	err.Provider = provider
+	err.Provider = id.String()
 	err.Backend = resolved.Provider.String()
 	err.ModelAlias = alias
 

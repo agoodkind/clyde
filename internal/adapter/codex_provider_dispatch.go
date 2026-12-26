@@ -9,7 +9,6 @@ import (
 	"time"
 
 	adaptercodex "goodkind.io/clyde/internal/adapter/codex"
-	"goodkind.io/clyde/internal/adapter/ingresscontract"
 	adapteropenai "goodkind.io/clyde/internal/adapter/openai"
 	adapterprovider "goodkind.io/clyde/internal/adapter/provider"
 	adapterrender "goodkind.io/clyde/internal/adapter/render"
@@ -152,26 +151,15 @@ func codexCompletedAttrs(
 	}
 }
 
-// dispatchCodexProvider routes a Codex-bound request through the new
-// codex.Provider via the Server's provider.Registry. It is invoked
-// by dispatchResolvedChat when the resolver successfully maps the
-// request to ProviderCodex and a Codex provider is registered.
-//
-// Streaming and non-streaming share the same Provider.Execute call;
-// the writer choice is what differs. The streaming writer forwards
-// chunks over SSE in real time. The non-streaming writer buffers
-// chunks and the merged ChatResponse is written once Execute
-// returns.
 func (s *Server) dispatchCodexProvider(
 	w http.ResponseWriter,
 	r *http.Request,
-	req ChatRequest,
+	backend adapterprovider.Provider,
 	reqID string,
-	ingressCtx ingresscontract.IngressContext,
 	resolvedReq adapterresolver.ResolvedRequest,
 ) {
+	req := resolvedReq.OpenAI
 	started := clock.Now()
-	_ = ingressCtx // resolvedReq.Cursor carries the same value; keep parameter for future hooks.
 
 	alias := resolvedRequestAlias(&resolvedReq)
 	ctx := r.Context()
@@ -179,14 +167,21 @@ func (s *Server) dispatchCodexProvider(
 		ctx = adapterruntime.WithExecutionID(ctx, newExecutionID())
 	}
 
-	s.emitRequestStarted(ctx, &resolvedReq, "direct", reqID, alias, req.Stream)
+	s.emitRequestStarted(
+		ctx,
+		&resolvedReq,
+		s.dispatchFor(backend.ID()).path,
+		reqID,
+		alias,
+		req.Stream,
+	)
 
 	if req.Stream {
-		s.dispatchCodexProviderStream(ctx, w, r, req, reqID, started, resolvedReq)
+		s.dispatchCodexProviderStream(ctx, w, r, req, reqID, started, backend, resolvedReq)
 		return
 	}
 
-	s.dispatchCodexProviderCollect(ctx, w, r, req, reqID, started, resolvedReq)
+	s.dispatchCodexProviderCollect(ctx, w, r, reqID, started, backend, resolvedReq)
 }
 
 func (s *Server) dispatchCodexProviderStream(
@@ -196,6 +191,7 @@ func (s *Server) dispatchCodexProviderStream(
 	req ChatRequest,
 	reqID string,
 	started time.Time,
+	backend adapterprovider.Provider,
 	resolvedReq adapterresolver.ResolvedRequest,
 ) {
 	alias := resolvedRequestAlias(&resolvedReq)
@@ -221,14 +217,9 @@ func (s *Server) dispatchCodexProviderStream(
 
 	writer.configureStreamUsage(req.StreamOptions != nil && req.StreamOptions.IncludeUsage)
 
-	s.emitRequestStreamOpened(ctx, &resolvedReq, "direct", reqID, alias)
+	s.emitRequestStreamOpened(ctx, &resolvedReq, s.dispatchFor(backend.ID()).path, reqID, alias)
 
-	// Register the overall Codex egress call and inject the per-attempt
-	// hook before dispatching to the provider.
-	egressCtx, releaseEgress := s.codexEgressContext(ctx, reqID, adaptercodex.WebsocketURL(""))
-	defer releaseEgress("codex.stream.done")
-
-	result, runErr := s.codexProvider.Execute(egressCtx, resolvedReq, writer)
+	result, runErr := backend.Execute(ctx, resolvedReq, writer)
 	if runErr != nil {
 		s.handleCodexProviderStreamError(ctx, w, r, writer, runErr, resolvedReq, reqID, started)
 		return
@@ -293,11 +284,7 @@ func (s *Server) handleCodexProviderStreamError(
 	started time.Time,
 ) {
 	alias := resolvedRequestAlias(&resolvedReq)
-	aerr := codexProviderAdapterError(runErr)
-	aerr.Backend = resolvedReq.Provider.String()
-	aerr.ModelAlias = alias
-	aerr.ResolvedModelName = resolvedReq.Model
-	aerr.Cause = runErr
+	aerr := s.classifyProviderError(resolvedReq, runErr)
 	s.logCodexProviderError(ctx, reqID, alias, aerr, writer.headersWritten)
 	s.logCodexProviderTerminalFailure(ctx, resolvedReq, reqID, started, runErr, true)
 	if writer.headersWritten {
@@ -323,25 +310,16 @@ func (s *Server) dispatchCodexProviderCollect(
 	ctx context.Context,
 	w http.ResponseWriter,
 	r *http.Request,
-	_ ChatRequest,
 	reqID string,
 	started time.Time,
+	backend adapterprovider.Provider,
 	resolvedReq adapterresolver.ResolvedRequest,
 ) {
 	alias := resolvedRequestAlias(&resolvedReq)
 	collector := newProviderCollectorWriter()
-	// Register the overall Codex egress call and inject the per-attempt
-	// hook before dispatching to the provider.
-	egressCtx, releaseEgress := s.codexEgressContext(ctx, reqID, adaptercodex.WebsocketURL(""))
-	defer releaseEgress("codex.collect.done")
-
-	result, runErr := s.codexProvider.Execute(egressCtx, resolvedReq, collector)
+	result, runErr := backend.Execute(ctx, resolvedReq, collector)
 	if runErr != nil {
-		aerr := codexProviderAdapterError(runErr)
-		aerr.Backend = resolvedReq.Provider.String()
-		aerr.ModelAlias = alias
-		aerr.ResolvedModelName = resolvedReq.Model
-		aerr.Cause = runErr
+		aerr := s.classifyProviderError(resolvedReq, runErr)
 		s.logCodexProviderError(ctx, reqID, alias, aerr, false)
 		s.logCodexProviderTerminalFailure(ctx, resolvedReq, reqID, started, runErr, false)
 		s.respondAdapterError(w, r, aerr)
@@ -464,8 +442,11 @@ func (s *Server) logCodexProviderCompletion(
 		ctx,
 		s.deps.RequestEvents,
 		adapterruntime.RequestEvent{
-			Stage:                      adapterruntime.RequestStageCompleted,
-			Provider:                   "codex_direct",
+			Stage: adapterruntime.RequestStageCompleted,
+			Provider: providerName(
+				&resolved,
+				s.dispatchFor(resolved.Provider).path,
+			),
 			Backend:                    resolved.Provider.String(),
 			RequestID:                  reqID,
 			ExecutionID:                adapterruntime.ExecutionIDFromContext(ctx),
@@ -527,8 +508,11 @@ func (s *Server) logCodexProviderTerminalFailure(
 		ctx,
 		s.deps.RequestEvents,
 		adapterruntime.RequestEvent{
-			Stage:       adapterruntime.RequestStageFailed,
-			Provider:    "codex_direct",
+			Stage: adapterruntime.RequestStageFailed,
+			Provider: providerName(
+				&resolvedReq,
+				s.dispatchFor(resolvedReq.Provider).path,
+			),
 			Backend:     resolvedReq.Provider.String(),
 			RequestID:   reqID,
 			ExecutionID: adapterruntime.ExecutionIDFromContext(ctx),

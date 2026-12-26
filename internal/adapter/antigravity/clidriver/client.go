@@ -1,101 +1,49 @@
 package clidriver
 
 import (
-	"bufio"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"log/slog"
-	"strconv"
 	"strings"
-	"sync"
-	"sync/atomic"
+
+	"goodkind.io/clyde/internal/adapter/clitransport"
 )
 
-const (
-	acpJSONRPCVersion         = "2.0"
-	acpInitialScannerBufBytes = 64 * 1024
-)
+const acpJSONRPCVersion = "2.0"
 
-var (
-	errACPClosed      = errors.New("antigravity acp: client closed")
-	errACPRemoteError = errors.New("antigravity acp: remote error")
-	errACPPanic       = errors.New("antigravity acp: goroutine panic")
-)
-
-type acpPayload interface {
-	acpPayloadMarker()
-}
-
-func (acpInitializeParams) acpPayloadMarker()      {}
-func (acpAuthenticateParams) acpPayloadMarker()    {}
-func (acpSessionNewParams) acpPayloadMarker()      {}
-func (acpSessionCloseParams) acpPayloadMarker()    {}
-func (acpSetConfigOptionParams) acpPayloadMarker() {}
-func (acpSessionPromptParams) acpPayloadMarker()   {}
-func (acpPermissionResult) acpPayloadMarker()      {}
-
-type rpcReply struct {
-	result json.RawMessage
-	err    error
-}
+func (acpInitializeParams) RPCParams()      {}
+func (acpSessionNewParams) RPCParams()      {}
+func (acpSessionCloseParams) RPCParams()    {}
+func (acpSetConfigOptionParams) RPCParams() {}
+func (acpSessionPromptParams) RPCParams()   {}
 
 // UpdateHandler receives streaming session/update notifications from agy acp.
 type UpdateHandler func(update acpSessionUpdate)
 
 // ACPClient speaks typed ACP JSON-RPC 2.0 over a stdio stream pair.
 type ACPClient struct {
-	stdin  io.WriteCloser
-	stdout io.ReadCloser
-
-	writeMu sync.Mutex
-	nextID  atomic.Int64
-
-	mu       sync.Mutex
-	closed   bool
-	pending  map[string]chan rpcReply
-	handlers map[string]UpdateHandler
-
-	done      chan struct{}
-	closeOnce sync.Once
+	*clitransport.RPCClient
 }
 
-// NewACPClient wraps stdin and stdout pipes in a bidirectional ACP client.
+// NewACPClient receives ACP notifications and permission requests over stdio.
 //
-// A background reader goroutine routes responses, streaming notifications,
-// and permission requests until stdout reaches EOF or Close is called.
+// The reader starts before initialization and checks permission requests
+// against the tools that Clyde exposes over MCP.
 //
-// Results:
-//   - client: running ACPClient ready for Initialize and session methods.
+//   - A local shell request receives a rejection or cancellation.
+//   - A bridged tool can receive permission for a single call.
 func NewACPClient(stdin io.WriteCloser, stdout io.ReadCloser) *ACPClient {
-	client := &ACPClient{
-		stdin:     stdin,
-		stdout:    stdout,
-		writeMu:   sync.Mutex{},
-		nextID:    atomic.Int64{},
-		mu:        sync.Mutex{},
-		closed:    false,
-		pending:   make(map[string]chan rpcReply),
-		handlers:  make(map[string]UpdateHandler),
-		done:      make(chan struct{}),
-		closeOnce: sync.Once{},
-	}
-
-	go func() {
-		defer func() {
-			if recovered := recover(); recovered != nil {
-				slog.Error(
-					"antigravity.acp.read_loop_panic",
-					"err",
-					fmt.Errorf("%w: %v", errACPPanic, recovered),
-				)
-			}
-		}()
-
-		client.readLoop()
-	}()
+	client := &ACPClient{RPCClient: nil}
+	client.RPCClient = clitransport.NewRPCClient(
+		stdin,
+		stdout,
+		acpJSONRPCVersion,
+		acpMaxLineScannerBytes,
+		client.receive,
+		acpRoute,
+	)
 
 	return client
 }
@@ -117,16 +65,6 @@ func (c *ACPClient) Initialize(ctx context.Context) error {
 	var result acpInitializeResult
 
 	return c.call(ctx, "initialize", params, &result)
-}
-
-// Authenticate selects the OAuth authentication method on the ACP server.
-//
-// Results:
-//   - error: transport failure or authentication error.
-func (c *ACPClient) Authenticate(ctx context.Context) error {
-	params := acpAuthenticateParams{MethodID: acpAuthMethodOAuth}
-
-	return c.call(ctx, "authenticate", params, nil)
 }
 
 // NewSession opens a new ACP session with optional MCP servers and system
@@ -203,19 +141,37 @@ func (c *ACPClient) Prompt(
 	blocks []acpContentBlock,
 	onUpdate UpdateHandler,
 ) (acpSessionPromptResult, error) {
-	if onUpdate != nil {
-		c.setUpdateHandler(sessionID, onUpdate)
-		defer c.clearUpdateHandler(sessionID)
-	}
-
 	params := acpSessionPromptParams{
 		SessionID: sessionID,
 		Prompt:    blocks,
 	}
 
 	var result acpSessionPromptResult
-	if err := c.call(ctx, "session/prompt", params, &result); err != nil {
-		return acpSessionPromptResult{}, err
+	consume := func(msg rpcEnvelope) error {
+		var update acpSessionUpdateParams
+		if err := json.Unmarshal(msg.Params, &update); err != nil {
+			slog.WarnContext(ctx, "antigravity.acp.invalid_update", "err", err)
+
+			return fmt.Errorf("decode agy session update: %w", err)
+		}
+
+		if onUpdate != nil {
+			onUpdate(update.Update)
+		}
+
+		return nil
+	}
+	if err := c.CallWithUpdates(
+		ctx,
+		"session/prompt",
+		params,
+		&result,
+		sessionID,
+		consume,
+	); err != nil {
+		slog.WarnContext(ctx, "antigravity.acp.prompt_failed", "error_type", fmt.Sprintf("%T", err))
+
+		return acpSessionPromptResult{}, fmt.Errorf("prompt agy session: %w", err)
 	}
 
 	return result, nil
@@ -229,260 +185,136 @@ func (c *ACPClient) CloseSession(ctx context.Context, sessionID string) error {
 	return c.call(ctx, "session/close", acpSessionCloseParams{SessionID: sessionID}, nil)
 }
 
-// Done closes when the background stdio read loop exits.
-//
-// Results:
-//   - done: read-only channel closed after EOF or Close.
-func (c *ACPClient) Done() <-chan struct{} { return c.done }
-
-// Close closes the underlying pipes and fails all pending JSON-RPC calls.
-//
-// Results:
-//   - error: nil after pipes are closed.
-func (c *ACPClient) Close() error {
-	c.closeOnce.Do(func() {
-		c.failPending(errACPClosed)
-		if c.stdin != nil {
-			_ = c.stdin.Close()
-		}
-
-		if c.stdout != nil {
-			_ = c.stdout.Close()
-		}
-	})
-
-	return nil
-}
-
 func (c *ACPClient) call(
 	ctx context.Context,
 	method string,
-	params acpPayload,
-	out anyResult,
+	params clitransport.RPCParams,
+	result clitransport.RPCResult,
 ) error {
-	rawParams, err := json.Marshal(params)
-	if err != nil {
-		slog.Warn("antigravity.acp.marshal_failed", "method", method, "err", err)
+	if err := c.CallTyped(ctx, method, params, result); err != nil {
+		slog.WarnContext(
+			ctx,
+			"antigravity.acp.call_failed",
+			"method",
+			method,
+			"error_type",
+			fmt.Sprintf("%T", err),
+		)
 
-		return fmt.Errorf("marshal ACP %s params: %w", method, err)
-	}
-
-	idNum := c.nextID.Add(1)
-	idKey := strconv.FormatInt(idNum, 10)
-	replyCh := make(chan rpcReply, 1)
-
-	c.mu.Lock()
-	if c.closed {
-		c.mu.Unlock()
-
-		return errACPClosed
-	}
-
-	c.pending[idKey] = replyCh
-	c.mu.Unlock()
-
-	envelope := rpcEnvelope{
-		JSONRPC: acpJSONRPCVersion,
-		ID:      json.RawMessage(idKey),
-		Method:  method,
-		Params:  rawParams,
-		Result:  nil,
-		Error:   nil,
-	}
-	if err := c.writeEnvelope(envelope); err != nil {
-		c.removePending(idKey)
-		slog.Warn("antigravity.acp.write_request_failed", "method", method, "err", err)
-
-		return fmt.Errorf("write ACP %s request: %w", method, err)
-	}
-
-	select {
-	case reply := <-replyCh:
-		if reply.err != nil {
-			return reply.err
-		}
-
-		if out != nil && len(reply.result) > 0 {
-			if err := json.Unmarshal(reply.result, out); err != nil {
-				slog.Warn("antigravity.acp.decode_failed", "method", method, "err", err)
-
-				return fmt.Errorf("decode ACP %s result: %w", method, err)
-			}
-		}
-
-		return nil
-	case <-ctx.Done():
-		c.removePending(idKey)
-		slog.Warn("antigravity.acp.cancelled", "method", method, "err", ctx.Err())
-
-		return fmt.Errorf("ACP %s cancelled: %w", method, ctx.Err())
-	case <-c.done:
-		c.removePending(idKey)
-
-		return errACPClosed
-	}
-}
-
-type anyResult interface {
-	acpResultMarker()
-}
-
-func (*acpInitializeResult) acpResultMarker()    {}
-func (*acpSessionNewResult) acpResultMarker()    {}
-func (*acpSessionPromptResult) acpResultMarker() {}
-
-func (c *ACPClient) writeEnvelope(envelope rpcEnvelope) error {
-	raw, err := json.Marshal(envelope)
-	if err != nil {
-		slog.Warn("antigravity.acp.marshal_envelope_failed", "method", envelope.Method, "err", err)
-
-		return fmt.Errorf("marshal ACP envelope: %w", err)
-	}
-
-	raw = append(raw, '\n')
-	c.writeMu.Lock()
-	defer c.writeMu.Unlock()
-
-	if _, err := c.stdin.Write(raw); err != nil {
-		slog.Warn("antigravity.acp.write_line_failed", "method", envelope.Method, "err", err)
-
-		return fmt.Errorf("write ACP line: %w", err)
+		return fmt.Errorf("agy %s: %w", method, err)
 	}
 
 	return nil
 }
 
-func (c *ACPClient) readLoop() {
-	defer func() {
-		c.failPending(errACPClosed)
-		close(c.done)
-	}()
+func (c *ACPClient) cancelSession(ctx context.Context, sessionID string) {
+	cancelParams := acpSessionCloseParams{SessionID: sessionID}
+	params, err := clitransport.EncodeParams("session/cancel", cancelParams)
+	if err != nil {
+		slog.WarnContext(ctx, "antigravity.acp.cancel_encode_failed", "err", err)
 
-	scanner := bufio.NewScanner(c.stdout)
-	scanner.Buffer(make([]byte, 0, acpInitialScannerBufBytes), acpMaxLineScannerBytes)
+		return
+	}
 
-	for scanner.Scan() {
-		line := strings.TrimSpace(scanner.Text())
-		if line == "" {
-			continue
-		}
-
-		var msg rpcEnvelope
-		if err := json.Unmarshal([]byte(line), &msg); err != nil {
-			continue
-		}
-
-		switch {
-		case msg.Method != "" && len(msg.ID) > 0:
-			c.handleServerRequest(msg)
-		case msg.Method != "":
-			c.handleNotification(msg)
-		case len(msg.ID) > 0:
-			c.handleResponse(msg)
-		}
+	var notification rpcEnvelope
+	notification.Method = "session/cancel"
+	notification.Params = params
+	if err := c.WriteEnvelope(ctx, notification); err != nil {
+		slog.WarnContext(ctx, "antigravity.acp.cancel_failed", "err", err)
 	}
 }
 
-func (c *ACPClient) handleResponse(msg rpcEnvelope) {
-	idKey := strings.Trim(strings.TrimSpace(string(msg.ID)), `"`)
-	c.mu.Lock()
-	replyCh, hasPending := c.pending[idKey]
-	if hasPending {
-		delete(c.pending, idKey)
-	}
-
-	c.mu.Unlock()
-
-	if !hasPending {
+func (c *ACPClient) receive(client *clitransport.RPCClient, msg rpcEnvelope) {
+	if len(msg.ID) == 0 {
 		return
 	}
 
-	if msg.Error != nil {
-		replyCh <- rpcReply{
-			result: nil,
-			err:    fmt.Errorf("%w (%d): %s", errACPRemoteError, msg.Error.Code, msg.Error.Message),
-		}
-
-		return
-	}
-
-	replyCh <- rpcReply{result: msg.Result, err: nil}
-}
-
-func (c *ACPClient) handleNotification(msg rpcEnvelope) {
-	if msg.Method != "session/update" {
-		return
-	}
-
-	var params acpSessionUpdateParams
-	if err := json.Unmarshal(msg.Params, &params); err != nil {
-		return
-	}
-
-	c.mu.Lock()
-	handler := c.handlers[params.SessionID]
-	c.mu.Unlock()
-
-	if handler != nil {
-		handler(params.Update)
+	ctx, cancel := clitransport.CleanupContext(context.Background())
+	defer cancel()
+	reply := permissionReply(msg)
+	if err := client.WriteEnvelope(ctx, reply); err != nil {
+		slog.Warn("antigravity.acp.permission_reply_failed", "err", err)
 	}
 }
 
-func (c *ACPClient) handleServerRequest(msg rpcEnvelope) {
+func (*acpInitializeResult) RPCResult()    {}
+func (*acpSessionNewResult) RPCResult()    {}
+func (*acpSessionPromptResult) RPCResult() {}
+
+func acpRoute(msg rpcEnvelope) string {
+	if msg.Method != "session/update" || len(msg.ID) != 0 {
+		return ""
+	}
+
+	var target acpSessionCloseParams
+	if err := json.Unmarshal(msg.Params, &target); err != nil {
+		slog.Warn("antigravity.acp.invalid_route", "err", err)
+
+		return ""
+	}
+
+	return target.SessionID
+}
+
+func permissionReply(msg rpcEnvelope) rpcEnvelope {
+	var reply rpcEnvelope
+	reply.ID = msg.ID
 	if msg.Method != "session/request_permission" {
-		_ = c.writeEnvelope(rpcEnvelope{
-			JSONRPC: acpJSONRPCVersion,
-			ID:      msg.ID,
-			Method:  "",
-			Params:  nil,
-			Result:  nil,
-			Error:   &rpcError{Code: -32601, Message: "method not supported: " + msg.Method},
-		})
+		reply.Error = &clitransport.RPCError{
+			Code:    -32601,
+			Message: "method not supported: " + msg.Method,
+		}
 
-		return
+		return reply
 	}
 
 	var params acpPermissionRequestParams
 	if err := json.Unmarshal(msg.Params, &params); err != nil {
-		_ = c.writeEnvelope(rpcEnvelope{
-			JSONRPC: acpJSONRPCVersion,
-			ID:      msg.ID,
-			Method:  "",
-			Params:  nil,
-			Result:  nil,
-			Error:   &rpcError{Code: -32602, Message: "invalid permission request"},
-		})
+		reply.Error = &clitransport.RPCError{Code: -32602, Message: "invalid permission request"}
 
-		return
+		return reply
 	}
 
 	decision := evaluatePermissionRequest(params)
 	rawResult, err := json.Marshal(decision)
 	if err != nil {
-		return
+		reply.Error = &clitransport.RPCError{
+			Code:    -32603,
+			Message: "cannot encode permission response",
+		}
+
+		return reply
 	}
 
-	_ = c.writeEnvelope(rpcEnvelope{
-		JSONRPC: acpJSONRPCVersion,
-		ID:      msg.ID,
-		Method:  "",
-		Params:  nil,
-		Result:  rawResult,
-		Error:   nil,
-	})
+	reply.Result = rawResult
+
+	return reply
+}
+
+func (call acpPermissionToolCall) targetsBridge() bool {
+	if call.ServerName != "" && call.ServerName != acpMCPServerName {
+		return false
+	}
+
+	if call.Name == "call_mcp_tool" {
+		route := call.RawInput
+		if route == nil || route.ServerName != acpMCPServerName || route.ToolName == "" {
+			return false
+		}
+
+		return call.Args == nil || *call.Args == *route
+	}
+
+	if call.Name != "" {
+		return false
+	}
+
+	return call.ServerName == acpMCPServerName ||
+		strings.HasPrefix(strings.TrimSpace(call.Title), acpMCPServerName+":")
 }
 
 func evaluatePermissionRequest(params acpPermissionRequestParams) acpPermissionResult {
-	isBridgedMCP := strings.EqualFold(
-		strings.TrimSpace(params.ToolCall.ServerName),
-		acpMCPServerName,
-	) ||
-		strings.HasPrefix(
-			strings.ToLower(strings.TrimSpace(params.ToolCall.Title)),
-			acpMCPServerName+":",
-		)
-
-	if isBridgedMCP {
+	if params.ToolCall.targetsBridge() {
 		for _, opt := range params.Options {
 			if opt.Kind == acpPermissionAllowOnce {
 				return acpPermissionResult{
@@ -511,35 +343,5 @@ func evaluatePermissionRequest(params acpPermissionRequestParams) acpPermissionR
 			Outcome:  acpOutcomeCancelled,
 			OptionID: "",
 		},
-	}
-}
-
-func (c *ACPClient) setUpdateHandler(sessionID string, handler UpdateHandler) {
-	c.mu.Lock()
-	c.handlers[sessionID] = handler
-	c.mu.Unlock()
-}
-
-func (c *ACPClient) clearUpdateHandler(sessionID string) {
-	c.mu.Lock()
-	delete(c.handlers, sessionID)
-	c.mu.Unlock()
-}
-
-func (c *ACPClient) removePending(idKey string) {
-	c.mu.Lock()
-	delete(c.pending, idKey)
-	c.mu.Unlock()
-}
-
-func (c *ACPClient) failPending(err error) {
-	c.mu.Lock()
-	c.closed = true
-	pending := c.pending
-	c.pending = make(map[string]chan rpcReply)
-	c.mu.Unlock()
-
-	for _, ch := range pending {
-		ch <- rpcReply{result: nil, err: err}
 	}
 }

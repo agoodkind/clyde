@@ -25,6 +25,12 @@ func (s *Server) prepareResponsesReplay(
 	request *http.Request,
 	req *resolver.ResolvedRequest,
 ) error {
+	// The direct adapter uses derived identities to group signature records.
+	if req.Cursor.ConversationID == "" &&
+		clydeingress.ChatKeySource(req.Correlation) == clydeingress.ChatKeySourceDerived {
+		req.Cursor.ConversationID = clydeingress.ChatKey(req.Correlation)
+	}
+
 	ctx := request.Context()
 	store := s.deps.ReplyStore
 	if store.Path == "" {
@@ -92,6 +98,25 @@ func responsesConversation(r *http.Request, req *resolver.ResolvedRequest) strin
 	return ""
 }
 
+func applyResponsesThread(request *http.Request, resolved *resolver.ResolvedRequest) {
+	if clydeingress.ChatKeySource(resolved.Correlation) == clydeingress.ChatKeySourceNative {
+		return
+	}
+
+	conversation := responsesConversation(request, resolved)
+	if conversation == "" {
+		return
+	}
+
+	resolved.Correlation = clydeingress.WithChatIdentity(
+		resolved.Correlation,
+		conversation,
+		clydeingress.ChatKeySourceNative,
+		conversation,
+		"",
+	)
+}
+
 func (s *Server) applyResponsesCursorIdentity(
 	ctx context.Context,
 	request *http.Request,
@@ -132,7 +157,9 @@ func (s *Server) applyResponsesCursorIdentity(
 
 	if headerIngress.ConversationID != "" {
 		resolved.Cursor.ConversationID = headerIngress.ConversationID
-	} else if resolved.Cursor.ConversationID == "" {
+	} else if resolved.Cursor.ConversationID == "" && clydeingress.ChatKeySource(
+		corr,
+	) == clydeingress.ChatKeySourceNative {
 		resolved.Cursor.ConversationID = clydeingress.ChatKey(corr)
 	}
 
@@ -243,14 +270,21 @@ func (w *responsesReplayWriter) resetForRetry() {
 func (s *Server) executeResponsesWithReplay(
 	ctx context.Context,
 	req resolver.ResolvedRequest,
+	backend provider.Provider,
 	writer provider.EventWriter,
 ) (provider.Result, error) {
 	var capture responsesReplayWriter
 	capture.EventWriter = writer
 	capture.log = s.log
-	result, err := s.executeAntigravityProvider(ctx, req, s.antigravityProvider, &capture)
-	if err != nil || len(capture.signatures) == 0 {
-		return result, err
+	result, err := backend.Execute(ctx, req, &capture)
+	if err != nil {
+		s.log.WarnContext(ctx, "adapter.responses.replay_failed", "request_id", req.RequestID)
+
+		return result, fmt.Errorf("execute tool replay: %w", err)
+	}
+
+	if len(capture.signatures) == 0 {
+		return result, nil
 	}
 
 	base := responsesItemBase(responsesResponseID(req.RequestID))

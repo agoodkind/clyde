@@ -16,6 +16,8 @@ import (
 	adapterresolver "goodkind.io/clyde/internal/adapter/resolver"
 )
 
+const jsonNullLiteral = "null"
+
 // GetwdFn lets tests control workspace path rewriting.
 var GetwdFn = os.Getwd
 
@@ -433,7 +435,7 @@ func assistantRawText(raw inputItemContent) string {
 	}
 
 	trimmed := strings.TrimSpace(string(raw.Raw))
-	if trimmed == "" || trimmed == "null" {
+	if trimmed == "" || trimmed == jsonNullLiteral {
 		return ""
 	}
 
@@ -643,7 +645,7 @@ func responsesContentText(raw inputItemContent) string {
 	}
 
 	trimmed := strings.TrimSpace(string(raw.Raw))
-	if trimmed == "" || trimmed == "null" {
+	if trimmed == "" || trimmed == jsonNullLiteral {
 		return ""
 	}
 
@@ -1051,19 +1053,7 @@ func requestContextIdentity(
 		}
 	}
 
-	if v := requestMetadataString(
-		req.OpenAI.Metadata,
-		"conversation_id",
-		"conversationId",
-		"composerId",
-		"composer_id",
-		"thread_id",
-		"threadId",
-		"chat_id",
-		"chatId",
-	); v != "" {
-		key := "meta:" + v
-
+	if key := req.OpenAI.MetadataValues().ConversationKey(); key != "" {
 		return codexRequestContextIdentity{
 			PromptCacheKey:      key,
 			WebsocketSessionKey: key,
@@ -1099,36 +1089,4 @@ func requestContextIdentity(
 		PromptCacheKey:      "fingerprint:" + hex.EncodeToString(sum[:16]),
 		WebsocketSessionKey: "",
 	}
-}
-
-// metadataString is the JSON view of a request `metadata` field.
-type metadataString map[string]json.RawMessage
-
-func requestMetadataString(raw json.RawMessage, keys ...string) string {
-	if len(raw) == 0 || string(raw) == "null" {
-		return ""
-	}
-
-	var m metadataString
-	if err := json.Unmarshal(raw, &m); err != nil {
-		return ""
-	}
-
-	for _, key := range keys {
-		v, ok := m[key]
-		if !ok {
-			continue
-		}
-
-		var s string
-		if err := json.Unmarshal(v, &s); err != nil {
-			continue
-		}
-
-		if strings.TrimSpace(s) != "" {
-			return strings.TrimSpace(s)
-		}
-	}
-
-	return ""
 }

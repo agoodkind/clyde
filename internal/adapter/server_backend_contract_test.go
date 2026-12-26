@@ -8,7 +8,6 @@ import (
 	"strings"
 	"testing"
 
-	"goodkind.io/clyde/internal/adapter/ingresscontract"
 	adaptermodel "goodkind.io/clyde/internal/adapter/model"
 	adapteropenai "goodkind.io/clyde/internal/adapter/openai"
 	adapterresolver "goodkind.io/clyde/internal/adapter/resolver"
@@ -177,16 +176,7 @@ func dispatchToErrorEnvelope(
 	chatReq := ChatRequest{Model: args.alias}
 	resolvedReq := adapterresolver.ResolvedRequest{Provider: args.provider, Alias: args.alias}
 
-	srv.dispatchResolvedChat(
-		rec,
-		req,
-		chatReq,
-		"",
-		"req-test",
-		[]byte(`{}`),
-		ingresscontract.IngressContext{},
-		resolvedReq,
-	)
+	srv.dispatchResolvedChat(rec, req, chatReq, "", "req-test", []byte(`{}`), resolvedReq)
 
 	var out adapteropenai.ErrorResponse
 	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {

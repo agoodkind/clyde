@@ -9,7 +9,6 @@ import (
 	"net/http"
 	"strings"
 	"testing"
-	"testing/synctest"
 
 	adapteropenai "goodkind.io/clyde/internal/adapter/openai"
 	"goodkind.io/clyde/internal/adapter/resolver"
@@ -21,7 +20,11 @@ type recordedPrompt struct {
 	closed  []string
 }
 
-func recordPrompts(t *testing.T, prompts chan<- recordedPrompt) *ACPClient {
+func recordPrompts(
+	t *testing.T,
+	prompts chan<- recordedPrompt,
+	cancelled chan<- string,
+) *ACPClient {
 	t.Helper()
 	input, stdin := io.Pipe()
 	stdout, output := io.Pipe()
@@ -45,7 +48,24 @@ func recordPrompts(t *testing.T, prompts chan<- recordedPrompt) *ACPClient {
 			switch envelope.Method {
 			case "initialize":
 				result = `{"protocolVersion":1}`
-			case "authenticate", "session/set_config_option":
+			case "session/set_config_option":
+			case "session/cancel":
+				var request acpSessionCloseParams
+				if err := json.Unmarshal(envelope.Params, &request); err != nil {
+					t.Error(err)
+
+					return
+				}
+
+				if cancelled == nil {
+					t.Error("unexpected cancellation after completion")
+
+					return
+				}
+
+				cancelled <- request.SessionID
+
+				continue
 			case "session/close":
 				var params acpSessionCloseParams
 				if err := json.Unmarshal(envelope.Params, &params); err != nil {
@@ -74,7 +94,33 @@ func recordPrompts(t *testing.T, prompts chan<- recordedPrompt) *ACPClient {
 				}
 
 				prompts <- recordedPrompt{session: current, turn: params, closed: closed}
-				result = `{"stopReason":"end_turn"}`
+				if len(current.MCPServers) > 0 && len(params.Prompt) == 1 {
+					for _, kind := range []string{"tool_call", "tool_call_update"} {
+						_, err := fmt.Fprintf(
+							output,
+							`{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":%q,"update":{"sessionUpdate":%q,"content":[{"type":"text","text":"metadata"}],"usage":{"totalTokens":12}}}}`+"\n",
+							params.SessionID,
+							kind,
+						)
+						if err != nil {
+							return
+						}
+					}
+
+					go requestRead(t, current.MCPServers[0])
+
+					continue
+				}
+
+				if _, err := fmt.Fprintf(
+					output,
+					`{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":%q,"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"actual"}}}}`+"\n",
+					params.SessionID,
+				); err != nil {
+					return
+				}
+
+				result = `{"stopReason":"end_turn","usage":{"totalTokens":16}}`
 			default:
 				t.Errorf("unexpected RPC %s", envelope.Method)
 
@@ -95,18 +141,53 @@ func recordPrompts(t *testing.T, prompts chan<- recordedPrompt) *ACPClient {
 	return NewACPClient(stdin, stdout)
 }
 
-func TestDriverRefreshesSessionInputs(t *testing.T) {
-	prompts := make(chan recordedPrompt, 10)
+func requestRead(t *testing.T, server acpMCPServer) {
+	t.Helper()
+	request, err := http.NewRequestWithContext(
+		t.Context(),
+		http.MethodPost,
+		server.URL,
+		strings.NewReader(
+			`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"read_file","arguments":{"path":"notes.txt"}}}`,
+		),
+	)
+	if err != nil {
+		t.Error(err)
+
+		return
+	}
+
+	for _, header := range server.Headers {
+		request.Header.Set(header.Name, header.Value)
+	}
+
+	// The server closes the connection after the driver emits the tool call.
+	if response, err := http.DefaultClient.Do(request); err == nil {
+		response.Body.Close()
+	}
+}
+
+func TestDriverReusesOnlyMatchingConversationHistory(t *testing.T) {
+	t.Parallel()
+
+	for _, reply := range []string{"actual", "answer"} {
+		t.Run(reply, func(t *testing.T) { checkContinuation(t, reply) })
+	}
+}
+
+func checkContinuation(t *testing.T, reply string) {
+	t.Helper()
+	t.Parallel()
+	prompts := make(chan recordedPrompt, 2)
 	driver, err := NewDriver(DriverDeps{
 		SpawnClient: func(context.Context) (*ACPClient, error) {
-			return recordPrompts(t, prompts), nil
+			return recordPrompts(t, prompts, nil), nil
 		},
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer driver.Close(t.Context())
-
 	var req resolver.ResolvedRequest
 	req.Cursor.ConversationID = "stable-chat"
 	req.Cursor.WorkspacePath = "/first"
@@ -114,169 +195,48 @@ func TestDriverRefreshesSessionInputs(t *testing.T) {
 	req.OpenAI.Messages = []adapteropenai.ChatMessage{
 		{Role: "user", Content: json.RawMessage(`"first"`)},
 	}
-	run := func(id int, wantBlocks int) recordedPrompt {
-		t.Helper()
-		if _, err := driver.Execute(t.Context(), req, nil); err != nil {
-			t.Fatal(err)
-		}
-
-		p := <-prompts
-		if p.turn.SessionID != fmt.Sprintf("session-%d", id) || len(p.turn.Prompt) != wantBlocks ||
-			len(p.closed) != id-1 ||
-			len(prompts) != 0 {
-			t.Fatalf(
-				"expected session %d with %d blocks, got %s with %d blocks and %d closed sessions",
-				id,
-				wantBlocks,
-				p.turn.SessionID,
-				len(p.turn.Prompt),
-				len(p.closed),
-			)
-		}
-
-		if wantBlocks == 3 &&
-			(p.turn.Prompt[0].Text != "User: first" || p.turn.Prompt[1].Text != "Assistant: answer" || p.turn.Prompt[2].Text != "User: second") {
-			t.Fatalf("history replay = %+v", p.turn.Prompt)
-		}
-
-		return p
+	if _, err := driver.Execute(t.Context(), req, nil); err != nil {
+		t.Fatal(err)
 	}
-	run(1, 1)
+
+	first := <-prompts
 	req.OpenAI.Messages = append(
 		req.OpenAI.Messages,
-		adapteropenai.ChatMessage{Role: "assistant", Content: json.RawMessage(`"answer"`)},
+		adapteropenai.ChatMessage{
+			Role:    "assistant",
+			Content: json.RawMessage(fmt.Sprintf("%q", reply)),
+		},
 		adapteropenai.ChatMessage{Role: "user", Content: json.RawMessage(`"second"`)},
 	)
-	req.Model = "another-model"
-	run(1, 1)
-	req.Instructions = "updated"
-	if p := run(2, 3); p.session.Meta.Antigravity.SystemPrompt.Append != "updated" {
-		t.Fatal("missing updated system instructions")
-	}
-
-	req.Cursor.WorkspacePath = "/second"
-	if p := run(3, 3); p.session.CWD != "/second" {
-		t.Fatal("missing new workspace")
-	}
-
-	req.OpenAI.Tools = []adapteropenai.Tool{
-		{
-			Type:     "function",
-			Function: adapteropenai.ToolFunctionSchema{Name: "read", Description: "old"},
-		},
-	}
-	firstTool := run(4, 3)
-	if len(firstTool.session.MCPServers) != 1 {
-		t.Fatal("missing initial bridge")
-	}
-
-	req.OpenAI.Tools[0].Function.Description = "updated"
-	secondTool := run(5, 3)
-	if len(secondTool.session.MCPServers) != 1 {
-		t.Fatal("missing replacement bridge")
-	}
-
-	checkToolDescription(t, secondTool.session.MCPServers[0], "updated")
-	req.OpenAI.Tools = nil
-	if p := run(6, 3); len(p.session.MCPServers) != 0 {
-		t.Fatal("removed tools still registered")
-	}
-}
-
-func TestDriverKeepsActiveSessionUntilPromptCompletes(t *testing.T) {
-	synctest.Test(
-		t,
-		func(t *testing.T) {
-			prompts := make(chan recordedPrompt)
-			driver, err := NewDriver(DriverDeps{
-				SpawnClient: func(context.Context) (*ACPClient, error) {
-					return recordPrompts(t, prompts), nil
-				},
-			})
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer driver.Close(t.Context())
-
-			var first resolver.ResolvedRequest
-			first.Cursor.ConversationID = "concurrent-chat"
-			first.Instructions = "initial"
-			first.OpenAI.Messages = []adapteropenai.ChatMessage{
-				{Role: "user", Content: json.RawMessage(`"first"`)},
-			}
-			updated := first
-			updated.Instructions = "updated"
-			results := make(chan error, 2)
-			execute := func(request resolver.ResolvedRequest) {
-				_, executeErr := driver.Execute(t.Context(), request, nil)
-				results <- executeErr
-			}
-
-			go execute(first)
-			synctest.Wait()
-			go execute(updated)
-			synctest.Wait()
-
-			driver.mu.Lock()
-			active := driver.sessions[first.Cursor.ConversationID]
-			driver.mu.Unlock()
-
-			originalPrompt := <-prompts
-			replacementPrompt := <-prompts
-
-			for range 2 {
-				if executeErr := <-results; executeErr != nil {
-					t.Error(executeErr)
-				}
-			}
-
-			if active == nil || active.sessionID != originalPrompt.turn.SessionID {
-				t.Fatal(
-					"the concurrent request retired a session before the active prompt completed",
-				)
-			}
-
-			if replacementPrompt.turn.SessionID == originalPrompt.turn.SessionID ||
-				replacementPrompt.session.Meta.Antigravity.SystemPrompt.Append != "updated" {
-				t.Fatal("the second request did not open a session with its own instructions")
-			}
-		},
-	)
-}
-
-func checkToolDescription(t *testing.T, server acpMCPServer, want string) {
-	t.Helper()
-	req, err := http.NewRequestWithContext(
-		t.Context(),
-		http.MethodPost,
-		server.URL,
-		strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`),
-	)
-	if err != nil {
+	if _, err := driver.Execute(t.Context(), req, nil); err != nil {
 		t.Fatal(err)
 	}
 
-	for _, header := range server.Headers {
-		req.Header.Set(header.Name, header.Value)
+	second := <-prompts
+	if reply == "actual" {
+		if second.turn.SessionID != first.turn.SessionID || len(second.closed) != 0 ||
+			len(second.turn.Prompt) != 1 ||
+			second.turn.Prompt[0].Text != "second" {
+			t.Fatalf("expected only the new input on the original session: %+v", second)
+		}
+
+		return
 	}
 
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer resp.Body.Close()
-	var reply struct {
-		Result struct {
-			Tools []struct {
-				Description string `json:"description"`
-			} `json:"tools"`
-		} `json:"result"`
-	}
-	if err := json.NewDecoder(resp.Body).Decode(&reply); err != nil {
-		t.Fatal(err)
+	if first.turn.SessionID == second.turn.SessionID || len(second.closed) != 1 ||
+		second.closed[0] != first.turn.SessionID {
+		t.Fatalf("expected a fresh session after closing %s, got %+v", first.turn.SessionID, second)
 	}
 
-	if len(reply.Result.Tools) != 1 || reply.Result.Tools[0].Description != want {
-		t.Fatalf("wrong tool list: %+v", reply)
+	if second.session.CWD != "/first" ||
+		second.session.Meta.Antigravity.SystemPrompt.Append != "initial" {
+		t.Fatalf("missing request options %+v", second.session)
+	}
+
+	blocks := second.turn.Prompt
+	if len(blocks) != 3 || blocks[0].Text != "User: first" ||
+		blocks[1].Text != "Assistant: answer" ||
+		blocks[2].Text != "User: second" {
+		t.Fatalf("second request history %+v", blocks)
 	}
 }

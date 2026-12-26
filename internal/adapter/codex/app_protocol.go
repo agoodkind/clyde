@@ -1,5 +1,7 @@
 package codex
 
+import "encoding/json"
+
 // ReasoningEffort mirrors codex_protocol::openai_models::ReasoningEffort
 // at research/codex/codex-rs/protocol/src/openai_models.rs:43. The
 // lowercase string values match the OpenAI Responses API.
@@ -41,8 +43,6 @@ const (
 
 // AskForApproval mirrors the v2 enum at
 // research/codex/codex-rs/app-server-protocol/src/protocol/v2.rs:258.
-// The experimental Granular variant is intentionally omitted here
-// because Clyde does not opt into experimentalApi capabilities.
 type AskForApproval string
 
 const (
@@ -73,33 +73,50 @@ type RPCInitializeCapabilities struct {
 	OptOutNotificationMethods []string `json:"optOutNotificationMethods,omitempty"`
 }
 
-// RPCInitializeParams mirrors v1::InitializeParams at
+// initializeParams mirrors v1::InitializeParams at
 // research/codex/codex-rs/app-server-protocol/src/protocol/v1.rs:28.
-type RPCInitializeParams struct {
+type initializeParams struct {
 	ClientInfo   RPCClientInfo              `json:"clientInfo"`
 	Capabilities *RPCInitializeCapabilities `json:"capabilities,omitempty"`
 }
 
-// RPCThreadStartParams mirrors the v2::ThreadStartParams subset Clyde
-// actually emits today. Source:
-// research/codex/codex-rs/app-server-protocol/src/protocol/v2.rs:3343.
-type RPCThreadStartParams struct {
-	Model                  string         `json:"model,omitempty"`
-	Cwd                    string         `json:"cwd,omitempty"`
-	ApprovalPolicy         AskForApproval `json:"approvalPolicy,omitempty"`
-	BaseInstructions       string         `json:"baseInstructions,omitempty"`
-	DeveloperInstructions  string         `json:"developerInstructions,omitempty"`
-	Ephemeral              bool           `json:"ephemeral,omitempty"`
-	ServiceName            string         `json:"serviceName,omitempty"`
-	ExperimentalRawEvents  bool           `json:"experimentalRawEvents"`
-	PersistExtendedHistory bool           `json:"persistExtendedHistory"`
+// RPCDynamicTool declares a standalone function for an isolated Codex thread.
+type RPCDynamicTool struct {
+	Type        string `json:"type"`
+	Name        string `json:"name"`
+	Description string `json:"description"`
+	// The caller supplies the JSON Schema for the app-server's inputSchema.
+	InputSchema json.RawMessage `json:"inputSchema"`
 }
 
-// RPCThreadStartResponse mirrors the v2 thread/start response subset Clyde
+// RPCEnvironment identifies an app-server workspace.
+type RPCEnvironment struct {
+	EnvironmentID string `json:"environmentId"`
+	CWD           string `json:"cwd"`
+}
+
+// threadStartParams explicitly sets both instruction fields even when empty.
+// The app-server requires them to isolate threads from local instructions.
+type threadStartParams struct {
+	Model                 string           `json:"model,omitempty"`
+	Cwd                   string           `json:"cwd,omitempty"`
+	ApprovalPolicy        AskForApproval   `json:"approvalPolicy,omitempty"`
+	BaseInstructions      string           `json:"baseInstructions"`
+	DeveloperInstructions string           `json:"developerInstructions"`
+	IsolatedDynamicTools  bool             `json:"isolatedDynamicTools"`
+	Environments          []RPCEnvironment `json:"environments"`
+	DynamicTools          []RPCDynamicTool `json:"dynamicTools"`
+	Ephemeral             bool             `json:"ephemeral,omitempty"`
+	ServiceName           string           `json:"serviceName,omitempty"`
+	ExperimentalRawEvents bool             `json:"experimentalRawEvents"`
+}
+
+// threadStartResponse mirrors the v2 thread/start response subset Clyde
 // reads from the Codex app server.
-type RPCThreadStartResponse struct {
-	Thread RPCThread `json:"thread"`
-	Model  string    `json:"model,omitempty"`
+type threadStartResponse struct {
+	IsolatedDynamicTools bool      `json:"isolatedDynamicTools"`
+	Thread               RPCThread `json:"thread"`
+	Model                string    `json:"model,omitempty"`
 }
 
 // RPCThread mirrors the thread identity object returned by Codex.
@@ -119,23 +136,22 @@ type RPCTextElement struct {
 	Placeholder *string      `json:"placeholder"`
 }
 
-// RPCTurnInputItem mirrors the Text variant of v2::UserInput at
-// research/codex/codex-rs/app-server-protocol/src/protocol/v2.rs:5411.
-// Clyde's app-fallback path only emits text input items today; image,
-// local-image, skill, and mention variants are not used.
+// RPCTurnInputItem represents text and image variants of app-server UserInput.
 type RPCTurnInputItem struct {
 	Type         string           `json:"type"`
-	Text         string           `json:"text"`
-	TextElements []RPCTextElement `json:"text_elements"`
+	Text         string           `json:"text,omitempty"`
+	TextElements []RPCTextElement `json:"text_elements,omitempty"`
+	URL          string           `json:"url,omitempty"`
+	Detail       string           `json:"detail,omitempty"`
 }
 
-// RPCTurnStartParams mirrors the v2::TurnStartParams subset Clyde
+// turnStartParams mirrors the v2::TurnStartParams subset Clyde
 // emits. Source:
 // research/codex/codex-rs/app-server-protocol/src/protocol/v2.rs:5158.
 //
 // Both `effort` and `summary` are canonical turn-scoped overrides per
 // the Rust schema; they are not Clyde extensions.
-type RPCTurnStartParams struct {
+type turnStartParams struct {
 	ThreadID       string             `json:"threadId"`
 	Input          []RPCTurnInputItem `json:"input"`
 	CWD            string             `json:"cwd,omitempty"`
@@ -143,11 +159,12 @@ type RPCTurnStartParams struct {
 	Model          string             `json:"model,omitempty"`
 	Effort         ReasoningEffort    `json:"effort,omitempty"`
 	Summary        ReasoningSummary   `json:"summary,omitempty"`
+	ServiceTier    string             `json:"serviceTier,omitempty"`
+	// The app-server accepts the caller's JSON Schema in outputSchema.
+	OutputSchema json.RawMessage `json:"outputSchema,omitempty"`
 }
 
-// RPCThreadArchiveParams mirrors v2::ThreadArchiveParams at
-// research/codex/codex-rs/app-server-protocol/src/protocol/v2.rs:3659.
-type RPCThreadArchiveParams struct {
+type threadUnsubscribeParams struct {
 	ThreadID string `json:"threadId"`
 }
 
@@ -241,9 +258,10 @@ type RPCThreadTokenUsage struct {
 
 // RPCTokenUsage mirrors token counts returned by Codex.
 type RPCTokenUsage struct {
-	TotalTokens           int `json:"totalTokens"`
-	InputTokens           int `json:"inputTokens"`
-	CachedInputTokens     int `json:"cachedInputTokens"`
-	OutputTokens          int `json:"outputTokens"`
-	ReasoningOutputTokens int `json:"reasoningOutputTokens"`
+	CacheWriteInputTokens *int `json:"cacheWriteInputTokens,omitempty"`
+	TotalTokens           int  `json:"totalTokens"`
+	InputTokens           int  `json:"inputTokens"`
+	CachedInputTokens     int  `json:"cachedInputTokens"`
+	OutputTokens          int  `json:"outputTokens"`
+	ReasoningOutputTokens int  `json:"reasoningOutputTokens"`
 }

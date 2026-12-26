@@ -127,6 +127,18 @@ func (history *savedHistory) add(raw json.RawMessage) error {
 		return errSavedReasoning
 	}
 
+	var message openai.ChatMessage
+	message.Role = string(codexChatRoleAssistant)
+	message.ReplayParts = item.replayParts()
+	history.result = append(history.result, history.messages[history.offset:history.position]...)
+	history.result = append(history.result, message)
+	history.offset = history.position
+	history.items = append(history.items, raw)
+
+	return nil
+}
+
+func (item *savedItem) replayParts() []render.SyntheticPart {
 	summary, _ := item.ReasoningMessage()
 	var part render.SyntheticPart
 	part.Kind = render.SyntheticReasoning
@@ -134,13 +146,6 @@ func (history *savedHistory) add(raw json.RawMessage) error {
 	part.Ref = item.ID
 	part.Encrypted = item.Encrypted
 	part.Body = summary.Reasoning
-	var message openai.ChatMessage
-	message.Role = string(codexChatRoleAssistant)
-	message.ReplayParts = []render.SyntheticPart{part}
-	history.result = append(history.result, history.messages[history.offset:history.position]...)
-	history.result = append(history.result, message)
-	history.offset = history.position
-	history.items = append(history.items, raw)
 
-	return nil
+	return []render.SyntheticPart{part}
 }
