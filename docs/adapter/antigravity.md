@@ -143,6 +143,16 @@ and model. Code Assist must enable `enable-prompt-cache-keep-alive` and
 set a positive `prompt_cache_keep_alive_max_pings`. If a lookup fails,
 Clyde skips keepalives and continues the original request.
 
+Clyde matches model aliases by the provider's model identifier. Model
+settings override account settings. If the model ignores a setting,
+Clyde excludes it from both sources.
+
+Code Assist normally supplies account settings through `listExperiments`.
+When Google enables `use-aicode-mendel`, Clyde requests the AI Code
+configuration and uses Code Assist if that lookup fails. Business accounts
+use the enterprise project configuration or the pay-as-you-go default
+configuration according to the account track.
+
 The first ping runs 4 minutes and 30 seconds after Code Assist reports
 prompt usage, even if the answer is still streaming. If a successful
 stream omits prompt usage, Clyde measures from the request start.

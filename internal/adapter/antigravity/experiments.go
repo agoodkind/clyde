@@ -63,12 +63,23 @@ func (p *Provider) keepAlivePolicy(
 	token string,
 	fingerprint string,
 	model string,
+	identity WireIdentity,
 ) keepAlivePolicy {
 	var disabled keepAlivePolicy
 
 	model = strings.TrimSpace(model)
 	if token == "" || fingerprint == "" || model == "" {
 		return disabled
+	}
+
+	track := identity.AicodeAccountTrack
+	if businessTrack(track) {
+		config := p.experimentConfig(ctx, token, fingerprint, track)
+		if config == nil {
+			return disabled
+		}
+
+		return config.policy(model, identity.ModelEnums[model], nil)
 	}
 
 	flags := p.accountExperiments(ctx, token, fingerprint)
@@ -81,12 +92,14 @@ func (p *Provider) keepAlivePolicy(
 		return disabled
 	}
 
-	entry, found := models[model]
-	if !found {
-		return disabled
+	if flags["use-aicode-mendel"].BoolValue && p.aicodeBaseURL != "" {
+		config := p.experimentConfig(ctx, token, fingerprint, track)
+		if config != nil {
+			return config.policy(model, identity.ModelEnums[model], models)
+		}
 	}
 
-	return entry.keepAlivePolicy(flags)
+	return effectiveKeepAlivePolicy(model, identity.ModelEnums[model], models, flags)
 }
 
 func (model availableModel) keepAlivePolicy(flags experimentFlags) keepAlivePolicy {
@@ -147,10 +160,11 @@ func (p *Provider) accountExperiments(
 type experimentCache struct {
 	account experimentSource[experimentFlags]
 	models  experimentSource[map[string]availableModel]
+	config  experimentSource[*experimentConfig]
 }
 
 type experimentData interface {
-	experimentFlags | map[string]availableModel
+	experimentFlags | map[string]availableModel | *experimentConfig
 }
 
 type experimentSource[T experimentData] struct {

@@ -118,6 +118,15 @@ func (p *Provider) resolveModelEnum(
 		return fromBaseline
 	}
 
+	if businessTrack(identity.AicodeAccountTrack) {
+		config := p.experimentConfig(ctx, token, fingerprint, identity.AicodeAccountTrack)
+		if config == nil {
+			return ""
+		}
+
+		return config.models[trimmed].Model
+	}
+
 	models, err := p.modelCatalog(ctx, token, fingerprint, modelEnumCacheTTL)
 	if err != nil {
 		return ""

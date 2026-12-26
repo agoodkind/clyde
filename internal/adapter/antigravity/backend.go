@@ -303,7 +303,7 @@ func (p *Provider) Execute(
 	}
 
 	if turn != nil {
-		turn.prepare(ctx, p, envelope, token)
+		turn.prepare(ctx, p, envelope, token, identity)
 	}
 
 	response, err := p.openStream(ctx, token, envelope, headers)

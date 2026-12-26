@@ -19,7 +19,7 @@ const enabledExperiments = `{"flags":[
     {"name":"prompt_cache_keep_alive_max_pings","intValue":"3"}
 ]}`
 
-func experimentProvider(t *testing.T, transport streamTransport) *Provider {
+func experimentProvider(t *testing.T, transport roundTripFunc) *Provider {
 	t.Helper()
 
 	backend, err := NewProvider(provider.Deps{
@@ -103,7 +103,7 @@ func TestKeepAliveExperimentPrecedence(t *testing.T) {
 		"zero":       {},
 		"missing":    {},
 	} {
-		if got := backend.keepAlivePolicy(ctx, "fixture", "account", model); got != want {
+		if got := backend.keepAlivePolicy(ctx, "fixture", "account", model, identity); got != want {
 			t.Errorf("%s policy = %+v, want %+v", model, got, want)
 		}
 	}
@@ -137,7 +137,13 @@ func TestKeepAliveExperimentsRefreshPerAccount(t *testing.T) {
 			check := func(account string, want int64) {
 				t.Helper()
 
-				policy := backend.keepAlivePolicy(t.Context(), "fixture", account, "model")
+				policy := backend.keepAlivePolicy(
+					t.Context(),
+					"fixture",
+					account,
+					"model",
+					WireIdentity{},
+				)
 				if policy.maxPings != want {
 					t.Fatalf("%s max pings = %d, want %d", account, policy.maxPings, want)
 				}
@@ -191,7 +197,13 @@ func TestKeepAliveExperimentsShareRefresh(t *testing.T) {
 
 			results := make(chan int64, 3)
 			request := func(ctx context.Context) {
-				results <- backend.keepAlivePolicy(ctx, "fixture", "account", "model").maxPings
+				results <- backend.keepAlivePolicy(
+					ctx,
+					"fixture",
+					"account",
+					"model",
+					WireIdentity{},
+				).maxPings
 			}
 
 			go request(t.Context())
