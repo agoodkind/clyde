@@ -33,7 +33,7 @@ type ResponseCreateWsRequest struct {
 	Input              []codexwire.InputItem        `json:"input,omitempty"`
 	Tools              []codexwire.ToolSpec         `json:"tools,omitempty"`
 	ToolChoice         string                       `json:"tool_choice,omitempty"`
-	ParallelToolCalls  bool                         `json:"parallel_tool_calls,omitempty"`
+	ParallelToolCalls  bool                         `json:"parallel_tool_calls"`
 	Reasoning          *Reasoning                   `json:"reasoning,omitempty"`
 	Store              bool                         `json:"store"`
 	Stream             bool                         `json:"stream"`

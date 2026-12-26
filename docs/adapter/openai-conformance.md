@@ -131,6 +131,7 @@ Request fields that Codex, Anthropic, and Antigravity handle differently (OpenAI
 
 | Field | Codex | Anthropic | Antigravity |
 | --- | --- | --- | --- |
+| `parallel_tool_calls: false` | Forwarded | Limits tool use to one call per turn | Both listeners reject the request before generation. |
 | `n` above 1 | Rejected | Rejected | Rejected |
 | `temperature` | Rejected unless 1 | Forwarded up to 1 | Forwarded |
 | `top_p` | Rejected unless 1 | Forwarded | Forwarded |

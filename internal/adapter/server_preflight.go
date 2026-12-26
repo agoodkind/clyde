@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"strings"
 
+	adaptercompat "goodkind.io/clyde/internal/adapter/compat"
 	adapterresolver "goodkind.io/clyde/internal/adapter/resolver"
 	"goodkind.io/clyde/internal/slogger"
 )
@@ -277,6 +278,13 @@ func (s *Server) preflightChat(
 	resolved *adapterresolver.ResolvedRequest,
 	reqID string,
 ) *adapterError {
+	if rejection, rejected := adaptercompat.SerialToolRejection(
+		resolved.Provider,
+		req.ParallelTools,
+	); rejected {
+		return adapterErrRejectedParameter(rejection)
+	}
+
 	if err := s.validateAudio(ctx, req, reqID); err != nil {
 		return err
 	}
