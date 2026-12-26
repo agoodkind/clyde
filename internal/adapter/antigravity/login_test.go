@@ -59,6 +59,10 @@ func TestKeepAliveCredentialRefresh(t *testing.T) {
 						t.Error("ping ignored the renewed token in the credential source")
 					}
 
+					if calls == 1 {
+						return keepAliveResponse(cachedFrame + generationFinishedFrame), nil
+					}
+
 					return keepAliveResponse(cachedFrame), nil
 				},
 			)
@@ -135,6 +139,10 @@ func TestKeepAliveRouteChangeByProfile(t *testing.T) {
 						t.Error("wrong account sent a ping")
 					}
 
+					if calls <= 2 {
+						return keepAliveResponse(promptReadFrame + generationFinishedFrame), nil
+					}
+
 					return keepAliveResponse(promptReadFrame), nil
 				},
 			)
@@ -203,6 +211,10 @@ func TestKeepAliveDelayedTurnCannotReplaceNewAccount(t *testing.T) {
 				t,
 				func(req *http.Request) (*http.Response, error) {
 					sent <- req.Header.Get("Authorization")
+
+					if len(sent) <= 3 {
+						return keepAliveResponse(promptReadFrame + generationFinishedFrame), nil
+					}
 
 					return keepAliveResponse(promptReadFrame), nil
 				},

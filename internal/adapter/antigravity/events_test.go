@@ -64,3 +64,25 @@ func TestGeminiAdjacentEvents(t *testing.T) {
 		t.Fatalf("the first complete line must emit before the next read: %v", err)
 	}
 }
+
+func TestGeminiDoneEventCompletesGeneration(t *testing.T) {
+	const answer = `data: {"response":{"candidates":[{"content":{"parts":[{"text":"answer"}]},"finishReason":"FINISH_REASON_UNSPECIFIED"}]}}` + "\n\n"
+
+	for _, terminal := range []string{"data: [DONE]\n\n", "event: done\n\n"} {
+		var events streamRecorder
+		result, err := antigravity.ReadStream(
+			t.Context(),
+			strings.NewReader(answer+terminal),
+			&events,
+		)
+		if err != nil || result.FinishReason != "stop" || len(events) != 1 {
+			t.Fatalf(
+				"terminal %q returned result %+v, events %v, error %v",
+				terminal,
+				result,
+				events,
+				err,
+			)
+		}
+	}
+}

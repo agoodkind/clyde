@@ -6,8 +6,9 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net/http"
 
-	"goodkind.io/clyde/internal/adapter/finishreason"
+	"goodkind.io/clyde/internal/adapter/errcontract"
 	"goodkind.io/clyde/internal/adapter/provider"
 )
 
@@ -59,13 +60,15 @@ type streamUsage struct {
 //
 // Results:
 //   - result: accumulated usage, tool metadata, finish reason, and trace ID.
-//   - error: context cancellation, JSON decode, scanner, or writer failure.
+//   - error: incomplete generation, context cancellation, or stream failure.
 func ReadStream(
 	ctx context.Context,
 	body io.Reader,
 	writer provider.EventWriter,
 ) (provider.Result, error) {
-	return readGeneration(ctx, body, writer, nil)
+	state, err := readGeneration(ctx, body, writer, nil)
+
+	return state.result, err
 }
 
 func readGeneration(
@@ -73,9 +76,9 @@ func readGeneration(
 	body io.Reader,
 	writer provider.EventWriter,
 	turn *keepAliveTurn,
-) (provider.Result, error) {
+) (streamTranslator, error) {
 	var state streamTranslator
-	err := scanStream(
+	terminal, err := scanStream(
 		ctx,
 		body,
 		func(chunk streamChunk) (bool, error) {
@@ -87,22 +90,44 @@ func readGeneration(
 		},
 	)
 	if err != nil {
-		return state.result, err
+		if errors.Is(err, io.ErrUnexpectedEOF) && !state.wroteEvent &&
+			state.result.FinishReason == "" {
+			return state, incompleteGenerationError(true)
+		}
+
+		return state, err
 	}
 
 	if err := state.flushCall(ctx, writer); err != nil {
-		return state.result, err
+		return state, err
 	}
 
 	if state.result.FinishReason == "" {
-		state.result.FinishReason = finishreason.FromGemini("")
+		if !terminal || !state.hasOutput {
+			return state, incompleteGenerationError(!state.wroteEvent)
+		}
+
+		state.finish("STOP")
 	}
 
 	if turn != nil {
 		turn.succeeded = true
 	}
 
-	return state.result, nil
+	return state, nil
+}
+
+func incompleteGenerationError(retryable bool) *UpstreamError {
+	return &UpstreamError{
+		Status:     http.StatusBadGateway,
+		Code:       "incomplete_generation",
+		Message:    "Antigravity stream ended before generation completed",
+		Class:      errcontract.UpstreamClassServerError,
+		Retryable:  retryable,
+		RetryAfter: 0,
+		Quota:      nil,
+		Suspended:  false,
+	}
 }
 
 func hasPromptUsage(usage *streamUsage) bool {

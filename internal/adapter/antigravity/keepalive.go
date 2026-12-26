@@ -367,7 +367,7 @@ func (backend *Provider) ping(
 		return usage, fmt.Errorf("send prompt cache keepalive: %w", err)
 	}
 	defer response.Body.Close()
-	err = scanStream(
+	_, err = scanStream(
 		ctx,
 		response.Body,
 		func(chunk streamChunk) (bool, error) {

@@ -25,6 +25,10 @@ func (antigravityFixtureAuth) Token(context.Context) (string, error) {
 func newAntigravityTestUpstream(t *testing.T, generation http.Handler) *httptest.Server {
 	t.Helper()
 
+	return newLoopbackHTTPServer(t, antigravityTestUpstreamHandler(generation))
+}
+
+func antigravityTestUpstreamHandler(generation http.Handler) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc(
 		"POST /v1internal:listExperiments",
@@ -50,17 +54,23 @@ func newAntigravityTestUpstream(t *testing.T, generation http.Handler) *httptest
 	)
 	mux.Handle("POST /v1internal:streamGenerateContent", generation)
 
-	return newLoopbackHTTPServer(t, mux)
+	return mux
 }
 
 func newAntigravityRoutingServer(t *testing.T, upstream http.Handler) *Server {
 	t.Helper()
 	wire := newAntigravityTestUpstream(t, upstream)
 
+	return newAntigravityRoutingServerAt(t, wire.URL)
+}
+
+func newAntigravityRoutingServerAt(t *testing.T, baseURL string) *Server {
+	t.Helper()
+
 	cfg := baseConfig()
 	cfg.Antigravity = config.AdapterAntigravity{
 		Enabled:       true,
-		BaseURL:       wire.URL,
+		BaseURL:       baseURL,
 		ClientVersion: "1.2.3",
 		ClientID:      "fixture-client",
 		ClientSecret:  "fixture-secret",

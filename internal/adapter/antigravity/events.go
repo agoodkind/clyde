@@ -25,7 +25,7 @@ func scanStream(
 	ctx context.Context,
 	body io.Reader,
 	visit func(streamChunk) (bool, error),
-) error {
+) (bool, error) {
 	scanner := bufio.NewScanner(body)
 	scanner.Split(splitEventLine)
 	scanner.Buffer(make([]byte, initialEventBytes), maxStreamEventBytes)
@@ -34,13 +34,13 @@ func scanStream(
 
 	for scanner.Scan() {
 		if err := ctx.Err(); err != nil {
-			return geminiStreamError(ctx, "read", err)
+			return false, geminiStreamError(ctx, "read", err)
 		}
 
 		line := scanner.Bytes()
 		if len(line) != 0 {
 			if err := event.add(line); err != nil {
-				return err
+				return false, err
 			}
 
 			// Code Assist can send consecutive JSON objects without a blank line.
@@ -51,23 +51,23 @@ func scanStream(
 		}
 
 		if done, err := event.dispatch(ctx, visit); done || err != nil {
-			return err
+			return event.terminal, err
 		}
 
 		event = streamEvent{data: event.data[:0], raw: false, terminal: false}
 	}
 
 	if err := scanner.Err(); err != nil {
-		return geminiStreamError(ctx, "scan", err)
+		return false, geminiStreamError(ctx, "scan", err)
 	}
 
 	if err := ctx.Err(); err != nil {
-		return geminiStreamError(ctx, "read", err)
+		return false, geminiStreamError(ctx, "read", err)
 	}
 
 	_, err := event.dispatch(ctx, visit)
 
-	return err
+	return event.terminal, err
 }
 
 // Event streams permit LF, CRLF, and CR. A read can end between CR and LF.

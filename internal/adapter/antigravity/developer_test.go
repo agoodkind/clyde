@@ -32,7 +32,7 @@ func TestMidConversationDeveloperInstructions(t *testing.T) {
 
 				sent = envelope.Request.Contents
 
-				return keepAliveResponse(promptReadFrame), nil
+				return keepAliveResponse(promptReadFrame + generationFinishedFrame), nil
 			},
 		)
 

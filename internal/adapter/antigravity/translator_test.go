@@ -19,7 +19,7 @@ func TestGeminiToolSignatureRoundTrip(t *testing.T) {
 	const signature = "fixture-opaque-signature"
 	const stream = "data: " +
 		`{"response":{"candidates":[{"content":{"parts":[{"functionCall":` +
-		`{"name":"lookup","args":{"key":1}},"thoughtSignature":"` + signature + `"}]}}],` +
+		`{"name":"lookup","args":{"key":1}},"thoughtSignature":"` + signature + `"}]},"finishReason":"STOP"}],` +
 		`"usageMetadata":{"promptTokenCount":10,"cachedContentTokenCount":3,"candidatesTokenCount":2,"totalTokenCount":12}}}`
 
 	var events streamRecorder
