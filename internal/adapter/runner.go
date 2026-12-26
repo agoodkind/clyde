@@ -2,6 +2,7 @@ package adapter
 
 import (
 	adaptercodex "goodkind.io/clyde/internal/adapter/codex"
+	"goodkind.io/clyde/internal/adapter/files"
 	adapterprovider "goodkind.io/clyde/internal/adapter/provider"
 	"goodkind.io/clyde/internal/adapter/replay"
 	adapterresolver "goodkind.io/clyde/internal/adapter/resolver"
@@ -49,6 +50,8 @@ type Deps struct {
 	CaptureStore *capture.Store
 	// ReplyStore persists completed adapter reply metadata across reloads.
 	ReplyStore replay.Store
+	// Files stores uploads shared by all authenticated listeners.
+	Files files.Store
 	// Group is the daemon lifecycle group the adapter attaches its ingress,
 	// egress, and codex websocket session registries to. The daemon sets the
 	// real group; when nil (isolated adapter tests), New constructs a throwaway

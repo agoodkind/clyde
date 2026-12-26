@@ -279,6 +279,7 @@ func (s *Server) chatRequestBodyLimit(path string) int64 {
 
 func (s *Server) routes() *http.ServeMux {
 	mux := http.NewServeMux()
+	s.registerFileRoutes(mux)
 	mux.HandleFunc("/healthz", s.handle(adapterRouteHealth, s.handleHealth))
 	mux.HandleFunc("/v1/models", s.handle(adapterRouteOpenAI, s.auth(s.handleModels)))
 	mux.HandleFunc(usagePath, s.handle(adapterRouteOpenAI, s.auth(s.handleUsage)))
@@ -317,6 +318,9 @@ func (s *Server) handleRoot(ctx context.Context, hctx *handlerCtx) error {
 		Paths: []string{
 			"/v1/models",
 			usagePath,
+			filesPath,
+			filesPath + "/{id}",
+			filesPath + "/{id}/content",
 			"/v1/models/{model}",
 			"/v1/chat/completions",
 			"/v1/responses",
