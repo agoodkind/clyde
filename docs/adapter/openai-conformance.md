@@ -164,14 +164,14 @@ encoded Code Assist request for retries.
 
 When ingress capture and recording are active, Clyde writes the decoded
 upload to a private temporary file. Clyde removes the directory entry before
-writing and closes the file after the exchange. It scans for credentials
+writing and closes the file after the exchange. With [body redaction](../logging/config.md) enabled, Clyde scans for credentials
 even beyond the capture limit. If Clyde cannot safely redact a partial
 request, it stores a redaction marker.
 
 Enabling `adapter.debug_raw_responses_capture` saves the original decoded
 request bytes up to the capture limit for this streaming path. These bytes
-can include credentials and private content. Clyde still redacts credential
-headers and responses. The setting defaults to false.
+can include credentials and private content. Clyde still strips credential headers. The capture store setting controls
+response body redaction. The streaming option defaults to false.
 
 ## Rejected fields and provider limits
 

@@ -164,6 +164,7 @@ func openMITMCaptureStore(
 		ctx,
 		capture.Config{
 			RecordingDisabled: deadline.IsZero(),
+			RedactionDisabled: !cfg.MITM.CaptureStore.RedactionEnabled(),
 			RecordingUntil:    deadline,
 			RetentionResolved: true,
 			Dir:               cfg.MITM.CaptureDir,

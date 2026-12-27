@@ -139,8 +139,8 @@ func recordCodexEgress(store *capture.Store, corr correlation.Context, in codexE
 	bodyValues, bodyValuesComplete := capture.SensitiveHTTPBodyValuesWithStatus(in.reqBody)
 	requestValues = append(requestValues, bodyValues...)
 	requestValuesComplete = requestValuesComplete && bodyValuesComplete
-	requestHeaders, requestBody := capture.RedactHTTP(in.reqHeaders, in.reqBody)
-	responseHeaders, responseBody := capture.RedactHTTPWithSensitiveValuesStatus(
+	requestHeaders, requestBody := store.RedactHTTP(in.reqHeaders, in.reqBody)
+	responseHeaders, responseBody := store.RedactHTTPWithSensitiveValuesStatus(
 		in.respHeaders,
 		in.respBody,
 		requestValues,

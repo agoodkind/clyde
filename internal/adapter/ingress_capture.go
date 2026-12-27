@@ -101,7 +101,7 @@ func (s *Server) beginIngressCapture(hctx *handlerCtx) *ingressCaptureWriter {
 // that errored before any write carries the status of the returned
 // adapterError and an empty response body, because the error envelope is
 // rendered downstream on the raw writer rather than through the wrapper.
-// Credential and account values are removed from both captured stages.
+// The store applies the configured body redaction policy to both copies.
 func (s *Server) finishIngressCapture(
 	capW *ingressCaptureWriter,
 	corr correlation.Context,
@@ -123,8 +123,8 @@ func (s *Server) finishIngressCapture(
 	)
 	requestSensitiveValues = append(requestSensitiveValues, bodySensitiveValues...)
 	requestSensitiveValuesComplete = requestSensitiveValuesComplete && bodySensitiveValuesComplete
-	requestHeaders, requestBody := capture.RedactHTTP(r.Header, body)
-	responseHeaders, responseBody := capture.RedactHTTPWithSensitiveValuesStatus(
+	requestHeaders, requestBody := s.deps.CaptureStore.RedactHTTP(r.Header, body)
+	responseHeaders, responseBody := s.deps.CaptureStore.RedactHTTPWithSensitiveValuesStatus(
 		capW.Header(),
 		capW.body.Bytes(),
 		requestSensitiveValues,

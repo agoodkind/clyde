@@ -88,32 +88,16 @@ func (u *usageClient) captureUsage(
 		return
 	}
 
-	values, complete := capture.SensitiveHTTPHeaderValuesWithStatus(req.Header)
-	headers, _ := capture.RedactHTTP(req.Header, nil)
-	responseHeaders, data := capture.RedactHTTPWithSensitiveValuesStatus(
-		resp.Header,
-		body,
-		values,
-		complete,
-	)
-	token := strings.TrimPrefix(req.Header.Get("Authorization"), "Bearer ")
-
-	for _, entries := range responseHeaders {
-		for i, entry := range entries {
-			entries[i] = strings.ReplaceAll(entry, token, "[REDACTED]")
-		}
-	}
-
 	exchange := egressExchange{
 		method:     req.Method,
 		host:       req.URL.Host,
 		path:       req.URL.Path,
 		reqType:    "",
-		reqHeaders: headers,
+		reqHeaders: req.Header,
 		reqBody:    nil,
 		started:    started,
 	}
-	exchange.record(ctx, u.store, "adapter.anthropic.quota", resp.StatusCode, responseHeaders, data)
+	exchange.record(ctx, u.store, "adapter.anthropic.quota", resp.StatusCode, resp.Header, body)
 }
 
 func (ex egressExchange) record(
@@ -124,6 +108,24 @@ func (ex egressExchange) record(
 	respHeaders http.Header,
 	respBody []byte,
 ) {
+	values, complete := capture.SensitiveHTTPHeaderValuesWithStatus(ex.reqHeaders)
+	bodyValues, bodyComplete := capture.SensitiveHTTPBodyValuesWithStatus(ex.reqBody)
+	headers, body := store.RedactHTTP(ex.reqHeaders, ex.reqBody)
+	responseHeaders, data := store.RedactHTTPWithSensitiveValuesStatus(
+		respHeaders,
+		respBody,
+		append(values, bodyValues...),
+		complete && bodyComplete,
+	)
+	token := strings.TrimPrefix(ex.reqHeaders.Get("Authorization"), "Bearer ")
+	if token != "" {
+		for _, entries := range responseHeaders {
+			for i, entry := range entries {
+				entries[i] = strings.ReplaceAll(entry, token, "[REDACTED]")
+			}
+		}
+	}
+
 	store.RecordExchange(
 		correlation.FromContext(ctx),
 		capture.Exchange{
@@ -134,14 +136,14 @@ func (ex egressExchange) record(
 			Method:             ex.method,
 			Path:               ex.path,
 			Status:             status,
-			UpstreamRequestID:  respHeaders.Get("Request-Id"),
+			UpstreamRequestID:  responseHeaders.Get("Request-Id"),
 			SessionID:          sessionID,
 			ConversationID:     "",
 			ConversationSource: "",
-			RequestHeaders:     ex.reqHeaders,
-			ResponseHeaders:    respHeaders,
-			RequestBody:        ex.reqBody,
-			ResponseBody:       respBody,
+			RequestHeaders:     headers,
+			ResponseHeaders:    responseHeaders,
+			RequestBody:        body,
+			ResponseBody:       data,
 			RequestType:        ex.reqType,
 			ResponseType:       respHeaders.Get("Content-Type"),
 			Started:            ex.started,

@@ -73,6 +73,9 @@ const (
 type Config struct {
 	// RecordingDisabled stops exchange writes without disabling baseline storage.
 	RecordingDisabled bool
+	// RedactionDisabled preserves adapter bodies in local captures.
+	// The adapter still strips credential headers.
+	RedactionDisabled bool
 	// RecordingUntil stops exchange writes at this deadline. A zero deadline
 	// leaves direct store callers unrestricted unless RecordingDisabled is true.
 	RecordingUntil time.Time

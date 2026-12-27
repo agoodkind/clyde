@@ -70,13 +70,11 @@ func RunListener(
 
 	runtime := newRuntimeServices(nil, log, nil)
 	defer runtime.shutdown(context.WithoutCancel(ctx))
-	store, err := capture.OpenOneOff(
-		ctx,
-		opts.Dir,
-		local.MITM.CaptureStore.MaxBodyBytes,
-		log,
-		opts.Committed,
-	)
+	var storeConfig capture.Config
+	storeConfig.Dir = opts.Dir
+	storeConfig.MaxBodyBytes = local.MITM.CaptureStore.MaxBodyBytes
+	storeConfig.RedactionDisabled = !local.MITM.CaptureStore.RedactionEnabled()
+	store, err := capture.OpenOneOff(ctx, storeConfig, log, opts.Committed)
 	if err != nil {
 		log.ErrorContext(ctx, "listener.capture.open_failed", "path", opts.Dir, "err", err)
 

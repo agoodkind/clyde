@@ -90,10 +90,27 @@ type MITMCaptureStoreConfig struct {
 	MaxBodyBytes             int    `json:"maxBodyBytes,omitempty" toml:"max_body_bytes,omitempty"`
 	// RecordUntil enables exchange recording until this RFC3339 timestamp.
 	// An empty or expired timestamp disables exchange recording.
-	RecordUntil       string   `json:"recordUntil,omitempty" toml:"record_until,omitempty"`
+	RecordUntil string `json:"recordUntil,omitempty" toml:"record_until,omitempty"`
+	// Redact controls adapter body redaction. The default is true.
+	Redact            *bool    `json:"redact,omitempty"            toml:"redact,omitempty"`
 	RetentionMaxAge   Duration `json:"retentionMaxAge,omitempty" toml:"retention_max_age,omitempty"`
 	RetentionMaxBytes int64    `json:"retentionMaxBytes,omitempty" toml:"retention_max_bytes,omitempty"`
 	RetentionInterval Duration `json:"retentionInterval,omitempty" toml:"retention_interval,omitempty"`
+}
+
+// RedactionEnabled reports whether the adapter masks sensitive body fields.
+//
+// Only an explicit false value enables raw bodies.
+//
+// Example:
+//
+//	true
+func (c MITMCaptureStoreConfig) RedactionEnabled() bool {
+	if c.Redact == nil {
+		return true
+	}
+
+	return *c.Redact
 }
 
 // RecordingDeadline parses the absolute exchange-recording expiration.
