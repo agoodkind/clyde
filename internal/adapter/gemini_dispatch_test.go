@@ -739,8 +739,10 @@ func TestAntigravityResponsesWebSearchAndEncryptedReasoningRoundTrip(t *testing.
 		t.Fatalf("upstream calls = %d, want 4", len(upstreamBodies))
 	}
 
-	if !strings.Contains(upstreamBodies[3], `"thoughtSignature":"sig-turn-1"`) {
-		t.Fatalf("turn 2 upstream request missing restored thoughtSignature: %s", upstreamBodies[3])
+	const signedAnswer = `{"text":"Final grounded answer.","thoughtSignature":"sig-turn-1"}`
+	if !strings.Contains(upstreamBodies[3], signedAnswer) ||
+		strings.Count(upstreamBodies[3], "sig-turn-1") != 1 {
+		t.Fatal("expected one signature on the replayed answer text")
 	}
 
 	if strings.Contains(upstreamBodies[3], "foreign-openai-blob") {

@@ -537,3 +537,64 @@ func TestBuildGenerateContentThoughtSignatureAndToolThoughtReplay(t *testing.T) 
 		t.Fatalf("standalone parts = %+v, want single signature-only part", standaloneParts)
 	}
 }
+
+func TestSignedResponsesRepliesStayWithTheirText(t *testing.T) {
+	signature := func(value string) openai.ChatMessage {
+		item := openai.ResponsesInputMessage{
+			Type:             "reasoning",
+			EncryptedContent: "clyde:v1:antigravity:" + value,
+		}
+		message, ok := item.ReasoningMessage()
+		if !ok {
+			t.Fatal("expected a replayable reasoning item")
+		}
+
+		return message
+	}
+
+	second := signature("second")
+	second.Reasoning = "summary"
+	var request resolver.ResolvedRequest
+	request.Model = "gemini-fixture"
+	request.OpenAI.Messages = []openai.ChatMessage{
+		signature("first"),
+		{Role: "assistant", Content: json.RawMessage(`"one"`)},
+		{Role: "user", Content: json.RawMessage(`"next"`)},
+		second,
+		{Role: "assistant", Content: json.RawMessage(`"two"`)},
+		signature("orphan"),
+		{Role: "user", Content: json.RawMessage(`"another turn"`)},
+		{Role: "assistant", Content: json.RawMessage(`"three"`)},
+		{Role: "user", Content: json.RawMessage(`"continue"`)},
+	}
+
+	body, err := antigravity.BuildGenerateContent(request, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if len(body.Contents) != 7 {
+		t.Fatalf("got %d entries, want 7", len(body.Contents))
+	}
+
+	first := body.Contents[0].Parts
+	if len(first) != 1 || first[0].Text == nil || *first[0].Text != "one" ||
+		first[0].ThoughtSignature != "first" {
+		t.Fatal("first reply lost its text or signature")
+	}
+
+	parts := body.Contents[2].Parts
+	if len(parts) != 2 || !parts[0].Thought || parts[0].Text == nil ||
+		*parts[0].Text != "summary" || parts[0].ThoughtSignature != "" {
+		t.Fatal("expected an unsigned summary before the second reply")
+	}
+
+	if parts[1].Text == nil || *parts[1].Text != "two" || parts[1].ThoughtSignature != "second" {
+		t.Fatal("second reply lost its text or signature")
+	}
+
+	if body.Contents[3].Parts[0].ThoughtSignature != "orphan" ||
+		body.Contents[5].Parts[0].ThoughtSignature != "" {
+		t.Fatal("a signature crossed a user message")
+	}
+}

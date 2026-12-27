@@ -2,6 +2,7 @@ package antigravity
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"log/slog"
@@ -97,14 +98,22 @@ func buildGenerateContent(
 	calls := make(map[string]string)
 	visionDisabled := request.VisionCapability != nil && !*request.VisionCapability
 
-	for index, message := range request.OpenAI.Messages {
+	messages := request.OpenAI.Messages
+
+	for index, message := range messages {
 		item, err := mapMessage(message, calls, visionDisabled)
 		if err != nil {
 			return GenerateContentRequest{}, "", err
 		}
 
+		if index > 0 && restoreSignedReply(&messages[index-1], &messages[index], &item) {
+			result.Contents[len(result.Contents)-1] = item
+
+			continue
+		}
+
 		if messageRole(message.Role) == roleTool && index > 0 &&
-			messageRole(request.OpenAI.Messages[index-1].Role) == roleTool {
+			messageRole(messages[index-1].Role) == roleTool {
 			previous := &result.Contents[len(result.Contents)-1]
 			previous.Parts = append(previous.Parts, item.Parts...)
 
@@ -574,6 +583,37 @@ func appendReplayParts(
 	}
 
 	return false
+}
+
+// Responses clients can return the signature in a reasoning item immediately
+// before the assistant reply. Only combine this pair within a single turn.
+func restoreSignedReply(reasoning, reply *openai.ChatMessage, item *content) bool {
+	if messageRole(reasoning.Role) != roleAssistant || len(reasoning.ReplayParts) != 1 ||
+		len(reasoning.Content) != 0 || len(reasoning.ToolCalls) != 0 {
+		return false
+	}
+
+	saved := reasoning.ReplayParts[0]
+	if saved.Kind != render.SyntheticThoughtSignature || saved.Origin != render.OriginAntigravity ||
+		saved.Signature == "" {
+		return false
+	}
+
+	if item.Role != roleModel || len(reply.ReplayParts) != 0 {
+		return false
+	}
+
+	if text, plain := reply.PlainContentText(); !plain || text == "" {
+		return false
+	}
+
+	attachThoughtSignature(item, saved.Signature)
+
+	if summary := cmp.Or(reasoning.ReasoningContent, reasoning.Reasoning); summary != "" {
+		item.Parts = append([]part{thoughtPart(summary)}, item.Parts...)
+	}
+
+	return true
 }
 
 // attachThoughtSignature places signature on the most recent non-thought text
