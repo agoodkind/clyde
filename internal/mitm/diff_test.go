@@ -116,8 +116,8 @@ func TestDiffAdapterSnapshotReportsMissingFieldsAndBetas(t *testing.T) {
 	}
 
 	fr := report.FlavorReports[0]
-	if fr.Slug != "claude-code-interactive-22222222" {
-		t.Errorf("matched reference slug = %q, want claude-code-interactive-22222222", fr.Slug)
+	if fr.Slug != "claude-code-interactive-99999999" {
+		t.Errorf("flavor report slug = %q, want claude-code-interactive-99999999", fr.Slug)
 	}
 
 	if !slices.Contains(fr.BodyMissing, "data_flow") {
@@ -130,5 +130,64 @@ func TestDiffAdapterSnapshotReportsMissingFieldsAndBetas(t *testing.T) {
 
 	if !slices.Contains(fr.HeaderMissing, "x-app") {
 		t.Errorf("HeaderMissing = %v, want x-app", fr.HeaderMissing)
+	}
+}
+
+func TestDiffAdapterSnapshotPreservesDistinctCandidateSlugsOnFallback(t *testing.T) {
+	t.Parallel()
+
+	reference := Snapshot{
+		Upstream: Upstream{
+			Name:        "upstream-client",
+			Version:     "1.0.0",
+			RecordCount: 10,
+		},
+		Flavors: []FlavorShape{
+			{
+				Slug:        "ref-rich-11111111",
+				RecordCount: 10,
+				Signature: Signature{
+					UserAgent: "client/1.0.0",
+					BodyKeys:  []string{"max_tokens", "messages", "model", "system"},
+				},
+			},
+		},
+	}
+
+	adapter := Snapshot{
+		Upstream: Upstream{
+			Name:        "adapter.upstream",
+			Version:     "1.0.0",
+			RecordCount: 4,
+		},
+		Flavors: []FlavorShape{
+			{
+				Slug:        "adapter-variant-aaaaaaaa",
+				RecordCount: 2,
+				Signature: Signature{
+					UserAgent: "client/1.0.0",
+					BodyKeys:  []string{"max_tokens", "messages", "model"},
+				},
+			},
+			{
+				Slug:        "adapter-variant-bbbbbbbb",
+				RecordCount: 2,
+				Signature: Signature{
+					UserAgent: "client/1.0.0",
+					BodyKeys:  []string{"messages", "model"},
+				},
+			},
+		},
+	}
+
+	report := DiffAdapterSnapshot(reference, adapter)
+	if len(report.FlavorReports) != 2 {
+		t.Fatalf("FlavorReports len = %d, want 2", len(report.FlavorReports))
+	}
+
+	gotSlugs := []string{report.FlavorReports[0].Slug, report.FlavorReports[1].Slug}
+	wantSlugs := []string{"adapter-variant-aaaaaaaa", "adapter-variant-bbbbbbbb"}
+	if !slices.Equal(gotSlugs, wantSlugs) {
+		t.Fatalf("FlavorReports slugs = %v, want %v", gotSlugs, wantSlugs)
 	}
 }

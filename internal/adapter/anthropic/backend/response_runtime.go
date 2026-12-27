@@ -41,6 +41,7 @@ type CollectExecutionResult struct {
 	FinishReason        string
 	AnthropicStopReason string
 	AnthropicUsage      anthropic.Usage
+	UpstreamResponseID  string
 }
 
 // StreamExecutionResult is part of Clyde's typed adapter surface.
@@ -48,6 +49,7 @@ type StreamExecutionResult struct {
 	Usage               adapteropenai.Usage
 	FinishReason        string
 	AnthropicUsage      anthropic.Usage
+	UpstreamResponseID  string
 	EmittedContent      bool
 	ToolCallCount       int
 	ToolCallNames       []string
@@ -67,7 +69,7 @@ func RunCollectExecution(
 	flush func() error,
 	collectedEvents func() []adapterrender.Event,
 ) (CollectExecutionResult, error) {
-	anthUsage, anthStopReason, finishReason, err := RunTranslatorEvents(
+	trResult, err := RunTranslatorEvents(
 		rt.AnthropicStreamClient(),
 		ctx,
 		req,
@@ -83,7 +85,7 @@ func RunCollectExecution(
 		return CollectExecutionResult{}, err
 	}
 
-	usage := trackAndLogAnthropicContextUsage(rt, ctx, anthUsage, resolved, reqID, trackerKey)
+	usage := trackAndLogAnthropicContextUsage(rt, ctx, trResult.Usage, resolved, reqID, trackerKey)
 	finalizeAnthropicExecution(
 		rt,
 		ctx,
@@ -93,8 +95,8 @@ func RunCollectExecution(
 			ReqID:        reqID,
 			Started:      started,
 			Usage:        usage,
-			AnthUsage:    anthUsage,
-			FinishReason: finishReason,
+			AnthUsage:    trResult.Usage,
+			FinishReason: trResult.FinishReason,
 			Stream:       false,
 		},
 	)
@@ -106,9 +108,10 @@ func RunCollectExecution(
 	return CollectExecutionResult{
 		Events:              events,
 		Usage:               usage,
-		FinishReason:        finishReason,
-		AnthropicStopReason: anthStopReason,
-		AnthropicUsage:      anthUsage,
+		FinishReason:        trResult.FinishReason,
+		AnthropicStopReason: trResult.StopReason,
+		AnthropicUsage:      trResult.Usage,
+		UpstreamResponseID:  trResult.UpstreamResponseID,
 	}, nil
 }
 
@@ -139,7 +142,7 @@ func RunStreamExecution(
 
 		return emit(ev)
 	}
-	anthUsage, anthStopReason, finishReason, err := RunTranslatorEvents(
+	trResult, err := RunTranslatorEvents(
 		rt.AnthropicStreamClient(),
 		ctx,
 		req,
@@ -147,6 +150,7 @@ func RunStreamExecution(
 		reqID,
 		emitTracked,
 	)
+	finishReason := trResult.FinishReason
 	// Late or interrupted streams may surface as a non-nil err after some
 	// content has already streamed. We still want the finalize sequence
 	// to receive the accumulated usage and a best-effort finish_reason.
@@ -156,10 +160,17 @@ func RunStreamExecution(
 	// that. See research/claude-code-source-code-full/src/services/api/claude.ts
 	// around lines 2341-2350 and 2818-2869.
 	if finishReason == "" {
-		finishReason = finishreason.FromAnthropicStream(anthStopReason)
+		finishReason = finishreason.FromAnthropicStream(trResult.StopReason)
 	}
 
-	finalUsage := trackAndLogAnthropicContextUsage(rt, ctx, anthUsage, resolved, reqID, trackerKey)
+	finalUsage := trackAndLogAnthropicContextUsage(
+		rt,
+		ctx,
+		trResult.Usage,
+		resolved,
+		reqID,
+		trackerKey,
+	)
 	finalizeAnthropicExecution(
 		rt,
 		ctx,
@@ -169,7 +180,7 @@ func RunStreamExecution(
 			ReqID:        reqID,
 			Started:      started,
 			Usage:        finalUsage,
-			AnthUsage:    anthUsage,
+			AnthUsage:    trResult.Usage,
 			FinishReason: finishReason,
 			Stream:       true,
 		},
@@ -178,7 +189,8 @@ func RunStreamExecution(
 	return StreamExecutionResult{
 		Usage:               finalUsage,
 		FinishReason:        finishReason,
-		AnthropicUsage:      anthUsage,
+		AnthropicUsage:      trResult.Usage,
+		UpstreamResponseID:  trResult.UpstreamResponseID,
 		EmittedContent:      emittedContent,
 		ToolCallCount:       toolCallCount,
 		ToolCallNames:       toolCallNames,

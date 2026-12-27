@@ -9,7 +9,6 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"goodkind.io/clyde/internal/authprofile"
@@ -24,15 +23,17 @@ const (
 	cacheWarmUserContent       = "<cache_warm/>"
 )
 
-var errKeepAliveClientUnconfigured = errors.New("anthropic keepalive client is not configured")
+var (
+	errKeepAliveClientUnconfigured = errors.New("anthropic keepalive client is not configured")
+	errKeepAliveAccountChanged     = errors.New("anthropic keepalive account changed")
+)
 
 type keepAliveManager struct {
-	mu       sync.Mutex
-	active   map[keepAliveKey]*keepAliveTurn
-	running  sync.WaitGroup
-	nextTurn atomic.Uint64
-	cfg      config.AnthropicPromptCacheKeepAliveConfig
-	now      func() time.Time
+	mu      sync.Mutex
+	active  map[keepAliveKey]*keepAliveTurn
+	running sync.WaitGroup
+	cfg     config.AnthropicPromptCacheKeepAliveConfig
+	now     func() time.Time
 }
 
 type keepAliveKey struct {
@@ -54,7 +55,6 @@ type KeepAliveEntry struct {
 type keepAliveTurn struct {
 	manager *keepAliveManager
 	key     keepAliveKey
-	order   uint64
 	cancel  context.CancelFunc
 }
 
@@ -126,14 +126,16 @@ func (turn *keepAliveTurn) stop() {
 // BuildCacheWarmRequest builds a minimal non-streaming warm request from the
 // last Anthropic request in a chat.
 //
-// Each ping uses a fresh request ID and omits the previous turn's headers.
-// It preserves the system blocks and messages and appends a user sentinel.
+// It clears tools, tool choice, thinking, output config, context management,
+// request headers, and header callbacks, sets max_tokens to 1, and appends a
+// lightweight user sentinel message while preserving system blocks and prior
+// messages without mutating the input slices.
 //
 // Example:
 //   - Input with Stream=true, MaxTokens=4096, and 2 messages produces a
 //     Request with Stream=false, MaxTokens=1, Tools=nil, ToolChoice=nil,
-//     Thinking=nil, OutputConfig=nil, and 3 messages ending in a user text
-//     block "<cache_warm/>".
+//     Thinking=nil, OutputConfig=nil, RequestHeaders=nil, and 3 messages
+//     ending in a user text block "<cache_warm/>".
 func BuildCacheWarmRequest(last Request) Request {
 	warm := last
 	warm.Stream = false
@@ -252,7 +254,6 @@ func (p *Provider) ScheduleKeepAlive(
 	turn := &keepAliveTurn{
 		manager: manager,
 		key:     key,
-		order:   manager.nextTurn.Add(1),
 		cancel:  cancel,
 	}
 	manager.active[key] = turn
@@ -318,7 +319,11 @@ func (p *Provider) runKeepAliveLoop(
 		case <-timer.C:
 		}
 
-		if err := p.WarmCache(pingCtx, lastReq); err != nil {
+		if err := p.warmCacheForTurn(pingCtx, turn, lastReq); err != nil {
+			if errors.Is(err, errKeepAliveAccountChanged) {
+				return
+			}
+
 			if pingCtx.Err() == nil {
 				p.log.WarnContext(
 					pingCtx,
@@ -346,16 +351,79 @@ func (p *Provider) runKeepAliveLoop(
 	}
 }
 
-// LeaveChat cancels active keepalive timers for chat when StopOnClose is
-// enabled.
+func (p *Provider) warmCacheForTurn(
+	ctx context.Context,
+	turn *keepAliveTurn,
+	req Request,
+) error {
+	if p == nil || p.client == nil {
+		return errKeepAliveClientUnconfigured
+	}
+
+	if err := p.verifyKeepAliveAccount(ctx, turn); err != nil {
+		return err
+	}
+
+	return p.WarmCache(ctx, req)
+}
+
+func (p *Provider) verifyKeepAliveAccount(ctx context.Context, turn *keepAliveTurn) error {
+	if turn == nil || turn.key.login == "" {
+		return nil
+	}
+
+	if _, ok := p.client.oauth.(authprofile.AccountIDSource); !ok {
+		return nil
+	}
+
+	currentLogin, err := p.client.AccountID(ctx)
+	if err != nil {
+		p.log.WarnContext(
+			ctx,
+			"adapter.anthropic.keepalive_account_lookup_failed",
+			"conversation_id",
+			turn.key.chat,
+			"profile",
+			turn.key.profile.String(),
+			"err",
+			err,
+		)
+
+		return fmt.Errorf("check anthropic keepalive account: %w", err)
+	}
+
+	currentLogin = strings.TrimSpace(currentLogin)
+	if currentLogin == turn.key.login {
+		return nil
+	}
+
+	p.log.InfoContext(
+		ctx,
+		"adapter.anthropic.keepalive_account_changed",
+		"conversation_id",
+		turn.key.chat,
+		"profile",
+		turn.key.profile.String(),
+		"expected_login",
+		turn.key.login,
+		"current_login",
+		currentLogin,
+	)
+	turn.stop()
+
+	return errKeepAliveAccountChanged
+}
+
+// LeaveChat cancels active keepalive timers for chat belonging to the
+// listener's scoped profiles when StopOnClose is enabled.
 //
 // When a chat switches to another provider route, the provider registry calls
 // LeaveChat so idle Anthropic keepalive timers stop immediately if StopOnClose
-// is true.
+// is true without affecting timers owned by other listener profiles.
 //
 // Example:
-//   - A switch to another provider cancels pings for "chat-1" when StopOnClose
-//     is true.
+//   - A switch to another provider cancels pings for "chat-1" on the active
+//     listener's profile when StopOnClose is true.
 func (p *Provider) LeaveChat(ctx context.Context, chat string) {
 	if p == nil || p.keepAlives == nil || chat == "" {
 		return
@@ -366,11 +434,22 @@ func (p *Provider) LeaveChat(ctx context.Context, chat string) {
 		return
 	}
 
+	profiles := []authprofile.ProfileID{authprofile.DefaultProfile}
+	if p.client != nil {
+		if scoped, ok := p.client.oauth.(*authprofile.ScopedAuth); ok {
+			var err error
+			profiles, err = scoped.Profiles(ctx)
+			if err != nil {
+				return
+			}
+		}
+	}
+
 	manager.mu.Lock()
 	defer manager.mu.Unlock()
 
 	for key, turn := range manager.active {
-		if key.chat != chat {
+		if key.chat != chat || !slices.Contains(profiles, key.profile) {
 			continue
 		}
 

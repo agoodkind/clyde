@@ -697,11 +697,10 @@ func (c *Client) handle429Response(
 // prepareRequestBody resolves the wire flavor and produces the marshaled
 // outbound body the learned baseline shapes. It resolves the flavor
 // before marshaling so the captured billing attestation can be
-// substituted into the attribution block, then validates the body's
-// top-level field set against the learned required fields. A missing or
-// invalid baseline returns the typed sentinel unchanged so the dispatch
-// layer can map it to an HTTP 503 rather than sending a wrong-shaped
-// request with no identity.
+// substituted into the attribution block. A missing or invalid baseline
+// returns the typed sentinel unchanged so the dispatch layer can map it
+// to an HTTP 503 rather than sending a wrong-shaped request with no
+// identity.
 func (c *Client) prepareRequestBody(ctx context.Context, req Request) (WireFlavor, []byte, error) {
 	log := anthropicRequestLog.Logger()
 	flavor, err := c.activeFlavor(ctx, featureVectorForRequest(req))
@@ -741,8 +740,6 @@ func (c *Client) prepareRequestBody(ctx context.Context, req Request) (WireFlavo
 
 		return WireFlavor{}, nil, fmt.Errorf("marshal anthropic request: %w", err)
 	}
-
-	checkBodyShape(ctx, req.Model, body, flavor)
 
 	return flavor, body, nil
 }

@@ -511,6 +511,38 @@ func TestAuthManagerRefreshPermanentFailureReturnsActionableError(t *testing.T) 
 	)
 }
 
+func newReadOnlyProfileRefreshFixture(
+	t *testing.T,
+	server *httptest.Server,
+	now func() time.Time,
+	initialDoc oauthcredentials.Document,
+) (*AuthManager, string, string) {
+	t.Helper()
+	stateDir := t.TempDir()
+	profilePath := writeNamedProfileFixture(t, stateDir, "work", initialDoc)
+	t.Setenv(OAuthRefreshEndpointEnvVar, server.URL)
+
+	mgr, err := NewProfileAuthManager(config.AdapterOAuth{}, stateDir, "work")
+	if err != nil {
+		t.Fatalf("NewProfileAuthManager: %v", err)
+	}
+
+	mgr.httpClient = server.Client()
+	mgr.now = now
+	if err := os.WriteFile(mgr.lockPath, nil, 0o600); err != nil {
+		t.Fatalf("pre-create lock file: %v", err)
+	}
+
+	parentDir := filepath.Dir(profilePath)
+	if err := os.Chmod(parentDir, 0o500); err != nil {
+		t.Fatalf("chmod read-only: %v", err)
+	}
+
+	t.Cleanup(func() { _ = os.Chmod(parentDir, 0o700) })
+
+	return mgr, profilePath, parentDir
+}
+
 func TestAuthManagerRefreshSaveFailureKeepsInMemoryToken(t *testing.T) {
 	fixedNow := time.Date(2026, 6, 15, 12, 0, 0, 0, time.UTC)
 
@@ -527,7 +559,6 @@ func TestAuthManagerRefreshSaveFailureKeepsInMemoryToken(t *testing.T) {
 	})
 	server := newIPv6TestServer(t, handler)
 
-	stateDir := t.TempDir()
 	initialDoc := oauthcredentials.Document{
 		ClaudeAIOauth: &oauthcredentials.Tokens{
 			AccessToken:  "access-expired",
@@ -537,32 +568,12 @@ func TestAuthManagerRefreshSaveFailureKeepsInMemoryToken(t *testing.T) {
 		},
 		AccountUUID: "acct-readonly",
 	}
-	profilePath := writeNamedProfileFixture(t, stateDir, "work", initialDoc)
-
-	t.Setenv(OAuthRefreshEndpointEnvVar, server.URL)
-
-	mgr, err := NewProfileAuthManager(config.AdapterOAuth{}, stateDir, "work")
-	if err != nil {
-		t.Fatalf("NewProfileAuthManager: %v", err)
-	}
-
-	mgr.httpClient = server.Client()
-	mgr.now = func() time.Time { return fixedNow }
-
-	// Pre-create the lock file so flock succeeds while WriteProfileFile fails
-	// trying to create a temp file in the read-only parent directory.
-	if err := os.WriteFile(mgr.lockPath, nil, 0o600); err != nil {
-		t.Fatalf("pre-create lock file: %v", err)
-	}
-
-	parentDir := filepath.Dir(profilePath)
-	if err := os.Chmod(parentDir, 0o500); err != nil {
-		t.Fatalf("chmod read-only: %v", err)
-	}
-
-	t.Cleanup(func() {
-		_ = os.Chmod(parentDir, 0o700)
-	})
+	mgr, profilePath, _ := newReadOnlyProfileRefreshFixture(
+		t,
+		server,
+		func() time.Time { return fixedNow },
+		initialDoc,
+	)
 
 	got, err := mgr.Token(t.Context())
 	if err != nil {
@@ -643,7 +654,6 @@ func TestAuthManagerUnsavedRotatedRefreshTokenSurvivesSubsequentRefresh(t *testi
 	})
 	server := newIPv6TestServer(t, handler)
 
-	stateDir := t.TempDir()
 	initialDoc := oauthcredentials.Document{
 		ClaudeAIOauth: &oauthcredentials.Tokens{
 			AccessToken:  "access-expired",
@@ -653,30 +663,12 @@ func TestAuthManagerUnsavedRotatedRefreshTokenSurvivesSubsequentRefresh(t *testi
 		},
 		AccountUUID: "acct-unsaved-rotate",
 	}
-	profilePath := writeNamedProfileFixture(t, stateDir, "work", initialDoc)
-
-	t.Setenv(OAuthRefreshEndpointEnvVar, server.URL)
-
-	mgr, err := NewProfileAuthManager(config.AdapterOAuth{}, stateDir, "work")
-	if err != nil {
-		t.Fatalf("NewProfileAuthManager: %v", err)
-	}
-
-	mgr.httpClient = server.Client()
-	mgr.now = func() time.Time { return currentNow }
-
-	if err := os.WriteFile(mgr.lockPath, nil, 0o600); err != nil {
-		t.Fatalf("pre-create lock file: %v", err)
-	}
-
-	parentDir := filepath.Dir(profilePath)
-	if err := os.Chmod(parentDir, 0o500); err != nil {
-		t.Fatalf("chmod read-only: %v", err)
-	}
-
-	t.Cleanup(func() {
-		_ = os.Chmod(parentDir, 0o700)
-	})
+	mgr, profilePath, parentDir := newReadOnlyProfileRefreshFixture(
+		t,
+		server,
+		func() time.Time { return currentNow },
+		initialDoc,
+	)
 
 	// First refresh rotates refresh_token to refresh-rotated-1, but disk save fails.
 	tok1, err := mgr.Token(t.Context())
@@ -793,7 +785,6 @@ func TestAuthManagerUnsavedRefreshClearedWhenDiskChangesExternally(t *testing.T)
 	})
 	server := newIPv6TestServer(t, handler)
 
-	stateDir := t.TempDir()
 	initialDoc := oauthcredentials.Document{
 		ClaudeAIOauth: &oauthcredentials.Tokens{
 			AccessToken:  "access-expired",
@@ -803,30 +794,12 @@ func TestAuthManagerUnsavedRefreshClearedWhenDiskChangesExternally(t *testing.T)
 		},
 		AccountUUID: "acct-external",
 	}
-	profilePath := writeNamedProfileFixture(t, stateDir, "work", initialDoc)
-
-	t.Setenv(OAuthRefreshEndpointEnvVar, server.URL)
-
-	mgr, err := NewProfileAuthManager(config.AdapterOAuth{}, stateDir, "work")
-	if err != nil {
-		t.Fatalf("NewProfileAuthManager: %v", err)
-	}
-
-	mgr.httpClient = server.Client()
-	mgr.now = func() time.Time { return currentNow }
-
-	if err := os.WriteFile(mgr.lockPath, nil, 0o600); err != nil {
-		t.Fatalf("pre-create lock file: %v", err)
-	}
-
-	parentDir := filepath.Dir(profilePath)
-	if err := os.Chmod(parentDir, 0o500); err != nil {
-		t.Fatalf("chmod read-only: %v", err)
-	}
-
-	t.Cleanup(func() {
-		_ = os.Chmod(parentDir, 0o700)
-	})
+	mgr, profilePath, parentDir := newReadOnlyProfileRefreshFixture(
+		t,
+		server,
+		func() time.Time { return currentNow },
+		initialDoc,
+	)
 
 	tok1, err := mgr.Token(t.Context())
 	if err != nil || tok1 != "access-unsaved-1" {
@@ -968,5 +941,62 @@ func TestParseOAuthRefreshResponseDoesNotLeakTokensOnEmptyAccessToken(t *testing
 
 	if strings.Contains(refreshErr.Error(), "secret-refresh-token-value") {
 		t.Errorf("refreshErr.Error() leaked raw refresh_token: %q", refreshErr.Error())
+	}
+}
+
+func TestAuthManagerDeletingProfileFileInvalidatesUnsavedRefresh(t *testing.T) {
+	fixedNow := time.Date(2026, 6, 15, 12, 0, 0, 0, time.UTC)
+
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(oauthRefreshResponse{
+			AccessToken:  "access-unsaved-deleted",
+			RefreshToken: "refresh-unsaved-deleted",
+			ExpiresIn:    3600,
+			Scope:        oauthcredentials.InferenceScope,
+		})
+	})
+	server := newIPv6TestServer(t, handler)
+
+	initialDoc := oauthcredentials.Document{
+		ClaudeAIOauth: &oauthcredentials.Tokens{
+			AccessToken:  "access-expired",
+			RefreshToken: "refresh-original",
+			ExpiresAt:    fixedNow.Add(-5 * time.Minute).UnixMilli(),
+			Scopes:       []string{oauthcredentials.InferenceScope},
+		},
+		AccountUUID: "acct-delete",
+	}
+	mgr, profilePath, parentDir := newReadOnlyProfileRefreshFixture(
+		t,
+		server,
+		func() time.Time { return fixedNow },
+		initialDoc,
+	)
+
+	tok, err := mgr.Token(t.Context())
+	if err != nil || tok != "access-unsaved-deleted" {
+		t.Fatalf("initial Token = (%q, %v), want access-unsaved-deleted", tok, err)
+	}
+
+	if mgr.unsaved == nil {
+		t.Fatal("mgr.unsaved = nil, want populated unsaved refresh state")
+	}
+
+	// Simulate `logout` removing the profile file from disk.
+	if err := os.Chmod(parentDir, 0o700); err != nil {
+		t.Fatalf("chmod writable: %v", err)
+	}
+
+	if err := os.Remove(profilePath); err != nil {
+		t.Fatalf("remove profile file: %v", err)
+	}
+
+	if _, err := mgr.Token(t.Context()); err == nil {
+		t.Fatal("Token after deleting profile file = nil error, want missing credential error")
+	}
+
+	if mgr.unsaved != nil {
+		t.Fatalf("mgr.unsaved = %+v, want nil after profile file deletion", mgr.unsaved)
 	}
 }

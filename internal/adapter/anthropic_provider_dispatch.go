@@ -506,6 +506,7 @@ func (s *Server) executeAnthropicPreparedCollect(
 		result.AnthropicStopReason,
 	)
 	providerResult := anthropicProviderResultFromResponse(&resp)
+	providerResult.UpstreamResponseID = result.UpstreamResponseID
 	providerResult.UsageNoticeWindows = usageWindows()
 	s.scheduleAnthropicKeepAlive(ctx, prepared, providerResult)
 
@@ -560,7 +561,7 @@ func (s *Server) executeAnthropicPreparedStream(
 		ReasoningVisible:           false,
 		ReasoningSummary:           "",
 		DerivedCacheCreationTokens: 0,
-		UpstreamResponseID:         "",
+		UpstreamResponseID:         result.UpstreamResponseID,
 		UsageNotices:               nil,
 	}
 	if err != nil {
@@ -611,6 +612,14 @@ func anthropicProviderAdapterError(err error) *adapterError {
 	var authErr *anthropic.AuthCredentialError
 	if errors.As(err, &authErr) {
 		aerr := newAdapterError(adapterErrorUpstreamAuthFailed, authErr.Error())
+		aerr.Provider = BackendAnthropic.String()
+		aerr.Cause = err
+
+		return aerr
+	}
+
+	if refreshErr, ok := errors.AsType[*anthropic.AuthRefreshError](err); ok {
+		aerr := newAdapterError(adapterErrorUpstreamAuthFailed, refreshErr.Error())
 		aerr.Provider = BackendAnthropic.String()
 		aerr.Cause = err
 

@@ -19,8 +19,6 @@ import (
 	"goodkind.io/gklog/correlation"
 )
 
-const anthropicRequestClassMain = "main"
-
 var (
 	anthropicProcessSessionOnce sync.Once
 	anthropicProcessSessionVal  string
@@ -48,7 +46,7 @@ func (s *Server) buildAnthropicWire(
 	jsonSpec JSONResponseSpec,
 	reqID string,
 ) (anthropic.Request, error) {
-	isSubagent := isSubagentRequest(req)
+	isSubagent := anthropic.IsSubagentMetadata(req.MetadataValues())
 	lineageKey := anthropicLineageConversationKey(ctx, req, resolved)
 	var previousMessageID string
 	var previousMessageIDs []string
@@ -56,13 +54,9 @@ func (s *Server) buildAnthropicWire(
 	emitLineage := false
 	if lineageKey != "" {
 		emitLineage = true
-		if isSubagent {
-			threadType = "subagent"
-		} else {
-			threadType = anthropicRequestClassMain
-		}
+		threadType = anthropic.ThreadTypeForSubagent(isSubagent)
 
-		if snapshot, ok := s.anthropicLineage.Lookup(lineageKey); ok {
+		if snapshot, ok := s.lookupAnthropicLineage(lineageKey); ok {
 			previousMessageID = snapshot.PreviousMessageID
 			previousMessageIDs = snapshot.PreviousMessageIDs
 		}
@@ -146,26 +140,6 @@ func (s *Server) anthropicIdentity(ctx context.Context, req ChatRequest) anthrop
 	return id
 }
 
-func isSubagentRequest(req ChatRequest) bool {
-	metadata := req.MetadataValues()
-	subagent := strings.ToLower(metadata.FirstString("subagent"))
-	if subagent == "true" || subagent == "1" {
-		return true
-	}
-
-	if metadata.FirstString("parent_agent_id", "parentAgentId") != "" {
-		return true
-	}
-
-	for _, key := range []string{"agent_role", "agent_type"} {
-		if strings.Contains(strings.ToLower(metadata.FirstString(key)), "subagent") {
-			return true
-		}
-	}
-
-	return false
-}
-
 func (s *Server) scheduleAnthropicKeepAlive(
 	ctx context.Context,
 	prepared anthropic.PreparedRequest,
@@ -221,7 +195,7 @@ func (s *Server) scheduleAnthropicKeepAlive(
 			Chat:    chat,
 			Login:   login,
 			LastReq: prepared.Request,
-			TTL:     anthropicRequestCacheTTL(prepared.Request),
+			TTL:     anthropic.RequestCacheTTL(prepared.Request),
 		},
 	)
 }
@@ -252,155 +226,28 @@ func (s *Server) resolveAnthropicKeepAliveProfile(ctx context.Context) authprofi
 	return authprofile.DefaultProfile
 }
 
-func anthropicRequestCacheTTL(req anthropic.Request) string {
-	ttl := ""
-
-	for _, block := range req.SystemBlocks {
-		if block.CacheControl == nil || block.CacheControl.TTL == "" {
-			continue
-		}
-
-		if block.CacheControl.TTL == "1h" {
-			return "1h"
-		}
-
-		if ttl == "" {
-			ttl = block.CacheControl.TTL
-		}
-	}
-
-	for _, msg := range req.Messages {
-		for _, block := range msg.Content {
-			if block.CacheControl == nil || block.CacheControl.TTL == "" {
-				continue
-			}
-
-			if block.CacheControl.TTL == "1h" {
-				return "1h"
-			}
-
-			if ttl == "" {
-				ttl = block.CacheControl.TTL
-			}
-		}
-	}
-
-	return ttl
+type anthropicLineageStore interface {
+	RecordLineage(conversationKey, messageID string)
+	LookupLineage(conversationKey string) (anthropic.LineageSnapshot, bool)
 }
 
-const (
-	anthropicLineageMaxConversations = 512
-	anthropicLineageMaxMessageIDs    = 32
-)
-
-type anthropicLineageSnapshot struct {
-	PreviousMessageID  string
-	PreviousMessageIDs []string
-}
-
-type anthropicLineageEntry struct {
-	lastMessageID string
-	messageIDs    []string
-}
-
-type anthropicLineageTracker struct {
-	mu      sync.Mutex
-	entries map[string]*anthropicLineageEntry
-	order   []string
-}
-
-func (t *anthropicLineageTracker) Record(conversationKey, messageID string) {
-	if t == nil {
-		return
+func (s *Server) lookupAnthropicLineage(key string) (anthropic.LineageSnapshot, bool) {
+	var zero anthropic.LineageSnapshot
+	if s == nil || s.providerRegistry == nil || key == "" {
+		return zero, false
 	}
 
-	key := strings.TrimSpace(conversationKey)
-	msgID := strings.TrimSpace(messageID)
-	if key == "" || msgID == "" {
-		return
+	backend, err := s.providerRegistry.Lookup(BackendAnthropic)
+	if err != nil {
+		return zero, false
 	}
 
-	t.mu.Lock()
-	defer t.mu.Unlock()
-
-	if t.entries == nil {
-		t.entries = make(map[string]*anthropicLineageEntry)
+	store, ok := backend.(anthropicLineageStore)
+	if !ok {
+		return zero, false
 	}
 
-	if entry, ok := t.entries[key]; ok && entry != nil {
-		entry.lastMessageID = msgID
-		if len(entry.messageIDs) == 0 || entry.messageIDs[len(entry.messageIDs)-1] != msgID {
-			entry.messageIDs = append(entry.messageIDs, msgID)
-			if len(entry.messageIDs) > anthropicLineageMaxMessageIDs {
-				start := len(entry.messageIDs) - anthropicLineageMaxMessageIDs
-				trimmed := make([]string, anthropicLineageMaxMessageIDs)
-				copy(trimmed, entry.messageIDs[start:])
-				entry.messageIDs = trimmed
-			}
-		}
-
-		t.moveToBackLocked(key)
-
-		return
-	}
-
-	for len(t.entries) >= anthropicLineageMaxConversations && len(t.order) > 0 {
-		oldest := t.order[0]
-		t.order = t.order[1:]
-		delete(t.entries, oldest)
-	}
-
-	t.entries[key] = &anthropicLineageEntry{
-		lastMessageID: msgID,
-		messageIDs:    []string{msgID},
-	}
-	t.order = append(t.order, key)
-}
-
-func (t *anthropicLineageTracker) Lookup(conversationKey string) (anthropicLineageSnapshot, bool) {
-	empty := anthropicLineageSnapshot{
-		PreviousMessageID:  "",
-		PreviousMessageIDs: nil,
-	}
-	if t == nil {
-		return empty, false
-	}
-
-	key := strings.TrimSpace(conversationKey)
-	if key == "" {
-		return empty, false
-	}
-
-	t.mu.Lock()
-	defer t.mu.Unlock()
-
-	entry, ok := t.entries[key]
-	if !ok || entry == nil {
-		return empty, false
-	}
-
-	ids := make([]string, len(entry.messageIDs))
-	copy(ids, entry.messageIDs)
-
-	return anthropicLineageSnapshot{
-		PreviousMessageID:  entry.lastMessageID,
-		PreviousMessageIDs: ids,
-	}, true
-}
-
-func (t *anthropicLineageTracker) moveToBackLocked(key string) {
-	for i, existing := range t.order {
-		if existing != key {
-			continue
-		}
-
-		copy(t.order[i:], t.order[i+1:])
-		t.order[len(t.order)-1] = key
-
-		return
-	}
-
-	t.order = append(t.order, key)
+	return store.LookupLineage(key)
 }
 
 func (s *Server) recordAnthropicLineage(
@@ -409,7 +256,7 @@ func (s *Server) recordAnthropicLineage(
 	resolved *adapterresolver.ResolvedRequest,
 	upstreamResponseID string,
 ) {
-	if s == nil {
+	if s == nil || s.providerRegistry == nil {
 		return
 	}
 
@@ -418,7 +265,14 @@ func (s *Server) recordAnthropicLineage(
 		return
 	}
 
-	s.anthropicLineage.Record(key, upstreamResponseID)
+	backend, err := s.providerRegistry.Lookup(BackendAnthropic)
+	if err != nil {
+		return
+	}
+
+	if store, ok := backend.(anthropicLineageStore); ok {
+		store.RecordLineage(key, upstreamResponseID)
+	}
 }
 
 func anthropicLineageConversationKey(

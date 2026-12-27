@@ -85,6 +85,7 @@ type Provider struct {
 	usage      *usageClient
 	client     *Client
 	keepAlives *keepAliveManager
+	lineage    *LineageTracker
 	log        *slog.Logger
 	prepare    func(context.Context, adapterresolver.ResolvedRequest, string) (
 		PreparedRequest,
@@ -138,10 +139,31 @@ func NewProvider(deps adapterprovider.Deps, opts ProviderOptions) *Provider {
 		usage:           newUsageClient(deps, opts.CaptureStore),
 		client:          opts.Client,
 		keepAlives:      newKeepAliveManager(opts.KeepAliveGroup, opts.KeepAliveConfig, deps.Now),
+		lineage:         NewLineageTracker(),
 		log:             log.With("component", "adapter", "subcomponent", "anthropic_provider"),
 		prepare:         opts.Prepare,
 		executePrepared: opts.ExecutePrepared,
 	}
+}
+
+// RecordLineage stores messageID as the latest upstream Anthropic response ID
+// for conversationKey.
+func (p *Provider) RecordLineage(conversationKey, messageID string) {
+	if p == nil {
+		return
+	}
+
+	p.lineage.Record(conversationKey, messageID)
+}
+
+// LookupLineage returns the recorded upstream Anthropic lineage snapshot for
+// conversationKey.
+func (p *Provider) LookupLineage(conversationKey string) (LineageSnapshot, bool) {
+	if p == nil {
+		return LineageSnapshot{PreviousMessageID: "", PreviousMessageIDs: nil}, false
+	}
+
+	return p.lineage.Lookup(conversationKey)
 }
 
 // ID matches the resolver.ProviderID for the Anthropic backend.

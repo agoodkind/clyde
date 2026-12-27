@@ -4,7 +4,9 @@ import (
 	"context"
 	"strings"
 	"testing"
+	"time"
 
+	"goodkind.io/clyde/internal/adapter/anthropic"
 	adapterrender "goodkind.io/clyde/internal/adapter/render"
 )
 
@@ -124,5 +126,94 @@ func TestStreamTranslatorRedactedThinkingFlowsThroughHandleEvents(t *testing.T) 
 
 	if !sawPrefix || !sawSuffix {
 		t.Fatalf("expected surrounding text deltas to flow through; got %+v", emitted)
+	}
+}
+
+func TestStreamTranslatorCapturesUpstreamResponseID(t *testing.T) {
+	t.Parallel()
+
+	tr := NewStreamTranslator(context.Background(), "req-id-test", "alias-id-test")
+	payload := `{"type":"message_start","message":{"id":"msg_01XYZ","usage":{"input_tokens":7,"output_tokens":0}}}`
+	if _, _, _, _, err := tr.HandleEventEvents("message_start", []byte(payload)); err != nil {
+		t.Fatalf("HandleEventEvents(message_start): %v", err)
+	}
+
+	if got := tr.UpstreamResponseID(); got != "msg_01XYZ" {
+		t.Fatalf("UpstreamResponseID() = %q, want %q", got, "msg_01XYZ")
+	}
+}
+
+func TestRunStreamAndCollectExecutionPropagateUpstreamResponseID(t *testing.T) {
+	t.Parallel()
+
+	streamFn := func(
+		_ context.Context,
+		_ anthropic.Request,
+		sink anthropic.EventSink,
+	) (anthropic.Usage, string, error) {
+		if err := sink(anthropic.StreamMessageStart{MessageID: "msg_01PROPAGATE"}); err != nil {
+			return anthropic.Usage{}, "", err
+		}
+
+		if err := sink(anthropic.StreamTextDelta{
+			BlockIndex: 0,
+			Text:       "ok",
+		}); err != nil {
+			return anthropic.Usage{}, "", err
+		}
+
+		if err := sink(anthropic.StreamStop{StopReason: "end_turn"}); err != nil {
+			return anthropic.Usage{}, "", err
+		}
+
+		return anthropic.Usage{InputTokens: 3, OutputTokens: 2}, "end_turn", nil
+	}
+
+	rtStream := &fakeResponseDispatcher{streamEvents: streamFn}
+	streamRes, err := RunStreamExecution(
+		rtStream,
+		context.Background(),
+		anthropic.Request{Model: "claude-sonnet-4-6"},
+		nil,
+		"req-stream-id",
+		time.Now(),
+		"tracker-stream",
+		rtStream.WriteEvent,
+	)
+	if err != nil {
+		t.Fatalf("RunStreamExecution: %v", err)
+	}
+
+	if streamRes.UpstreamResponseID != "msg_01PROPAGATE" {
+		t.Fatalf(
+			"stream UpstreamResponseID = %q, want %q",
+			streamRes.UpstreamResponseID,
+			"msg_01PROPAGATE",
+		)
+	}
+
+	rtCollect := &fakeResponseDispatcher{streamEvents: streamFn}
+	collectRes, err := RunCollectExecution(
+		rtCollect,
+		context.Background(),
+		anthropic.Request{Model: "claude-sonnet-4-6"},
+		nil,
+		"req-collect-id",
+		time.Now(),
+		"tracker-collect",
+		rtCollect.WriteEvent,
+		rtCollect.FlushEventWriter,
+		func() []adapterrender.Event { return rtCollect.events },
+	)
+	if err != nil {
+		t.Fatalf("RunCollectExecution: %v", err)
+	}
+
+	if collectRes.UpstreamResponseID != "msg_01PROPAGATE" {
+		t.Fatalf(
+			"collect UpstreamResponseID = %q, want %q",
+			collectRes.UpstreamResponseID,
+			"msg_01PROPAGATE",
+		)
 	}
 }

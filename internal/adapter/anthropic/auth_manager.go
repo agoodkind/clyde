@@ -350,20 +350,29 @@ func (m *AuthManager) Token(ctx context.Context) (string, error) {
 
 // RejectToken marks a login that Anthropic answered with a 401.
 func (m *AuthManager) RejectToken(ctx context.Context, token string) {
-	if token == "" {
+	trimmed := strings.TrimSpace(token)
+	if trimmed == "" {
 		return
 	}
 
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	m.lastRejectedToken = token
-	m.updateState(token, func(state *loginState) { state.rejected = true })
+	m.lastRejectedToken = trimmed
+	m.updateState(trimmed, func(state *loginState) { state.rejected = true })
 
-	if m.cached != nil && m.cached.AccessToken == token {
+	if m.cached != nil && m.cached.AccessToken == trimmed {
 		m.logCacheInvalidated(ctx, "login_rejected", nil, nil)
 		m.cached = nil
 		m.snapshot = emptyAuthCredentialSnapshot()
+	}
+
+	if m.unsaved != nil && m.unsaved.tokens != nil && m.unsaved.tokens.AccessToken == trimmed {
+		if strings.TrimSpace(m.unsaved.tokens.RefreshToken) != "" {
+			m.unsaved.tokens.AccessToken = ""
+		} else {
+			m.unsaved = nil
+		}
 	}
 }
 

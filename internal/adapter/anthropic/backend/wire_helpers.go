@@ -460,6 +460,8 @@ func StreamEventToTranslatorSSE(
 	ev anthropic.StreamEvent,
 ) (eventName string, payload []byte, ok bool) {
 	switch e := ev.(type) {
+	case anthropic.StreamMessageStart:
+		return sseMessageStart(e)
 	case anthropic.StreamTextDelta:
 		return sseTextDelta(e)
 	case anthropic.StreamToolUseStart:
@@ -477,6 +479,26 @@ func StreamEventToTranslatorSSE(
 	default:
 		return "", nil, false
 	}
+}
+
+func sseMessageStart(e anthropic.StreamMessageStart) (string, []byte, bool) {
+	p := struct {
+		Message struct {
+			ID string `json:"id"`
+		} `json:"message"`
+	}{
+		Message: struct {
+			ID string `json:"id"`
+		}{
+			ID: e.MessageID,
+		},
+	}
+	b, err := json.Marshal(p)
+	if err != nil {
+		return "", nil, false
+	}
+
+	return "message_start", b, true
 }
 
 func sseTextDelta(e anthropic.StreamTextDelta) (string, []byte, bool) {
