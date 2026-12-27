@@ -489,7 +489,9 @@ func (c *Client) healRejectedRequest(
 	currentStarted := postStarted
 
 	for attempt := 1; attempt <= maxWireHealRetries; attempt++ {
-		if currentResp == nil || currentResp.StatusCode != http.StatusBadRequest {
+		if currentResp == nil ||
+			(currentResp.StatusCode != http.StatusBadRequest &&
+				currentResp.StatusCode != http.StatusNotFound) {
 			return currentResp, currentStarted
 		}
 
@@ -498,14 +500,21 @@ func (c *Client) healRejectedRequest(
 			currentResp.Body = io.NopCloser(bytes.NewReader(errBody))
 		}
 
-		healed, nextBody := c.applyHTTP400Heal(
-			ctx,
-			&currentReq,
-			currentBody,
-			flavor,
-			currentHTTPReq,
-			errBody,
-		)
+		var healed bool
+		var nextBody []byte
+		if currentResp.StatusCode == http.StatusNotFound {
+			healed, nextBody = applyMissingThreadHeal(ctx, &currentReq, flavor, errBody)
+		} else {
+			healed, nextBody = c.applyHTTP400Heal(
+				ctx,
+				&currentReq,
+				currentBody,
+				flavor,
+				currentHTTPReq,
+				errBody,
+			)
+		}
+
 		if !healed {
 			restoreBody()
 
@@ -545,6 +554,55 @@ func (c *Client) healRejectedRequest(
 	}
 
 	return currentResp, currentStarted
+}
+
+func applyMissingThreadHeal(
+	ctx context.Context,
+	req *Request,
+	flavor WireFlavor,
+	errBody []byte,
+) (bool, []byte) {
+	if req == nil || req.Thread == nil || req.Thread.Type != ThreadTypeContinue {
+		return false, nil
+	}
+
+	if !isMissingThreadStateError(errBody) {
+		return false, nil
+	}
+
+	req.Thread = &Thread{
+		Type:              ThreadTypeCreate,
+		PreviousMessageID: "",
+	}
+	anthropicRequestLog.Logger().WarnContext(
+		ctx,
+		"anthropic.wire.self_healed",
+		"concern",
+		"adapter.providers.anthropic.request",
+		"subcomponent",
+		"anthropic",
+		"model",
+		req.Model,
+		"flavor_slug",
+		flavor.Slug,
+		"kind",
+		"recreate_thread",
+		"targets",
+		[]string{string(optionalBodyFieldThread)},
+	)
+
+	remarshaled, err := json.Marshal(req)
+	if err != nil {
+		return false, nil
+	}
+
+	return true, remarshaled
+}
+
+func isMissingThreadStateError(errBody []byte) bool {
+	lower := strings.ToLower(string(errBody))
+
+	return strings.Contains(lower, "no thread state was found")
 }
 
 func (c *Client) applyHTTP400Heal(

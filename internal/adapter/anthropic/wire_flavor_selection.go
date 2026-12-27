@@ -12,7 +12,27 @@ const (
 	// interactive caller flavor.
 	interactiveFlavorSlugPrefix = "claude-code-interactive"
 	sideQueryBetaPrefix         = "claude-code-side-query-"
+	messagesEndpointPath        = "/v1/messages"
 )
+
+func flavorMatchesMessagesPath(paths []string) bool {
+	if len(paths) == 0 {
+		return true
+	}
+
+	for _, raw := range paths {
+		trimmed := strings.TrimSpace(raw)
+		if before, _, hasQuery := strings.Cut(trimmed, "?"); hasQuery {
+			trimmed = before
+		}
+
+		if trimmed == messagesEndpointPath {
+			return true
+		}
+	}
+
+	return false
+}
 
 func isSideQueryFlavor(flavor WireFlavor) bool {
 	for part := range strings.SplitSeq(flavor.AnthropicBeta, ",") {
@@ -324,6 +344,10 @@ func selectInteractiveFlavor(
 
 	for slug, flavor := range flavors {
 		if !strings.HasPrefix(slug, interactiveFlavorSlugPrefix) {
+			continue
+		}
+
+		if !flavorMatchesMessagesPath(flavor.Paths) {
 			continue
 		}
 

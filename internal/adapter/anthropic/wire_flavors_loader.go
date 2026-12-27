@@ -271,6 +271,7 @@ func projectFlavorShape(shape mitm.FlavorShape) WireFlavor {
 		AnthropicBeta:      anthropicBeta,
 		BetaFlags:          splitBetaFlags(anthropicBeta),
 		StaticHeaders:      constantStaticHeadersFromShape(shape),
+		Paths:              copyStrings(shape.Paths),
 		BodyFields:         copyStrings(shape.Signature.BodyKeys),
 		BodyFieldsRequired: requiredBodyFieldsFromShape(shape),
 		FeatureVectors:     featureVectorsFromShape(shape),
