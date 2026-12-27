@@ -45,17 +45,29 @@ func TestMidConversationDeveloperInstructions(t *testing.T) {
 			{Role: "user", Content: json.RawMessage(`"second"`)},
 		}
 		_, err := backend.Execute(t.Context(), req, nil)
+		if err != nil {
+			t.Fatalf("unexpected error (supported=%t): %v", supported, err)
+		}
+
+		if len(sent) != 4 || len(sent[2].Parts) != 1 || sent[2].Parts[0].Text == nil {
+			t.Fatalf("unexpected instruction order (supported=%t): %+v", supported, sent)
+		}
+
 		if !supported {
-			if err == nil || sent != nil {
-				t.Fatal("sent an instruction to an unsupported model")
+			const want = "<developer_instructions>\nonly after answer\n</developer_instructions>"
+			if sent[2].Role != roleUser || *sent[2].Parts[0].Text != want {
+				t.Fatalf(
+					"expected tagged user fallback at index 2, got role=%q text=%q",
+					sent[2].Role,
+					*sent[2].Parts[0].Text,
+				)
 			}
 
 			continue
 		}
 
-		if err != nil || len(sent) != 4 || sent[2].Role != roleDeveloper ||
-			len(sent[2].Parts) != 1 || *sent[2].Parts[0].Text != "only after answer" {
-			t.Fatalf("unexpected instruction order: %+v, err %v", sent, err)
+		if sent[2].Role != roleDeveloper || *sent[2].Parts[0].Text != "only after answer" {
+			t.Fatalf("unexpected instruction order: %+v", sent)
 		}
 	}
 }

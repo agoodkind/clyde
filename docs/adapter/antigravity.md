@@ -141,8 +141,9 @@ conversation. The match survives a daemon restart.
 
 Clyde includes initial developer instructions in the system prompt. After
 the conversation begins, Clyde preserves the position of a developer
-message if Code Assist advertises support for it. Otherwise, Clyde rejects
-the request before generation.
+message with the `developer` role if Code Assist advertises support for it.
+Otherwise, Clyde keeps that message in place as a `user` message wrapped in
+`<developer_instructions>` tags.
 
 Clyde keeps reasoning from another provider as plain text.
 
