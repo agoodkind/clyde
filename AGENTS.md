@@ -95,7 +95,7 @@ When an existing primitive is close but not sufficient, extend it in place or sa
 
 Preserve zero-bind-gap daemon reload semantics when changing `internal/daemon/`, `internal/adapter/`, or `internal/mitm/`.
 
-- Use only `clyde update apply` to update the shared Clyde executable. Never overwrite it with a local build.
+- To update Clyde, use `make deploy` if the running daemon uses a development build or `clyde update apply` if it uses an official release. If unsure which build is running, ask the user before updating. Never overwrite the shared executable directly.
 - Reload must re-exec the current daemon binary and inherit daemon-owned listener file descriptors.
 - Reload must reject listener address changes that require a full restart.
 - A reload child must not initiate another reload until it owns the daemon process lock.
