@@ -136,29 +136,77 @@ func (p *Provider) resolveModelEnum(
 	return strings.TrimSpace(models[trimmed].Model)
 }
 
-func (p *Provider) validateDeveloperInstructions(
+func (p *Provider) resolveDeveloperInstructions(
 	ctx context.Context,
 	token string,
 	fingerprint string,
 	model string,
-	messages []content,
+	body *GenerateContentRequest,
 ) error {
-	for _, message := range messages {
+	hasDeveloper := false
+
+	for _, message := range body.Contents {
+		if message.Role == roleDeveloper {
+			hasDeveloper = true
+
+			break
+		}
+	}
+
+	if !hasDeveloper {
+		return nil
+	}
+
+	models, err := p.modelCatalog(ctx, token, fingerprint, modelEnumCacheTTL)
+	if err != nil {
+		return err
+	}
+
+	if models[model].SupportsMidConversationDeveloperInstructions {
+		return nil
+	}
+
+	adapted := make([]content, 0, len(body.Contents))
+	for _, message := range body.Contents {
 		if message.Role != roleDeveloper {
+			adapted = append(adapted, message)
+
 			continue
 		}
 
-		models, err := p.modelCatalog(ctx, token, fingerprint, modelEnumCacheTTL)
-		if err != nil {
-			return err
-		}
-
-		if !models[model].SupportsMidConversationDeveloperInstructions {
-			return invalid("the model does not support mid-conversation developer instructions")
-		}
-
-		break
+		adapted = append(adapted, wrapDeveloperAsUser(message))
 	}
 
+	body.Contents = adapted
+
 	return nil
+}
+
+func wrapDeveloperAsUser(message content) content {
+	var textParts []string
+	var otherParts []part
+
+	for _, item := range message.Parts {
+		if item.Text != nil {
+			if trimmed := strings.TrimSpace(*item.Text); trimmed != "" {
+				textParts = append(textParts, trimmed)
+			}
+
+			continue
+		}
+
+		otherParts = append(otherParts, item)
+	}
+
+	result := content{Role: roleUser, Parts: nil}
+	if len(textParts) > 0 {
+		wrapped := "<developer_instructions>\n" +
+			strings.Join(textParts, "\n\n") +
+			"\n</developer_instructions>"
+		result.Parts = append(result.Parts, textPart(wrapped))
+	}
+
+	result.Parts = append(result.Parts, otherParts...)
+
+	return result
 }

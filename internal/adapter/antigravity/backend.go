@@ -285,12 +285,12 @@ func (p *Provider) Execute(
 	p.ensureTrajectoryACLs(ctx, identity, token, fingerprint, trajectoryID)
 	modelEnum := p.resolveModelEnum(ctx, identity, request.Model, token, fingerprint)
 
-	if err := p.validateDeveloperInstructions(
+	if err := p.resolveDeveloperInstructions(
 		ctx,
 		token,
 		fingerprint,
 		request.Model,
-		body.Contents,
+		&body,
 	); err != nil {
 		return result, err
 	}
