@@ -62,6 +62,57 @@ func TestApplySystemPromptPrefixSkipsWhenIdentityAlreadyPresent(t *testing.T) {
 	}
 }
 
+func TestApplyUserRequestWrappers(t *testing.T) {
+	const prefix = "<identity>\nYou are Antigravity.\n</identity>"
+	img := inlineDataPart(&inlineData{
+		MIMEType: "image/png",
+		Data:     "AQ==",
+	})
+
+	body := GenerateContentRequest{
+		Contents: []content{
+			{Role: roleUser, Parts: []part{textPart("first part"), textPart("second part"), img}},
+			{Role: roleModel, Parts: []part{textPart("reply")}},
+			{
+				Role:  roleUser,
+				Parts: []part{textPart("<USER_REQUEST>\nalready wrapped\n</USER_REQUEST>")},
+			},
+			wrapDeveloperAsSystemMessage(content{
+				Role:  roleDeveloper,
+				Parts: []part{textPart("hook rule")},
+			}),
+		},
+	}
+
+	applyUserRequestWrappers(&body, prefix)
+
+	const wantFirst = "<USER_REQUEST>\nfirst part\n\nsecond part\n</USER_REQUEST>"
+	if len(body.Contents[0].Parts) != 2 || body.Contents[0].Parts[0].Text == nil ||
+		*body.Contents[0].Parts[0].Text != wantFirst || body.Contents[0].Parts[1].InlineData == nil {
+		t.Fatalf("wrapped user turn = %+v, want wrapped text + image", body.Contents[0].Parts)
+	}
+
+	if *body.Contents[2].Parts[0].Text != "<USER_REQUEST>\nalready wrapped\n</USER_REQUEST>" {
+		t.Fatalf("already-wrapped user turn changed: %q", *body.Contents[2].Parts[0].Text)
+	}
+
+	if strings.Contains(*body.Contents[3].Parts[0].Text, "<USER_REQUEST>") {
+		t.Fatalf(
+			"system message should not be wrapped in USER_REQUEST: %q",
+			*body.Contents[3].Parts[0].Text,
+		)
+	}
+
+	// Empty prefix leaves user content untouched.
+	unwrapped := GenerateContentRequest{
+		Contents: []content{{Role: roleUser, Parts: []part{textPart("plain")}}},
+	}
+	applyUserRequestWrappers(&unwrapped, "")
+	if *unwrapped.Contents[0].Parts[0].Text != "plain" {
+		t.Fatalf("empty prefix modified user text: %q", *unwrapped.Contents[0].Parts[0].Text)
+	}
+}
+
 func TestProviderFetchesAICodeConfigOncePerSession(t *testing.T) {
 	const cliUA = "antigravity/cli/1.6.4 (aidev_client; os_type=darwin; arch=arm64; cl=1051926885; auth_method=consumer)"
 

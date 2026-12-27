@@ -64,6 +64,7 @@ func TestKeepAliveRequest(t *testing.T) {
 
 func TestKeepAliveRequestContents(t *testing.T) {
 	user := func(parts ...part) content { return content{Role: roleUser, Parts: parts} }
+	model := func(parts ...part) content { return content{Role: roleModel, Parts: parts} }
 	question := user(textPart("question"))
 	answer := content{Role: roleModel, Parts: []part{textPart("answer")}}
 	period := user(textPart("."))
@@ -107,6 +108,21 @@ func TestKeepAliveRequestContents(t *testing.T) {
 			"tool result and image",
 			[]content{user(toolResult("found"), image)},
 			[]content{user(toolResult(""))},
+		},
+		{
+			"model parallel results",
+			[]content{model(toolResult("first"), image, toolResult("second"), other)},
+			[]content{model(toolResult("first"), image, toolResult(""))},
+		},
+		{
+			"model tool result and image",
+			[]content{question, answer, model(toolResult("found"), image)},
+			[]content{question, answer, model(toolResult(""))},
+		},
+		{
+			"wrapped user request",
+			[]content{user(textPart("<USER_REQUEST>\nquestion\n</USER_REQUEST>"))},
+			[]content{period},
 		},
 	} {
 		t.Run(

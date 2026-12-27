@@ -822,8 +822,9 @@ func TestProviderExecuteAppliesCLIBaselineHeadersGzipAndLabels(t *testing.T) {
 		)
 	}
 
-	if labels.LastExecutionID != "" {
-		t.Fatalf("LastExecutionID = %q, want empty", labels.LastExecutionID)
+	wantExecutionUUID := cliUUID("execution:" + wantCascadeUUID + ":1")
+	if !isCanonicalUUID(labels.LastExecutionID) || labels.LastExecutionID != wantExecutionUUID {
+		t.Fatalf("LastExecutionID = %q, want UUID %q", labels.LastExecutionID, wantExecutionUUID)
 	}
 
 	wantTrajectoryUUID := cliUUID("trajectory:" + conversation)
@@ -1127,11 +1128,19 @@ func TestProviderFetchesModelEnumAndKeepsTrajectoryStableAcrossTurns(t *testing.
 		)
 	}
 
-	if labels1.LastExecutionID != "" || labels2.LastExecutionID != "" {
+	wantExec1 := cliUUID("execution:" + labels1.CascadeID + ":1")
+	wantExec2 := cliUUID("execution:" + labels2.CascadeID + ":2")
+	if !isCanonicalUUID(labels1.LastExecutionID) ||
+		!isCanonicalUUID(labels2.LastExecutionID) ||
+		labels1.LastExecutionID != wantExec1 ||
+		labels2.LastExecutionID != wantExec2 ||
+		labels1.LastExecutionID == labels2.LastExecutionID {
 		t.Fatalf(
-			"LastExecutionID = (%q, %q), want empty",
+			"LastExecutionID = (%q, %q), want distinct UUIDs (%q, %q)",
 			labels1.LastExecutionID,
 			labels2.LastExecutionID,
+			wantExec1,
+			wantExec2,
 		)
 	}
 
@@ -1163,6 +1172,139 @@ func TestProviderFetchesModelEnumAndKeepsTrajectoryStableAcrossTurns(t *testing.
 			labels1.UsedClaude,
 			labels1.UsedClaudeConservative,
 			labels1.UsedNonGeminiModel,
+		)
+	}
+}
+
+func TestCountModelTurnsAndUserExecutionsAcrossToolLoop(t *testing.T) {
+	toolCall := content{
+		Role: roleModel,
+		Parts: []part{
+			{
+				FunctionCall: &functionCall{
+					ID:   "call-1",
+					Name: "run_command",
+					Args: json.RawMessage(`{}`),
+				},
+			},
+		},
+	}
+	toolResp := content{
+		Role: roleModel,
+		Parts: []part{
+			functionResponsePart(&functionResponse{
+				ID:       "call-1",
+				Name:     "run_command",
+				Response: functionOutput{Output: "ok"},
+			}),
+		},
+	}
+	sysMsg := wrapDeveloperAsSystemMessage(content{
+		Role:  roleDeveloper,
+		Parts: []part{textPart("hook")},
+	})
+
+	turn1 := []content{
+		{Role: roleUser, Parts: []part{textPart("<USER_REQUEST>\nfirst\n</USER_REQUEST>")}},
+		sysMsg,
+	}
+	turn1ToolLoop := append(append([]content(nil), turn1...), toolCall, toolResp)
+	turn2 := append(
+		append([]content(nil), turn1ToolLoop...),
+		content{Role: roleModel, Parts: []part{textPart("done")}},
+		content{Role: roleUser, Parts: []part{textPart("<USER_REQUEST>\nsecond\n</USER_REQUEST>")}},
+	)
+
+	if got := countModelTurns(turn1); got != 0 {
+		t.Fatalf("countModelTurns(turn1) = %d, want 0", got)
+	}
+
+	if got := countModelTurns(turn1ToolLoop); got != 1 {
+		t.Fatalf("countModelTurns(turn1ToolLoop) = %d, want 1 (skip tool response)", got)
+	}
+
+	if got := countModelTurns(turn2); got != 2 {
+		t.Fatalf("countModelTurns(turn2) = %d, want 2", got)
+	}
+
+	if got := countUserExecutions(turn1); got != 1 {
+		t.Fatalf("countUserExecutions(turn1) = %d, want 1", got)
+	}
+
+	if got := countUserExecutions(turn1ToolLoop); got != 1 {
+		t.Fatalf("countUserExecutions(turn1ToolLoop) = %d, want 1", got)
+	}
+
+	if got := countUserExecutions(turn2); got != 2 {
+		t.Fatalf("countUserExecutions(turn2) = %d, want 2", got)
+	}
+
+	env1, err := NewCodeAssistEnvelope(
+		GenerateContentRequest{Contents: turn1},
+		EnvelopeMetadata{
+			Model:          "gemini-4-neon-high",
+			Project:        "aicode-consumers",
+			ConversationID: cliUUID("chat-loop"),
+			SessionID:      cliSessionID("chat-loop"),
+			UUID:           cliUUID("trajectory:chat-loop"),
+			Step:           len(turn1),
+			Turn:           countModelTurns(turn1),
+			Execution:      countUserExecutions(turn1),
+			Labels:         &CodeAssistLabels{},
+		},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	env1Tool, err := NewCodeAssistEnvelope(
+		GenerateContentRequest{Contents: turn1ToolLoop},
+		EnvelopeMetadata{
+			Model:          "gemini-4-neon-high",
+			Project:        "aicode-consumers",
+			ConversationID: cliUUID("chat-loop"),
+			SessionID:      cliSessionID("chat-loop"),
+			UUID:           cliUUID("trajectory:chat-loop"),
+			Step:           len(turn1ToolLoop),
+			Turn:           countModelTurns(turn1ToolLoop),
+			Execution:      countUserExecutions(turn1ToolLoop),
+			Labels:         &CodeAssistLabels{},
+		},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	env2, err := NewCodeAssistEnvelope(
+		GenerateContentRequest{Contents: turn2},
+		EnvelopeMetadata{
+			Model:          "gemini-4-neon-high",
+			Project:        "aicode-consumers",
+			ConversationID: cliUUID("chat-loop"),
+			SessionID:      cliSessionID("chat-loop"),
+			UUID:           cliUUID("trajectory:chat-loop"),
+			Step:           len(turn2),
+			Turn:           countModelTurns(turn2),
+			Execution:      countUserExecutions(turn2),
+			Labels:         &CodeAssistLabels{},
+		},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if env1.Request.Labels.LastExecutionID != env1Tool.Request.Labels.LastExecutionID {
+		t.Fatalf(
+			"LastExecutionID changed during tool loop: %q vs %q",
+			env1.Request.Labels.LastExecutionID,
+			env1Tool.Request.Labels.LastExecutionID,
+		)
+	}
+
+	if env1Tool.Request.Labels.LastExecutionID == env2.Request.Labels.LastExecutionID {
+		t.Fatalf(
+			"LastExecutionID did not rotate on new user prompt: %q",
+			env2.Request.Labels.LastExecutionID,
 		)
 	}
 }

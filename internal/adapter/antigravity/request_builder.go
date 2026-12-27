@@ -317,7 +317,7 @@ func mapToolMessage(
 		response := functionResponse{Name: name, ID: message.ToolCallID, Response: output}
 
 		return content{
-			Role:  roleUser,
+			Role:  roleModel,
 			Parts: []part{functionResponsePart(&response)},
 		}, nil
 	}
@@ -380,7 +380,7 @@ func mapToolMessage(
 	outParts = append(outParts, functionResponsePart(&response))
 	outParts = append(outParts, imageParts...)
 
-	return content{Role: roleUser, Parts: outParts}, nil
+	return content{Role: roleModel, Parts: outParts}, nil
 }
 
 func functionResponsePart(response *functionResponse) part {
@@ -422,7 +422,7 @@ func dropTrailingModelTurns(
 
 	for len(contents) >= 2 {
 		last := contents[len(contents)-1]
-		if last.Role != roleModel || contentHasFunctionCall(last) {
+		if last.Role != roleModel || contentHasFunctionCall(last) || isToolResponseContent(last) {
 			break
 		}
 
@@ -525,6 +525,7 @@ func appendReplayParts(
 	signatures map[string]string,
 ) bool {
 	replayedContent := false
+	hasToolCalls := len(message.ToolCalls) > 0
 
 	for _, saved := range message.ReplayParts {
 		switch saved.Kind {
@@ -535,7 +536,7 @@ func appendReplayParts(
 			}
 		case render.SyntheticKindThinking:
 			replayedContent = true
-			if saved.Body != "" {
+			if saved.Body != "" && !hasToolCalls {
 				if saved.Origin == render.OriginAntigravity {
 					result.Parts = append(result.Parts, thoughtPart(saved.Body))
 				} else {
@@ -548,17 +549,7 @@ func appendReplayParts(
 			}
 		case render.SyntheticThoughtSignature:
 			if saved.Origin == render.OriginAntigravity && saved.Signature != "" {
-				result.Parts = append(
-					result.Parts,
-					part{
-						Text:             nil,
-						Thought:          false,
-						InlineData:       nil,
-						FunctionCall:     nil,
-						FunctionResponse: nil,
-						ThoughtSignature: saved.Signature,
-					},
-				)
+				attachThoughtSignature(result, saved.Signature)
 			}
 		case render.SyntheticKindNotice, render.SyntheticRedactedThinking:
 			replayedContent = true
@@ -567,6 +558,10 @@ func appendReplayParts(
 
 	if replayedContent {
 		return true
+	}
+
+	if hasToolCalls {
+		return false
 	}
 
 	reasoning := message.ReasoningContent
@@ -579,6 +574,32 @@ func appendReplayParts(
 	}
 
 	return false
+}
+
+// attachThoughtSignature places signature on the most recent non-thought text
+// part when available, matching native Antigravity replay. When no such text
+// part exists, it falls back to a standalone signature part.
+func attachThoughtSignature(result *content, signature string) {
+	for idx := len(result.Parts) - 1; idx >= 0; idx-- {
+		item := &result.Parts[idx]
+		if item.Text != nil && !item.Thought && item.ThoughtSignature == "" {
+			item.ThoughtSignature = signature
+
+			return
+		}
+	}
+
+	result.Parts = append(
+		result.Parts,
+		part{
+			Text:             nil,
+			Thought:          false,
+			InlineData:       nil,
+			FunctionCall:     nil,
+			FunctionResponse: nil,
+			ThoughtSignature: signature,
+		},
+	)
 }
 
 func imageData(raw string) (*inlineData, error) {
