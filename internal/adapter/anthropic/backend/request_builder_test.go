@@ -278,7 +278,7 @@ func TestBuildRequestDerivesFeatureVector(t *testing.T) {
 			},
 			isSubagent: true,
 			prevMsgID:  "msg_01prev",
-			threadType: "subagent",
+			threadType: anthropic.ThreadTypeContinue,
 			wantVector: anthropic.WireFlavorFeatureVector{
 				ModelID:              "claude-haiku-4-5",
 				RequestClass:         "subagent",
@@ -1358,11 +1358,11 @@ func TestBuildRequestEmitsConversationLineageFields(t *testing.T) {
 	}
 
 	t.Run(
-		"first turn emits main thread, null diagnostics, and empty data_flow",
+		"first turn emits create thread, null diagnostics, and empty data_flow",
 		func(t *testing.T) {
 			cfg := requestBuilderConfig()
 			cfg.EmitLineageFields = true
-			cfg.ThreadType = "main"
+			cfg.ThreadType = anthropic.ThreadTypeCreate
 
 			out, err := BuildRequest(
 				context.Background(),
@@ -1382,8 +1382,11 @@ func TestBuildRequestEmitsConversationLineageFields(t *testing.T) {
 			}
 
 			body := string(encoded)
-			if !strings.Contains(body, `"thread":{"type":"main"}`) {
-				t.Fatalf("expected thread with type=main and no previous_message_id, got %s", body)
+			if !strings.Contains(body, `"thread":{"type":"create"}`) {
+				t.Fatalf(
+					"expected thread with type=create and no previous_message_id, got %s",
+					body,
+				)
 			}
 
 			if !strings.Contains(body, `"diagnostics":{"previous_message_id":null}`) {
@@ -1406,7 +1409,7 @@ func TestBuildRequestEmitsConversationLineageFields(t *testing.T) {
 		func(t *testing.T) {
 			cfg := requestBuilderConfig()
 			cfg.EmitLineageFields = true
-			cfg.ThreadType = "main"
+			cfg.ThreadType = anthropic.ThreadTypeContinue
 			cfg.PreviousMessageID = "msg_01"
 			cfg.PreviousMessageIDs = []string{"msg_01"}
 
@@ -1428,7 +1431,7 @@ func TestBuildRequestEmitsConversationLineageFields(t *testing.T) {
 			}
 
 			body := string(encoded)
-			wantThread := `"thread":{"type":"main","previous_message_id":"msg_01"}`
+			wantThread := `"thread":{"type":"continue","previous_message_id":"msg_01"}`
 			if !strings.Contains(body, wantThread) {
 				t.Fatalf("expected thread with previous_message_id=msg_01, got %s", body)
 			}

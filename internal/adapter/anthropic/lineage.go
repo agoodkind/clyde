@@ -8,10 +8,15 @@ import (
 )
 
 const (
-	// RequestClassMain labels a top-level Anthropic conversation thread.
+	// RequestClassMain labels a top-level Anthropic request class.
 	RequestClassMain = "main"
-	// RequestClassSubagent labels a subagent Anthropic conversation thread.
+	// RequestClassSubagent labels a subagent Anthropic request class.
 	RequestClassSubagent = "subagent"
+
+	// ThreadTypeCreate starts a new server-side Anthropic message thread.
+	ThreadTypeCreate = "create"
+	// ThreadTypeContinue appends a turn to an existing Anthropic message thread.
+	ThreadTypeContinue = "continue"
 
 	// LineageMaxConversations caps the number of conversations retained in a
 	// LineageTracker.
@@ -21,19 +26,20 @@ const (
 	LineageMaxMessageIDs = 32
 )
 
-// ThreadTypeForSubagent returns the Anthropic thread type label for a turn.
+// ThreadTypeForLineage returns the Anthropic thread.type value for a turn.
 //
-// Pass true for subagent turns and false for top-level conversation turns.
+// It returns ThreadTypeContinue when previousMessageID is non-empty and
+// ThreadTypeCreate when starting a new thread.
 //
 // Example output:
 //
-//	"subagent"
-func ThreadTypeForSubagent(isSubagent bool) string {
-	if isSubagent {
-		return RequestClassSubagent
+//	"continue"
+func ThreadTypeForLineage(previousMessageID string) string {
+	if strings.TrimSpace(previousMessageID) != "" {
+		return ThreadTypeContinue
 	}
 
-	return RequestClassMain
+	return ThreadTypeCreate
 }
 
 // IsSubagentMetadata reports whether client request metadata marks a subagent

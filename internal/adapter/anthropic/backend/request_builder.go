@@ -61,8 +61,8 @@ type BuildRequestConfig struct {
 	// PreviousMessageIDs lists prior upstream Anthropic message IDs for
 	// data_flow.previous_message_ids.
 	PreviousMessageIDs []string
-	// ThreadType sets thread.type (for example "main" or "subagent"). An empty
-	// value disables thread emission.
+	// ThreadType sets thread.type (for example "create" or "continue"). An empty
+	// value defaults to ThreadTypeForLineage when EmitLineageFields is set.
 	ThreadType string
 	// EmitLineageFields opts into emitting data_flow, diagnostics (when
 	// adaptive thinking is active), and thread even before a prior message ID
@@ -235,10 +235,19 @@ func applyConversationLineage(out *anthropic.Request, cfg BuildRequestConfig) {
 		return
 	}
 
+	if threadType == "" && cfg.EmitLineageFields {
+		threadType = anthropic.ThreadTypeForLineage(previousMessageID)
+	}
+
 	if threadType != "" {
+		threadPrev := previousMessageID
+		if threadType == anthropic.ThreadTypeCreate {
+			threadPrev = ""
+		}
+
 		out.Thread = &anthropic.Thread{
 			Type:              threadType,
-			PreviousMessageID: previousMessageID,
+			PreviousMessageID: threadPrev,
 		}
 	}
 
