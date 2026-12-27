@@ -275,6 +275,7 @@ func projectFlavorShape(shape mitm.FlavorShape) WireFlavor {
 		BodyFieldsRequired: requiredBodyFieldsFromShape(shape),
 		FeatureVectors:     featureVectorsFromShape(shape),
 		BillingAttestation: strings.TrimSpace(shape.BillingAttestation),
+		BaselineUpdatedAt:  time.Time{},
 	}
 }
 

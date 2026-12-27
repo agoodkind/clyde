@@ -305,6 +305,7 @@ func selectInteractiveFlavor(
 			sourceModel: "",
 			score:       0,
 			step:        flavorStepConfiguredProfile,
+			sideQuery:   isSideQueryFlavor(flavor),
 		}, nil
 	}
 

@@ -19,7 +19,6 @@ const (
 	rejectedBetaSuffix      = "for the `anthropic-beta` header"
 	safeguardsBetaPrefix    = "evaluate-safeguards-"
 	messageThreadsBetaPrefx = "message-threads-"
-	wireHealProviderName    = "anthropic"
 	maxWireHealRetries      = 2
 	wireHealReasonMaxLen    = 256
 )
@@ -237,7 +236,7 @@ func (c *Client) loadPersistedHealTargets(
 
 	rules, err := c.cfg.CaptureStore.ActiveWireHealRules(
 		ctx,
-		wireHealProviderName,
+		FacetKey,
 		anthropicWireUpstream,
 		model,
 		flavor.Slug,
@@ -336,7 +335,7 @@ func (c *Client) persistWireHealRule(
 	_ = c.cfg.CaptureStore.PutWireHealRule(
 		ctx,
 		capture.WireHealRule{
-			Provider:          wireHealProviderName,
+			Provider:          FacetKey,
 			Upstream:          anthropicWireUpstream,
 			Model:             model,
 			FlavorSlug:        flavor.Slug,

@@ -315,6 +315,11 @@ func seedClaudeReplayBaseline(t *testing.T) *capture.Store {
 						Classification: mitm.HeaderClassConstant,
 						ObservedValues: []string{"2023-06-01"},
 					},
+					{
+						Name:           "anthropic-beta",
+						Classification: mitm.HeaderClassConstant,
+						ObservedValues: []string{"oauth-2025-04-20,message-threads-2026-08-12"},
+					},
 				},
 				FeatureVectors: []mitm.RequestFeatures{{ModelID: "claude-future"}},
 			},
