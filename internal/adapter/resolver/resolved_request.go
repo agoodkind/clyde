@@ -2,6 +2,7 @@ package resolver
 
 import (
 	adaptercursor "goodkind.io/clyde/internal/adapter/cursor"
+	"goodkind.io/clyde/internal/adapter/ingresscontract"
 	adapteropenai "goodkind.io/clyde/internal/adapter/openai"
 	"goodkind.io/clyde/internal/config"
 	"goodkind.io/gklog/correlation"
@@ -47,6 +48,7 @@ type ResolvedRequest struct {
 	ContextBudget          ContextBudget
 	RequestID              string
 	Correlation            correlation.Context
+	Agents                 ingresscontract.AgentContext
 	// Thinking carries the model registry's thinking mode for this
 	// alias as a typed string ("enabled", "adaptive", "disabled", or
 	// empty when not applicable). Per-provider dispatch reads this to

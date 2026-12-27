@@ -101,6 +101,12 @@ func buildGenerateContent(
 	messages := request.OpenAI.Messages
 
 	for index, message := range messages {
+		if report, ok := request.Agents.Notifications[index]; ok {
+			result.Contents = append(result.Contents, agentMessage(report))
+
+			continue
+		}
+
 		item, err := mapMessage(message, calls, visionDisabled)
 		if err != nil {
 			return GenerateContentRequest{}, "", err

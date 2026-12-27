@@ -1,6 +1,10 @@
 package antigravity
 
-import "strings"
+import (
+	"strings"
+
+	"goodkind.io/clyde/internal/adapter/ingresscontract"
+)
 
 const (
 	identityMarker  = "<identity>"
@@ -77,6 +81,17 @@ func isSystemMessageContent(entry content) bool {
 	}
 
 	return false
+}
+
+// Keep the report in chronological order without changing a tool's output.
+func agentMessage(report ingresscontract.AgentNotification) content {
+	message := "[Message] sender=" + report.AgentID + " status=" + string(report.Status) +
+		" content=" + report.Message
+
+	return content{
+		Role:  roleUser,
+		Parts: []part{textPart(systemMessageHeader + message + systemMessageFooter)},
+	}
 }
 
 func wrapDeveloperAsSystemMessage(message content) content {

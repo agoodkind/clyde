@@ -6,6 +6,7 @@ import (
 	"log/slog"
 
 	adaptercursor "goodkind.io/clyde/internal/adapter/cursor"
+	"goodkind.io/clyde/internal/adapter/ingresscontract"
 	adaptermodel "goodkind.io/clyde/internal/adapter/model"
 	adapteropenai "goodkind.io/clyde/internal/adapter/openai"
 	"goodkind.io/clyde/internal/config"
@@ -215,6 +216,12 @@ func Resolve(
 			ParentSpanID:       "",
 			RequestID:          "",
 			IdentityAttributes: nil,
+		},
+		Agents: ingresscontract.AgentContext{
+			Conversation:       "",
+			ParentConversation: "",
+			RootConversation:   "",
+			Notifications:      nil,
 		},
 		Responses:       nil,
 		ResponsesFields: adapteropenai.ResponsesFieldSet{},

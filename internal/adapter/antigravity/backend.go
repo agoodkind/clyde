@@ -298,7 +298,7 @@ func (p *Provider) Execute(
 	applyUserRequestWrappers(&body, p.systemPromptPrefix)
 
 	metadata := p.buildEnvelopeMetadata(
-		request.Model,
+		&request,
 		project,
 		envelopeConversationID,
 		sessionID,
@@ -572,7 +572,7 @@ func (p *Provider) resolveBaselineHeadersAndIdentity(
 }
 
 func (p *Provider) buildEnvelopeMetadata(
-	model string,
+	request *resolver.ResolvedRequest,
 	project string,
 	conversationID string,
 	sessionID string,
@@ -581,8 +581,15 @@ func (p *Provider) buildEnvelopeMetadata(
 	identity WireIdentity,
 	modelEnum string,
 ) EnvelopeMetadata {
+	labels := buildLabelsFromIdentity(identity, request.Model, modelEnum)
+	if labels != nil && request.Agents.ParentConversation != "" {
+		labels.ParentCascadeID = cliUUID(request.Agents.ParentConversation)
+		labels.RootCascadeID = cliUUID(request.Agents.RootConversation)
+		labels.SubagentType = "self"
+	}
+
 	return EnvelopeMetadata{
-		Model:          model,
+		Model:          request.Model,
 		Project:        project,
 		ConversationID: conversationID,
 		SessionID:      sessionID,
@@ -591,7 +598,7 @@ func (p *Provider) buildEnvelopeMetadata(
 		Step:           len(contents),
 		Turn:           countModelTurns(contents),
 		Execution:      countUserExecutions(contents),
-		Labels:         buildLabelsFromIdentity(identity, model, modelEnum),
+		Labels:         labels,
 	}
 }
 
@@ -660,6 +667,8 @@ func buildLabelsFromIdentity(
 	return &CodeAssistLabels{
 		CascadeID:              "",
 		RootCascadeID:          "",
+		ParentCascadeID:        "",
+		SubagentType:           "",
 		TrajectoryID:           "",
 		LastExecutionID:        "",
 		LastStepIndex:          "",

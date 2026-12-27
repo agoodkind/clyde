@@ -37,7 +37,7 @@ func (s *Server) prepareResponsesReplay(
 		return nil
 	}
 
-	conversation := responsesConversation(request, req)
+	conversation := req.Agents.Conversation
 
 	messages := req.OpenAI.Messages
 	if replyReplaySkipped(ctx) {
@@ -84,27 +84,19 @@ func (s *Server) prepareResponsesReplay(
 	return nil
 }
 
-func responsesConversation(r *http.Request, req *resolver.ResolvedRequest) string {
-	for _, id := range []string{
-		r.Header.Get("Thread-Id"),
-		r.Header.Get("Session-Id"),
-		req.Cursor.ConversationID,
-	} {
-		if trimmed := strings.TrimSpace(id); trimmed != "" {
-			return "responses:thread:" + trimmed
-		}
-	}
-
-	return ""
-}
-
 func applyResponsesThread(request *http.Request, resolved *resolver.ResolvedRequest) {
-	if clydeingress.ChatKeySource(resolved.Correlation) == clydeingress.ChatKeySourceNative {
+	resolved.Agents = defaultIngressRegistry.responses(request.Header, resolved.OpenAI.Messages)
+	conversation := resolved.Agents.Conversation
+	if conversation == "" {
+		// Keep the listener's original identity for generation and scope only the replay key.
+		if id := strings.TrimSpace(clydeingress.ChatKey(resolved.Correlation)); id != "" {
+			resolved.Agents.Conversation = ingresscontract.ResponsesThreadKey(id)
+		}
+
 		return
 	}
 
-	conversation := responsesConversation(request, resolved)
-	if conversation == "" {
+	if clydeingress.ChatKeySource(resolved.Correlation) == clydeingress.ChatKeySourceNative {
 		return
 	}
 
