@@ -54,12 +54,12 @@ func (s *Server) buildAnthropicWire(
 	emitLineage := false
 	if lineageKey != "" {
 		emitLineage = true
-		threadType = anthropic.ThreadTypeForSubagent(isSubagent)
-
 		if snapshot, ok := s.lookupAnthropicLineage(lineageKey); ok {
 			previousMessageID = snapshot.PreviousMessageID
 			previousMessageIDs = snapshot.PreviousMessageIDs
 		}
+
+		threadType = anthropic.ThreadTypeForLineage(previousMessageID)
 	}
 
 	wire, err := anthropicbackend.BuildRequest(

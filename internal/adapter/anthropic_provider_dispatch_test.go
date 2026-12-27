@@ -584,10 +584,10 @@ func TestAnthropicLineageTrackerAndBuildWire(t *testing.T) {
 		t.Fatalf("first prepareAnthropicProviderRequest() error = %v", err)
 	}
 
-	if first.Request.Thread == nil || first.Request.Thread.Type != "main" ||
+	if first.Request.Thread == nil || first.Request.Thread.Type != anthropic.ThreadTypeCreate ||
 		first.Request.Thread.PreviousMessageID != "" {
 		t.Fatalf(
-			"first Thread = %+v, want type=main empty previous_message_id",
+			"first Thread = %+v, want type=create empty previous_message_id",
 			first.Request.Thread,
 		)
 	}
@@ -611,9 +611,12 @@ func TestAnthropicLineageTrackerAndBuildWire(t *testing.T) {
 		t.Fatalf("second prepareAnthropicProviderRequest() error = %v", err)
 	}
 
-	if second.Request.Thread == nil || second.Request.Thread.Type != "main" ||
+	if second.Request.Thread == nil || second.Request.Thread.Type != anthropic.ThreadTypeContinue ||
 		second.Request.Thread.PreviousMessageID != "msg_01" {
-		t.Fatalf("second Thread = %+v, want previous_message_id=msg_01", second.Request.Thread)
+		t.Fatalf(
+			"second Thread = %+v, want type=continue previous_message_id=msg_01",
+			second.Request.Thread,
+		)
 	}
 
 	if second.Request.Diagnostics == nil ||
@@ -647,8 +650,16 @@ func TestAnthropicLineageTrackerAndBuildWire(t *testing.T) {
 		t.Fatalf("subagent prepareAnthropicProviderRequest() error = %v", err)
 	}
 
-	if subReq.Request.Thread == nil || subReq.Request.Thread.Type != "subagent" {
-		t.Fatalf("subagent Thread = %+v, want type=subagent", subReq.Request.Thread)
+	if subReq.Request.Thread == nil || subReq.Request.Thread.Type != anthropic.ThreadTypeCreate {
+		t.Fatalf("subagent Thread = %+v, want type=create", subReq.Request.Thread)
+	}
+
+	if subReq.Request.FeatureVector.RequestClass != anthropic.RequestClassSubagent {
+		t.Fatalf(
+			"subagent RequestClass = %q, want %q",
+			subReq.Request.FeatureVector.RequestClass,
+			anthropic.RequestClassSubagent,
+		)
 	}
 }
 
