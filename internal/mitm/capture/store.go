@@ -1,8 +1,7 @@
-// Package capture persists full MITM request/response exchanges to local
-// SQLite files, one file per UTC hour. It replaces the previous per-leg `.raw`
-// sidecar files with one correlatable row per request plus a side table for the
-// request and response bodies. A human or an LLM can query exchanges with plain
-// SQL and join them by request_id or trace_id.
+// Package capture stores request and response exchanges in local SQLite files.
+// The daemon uses one file per UTC hour. A one-off listener uses one file for
+// its entire run. A separate table stores the bodies for each request.
+// SQL queries can join exchanges by request_id or trace_id.
 //
 // The store is single-writer by construction: callers hand records to
 // [Store.Record], which enqueues them onto a buffered channel drained by one
@@ -226,6 +225,8 @@ type Store struct {
 	segmentMu            sync.RWMutex
 	segmentHour          time.Time
 	segmentPath          string
+	fixedPath            string
+	committed            func(Summary)
 	wg                   sync.WaitGroup
 	lastOverLimitReport  time.Time
 	deleteFailureReports map[string]time.Time
@@ -390,6 +391,8 @@ func newStore(
 		segmentMu:            sync.RWMutex{},
 		segmentHour:          time.Time{},
 		segmentPath:          "",
+		fixedPath:            "",
+		committed:            nil,
 		wg:                   sync.WaitGroup{},
 		lastOverLimitReport:  time.Time{},
 		deleteFailureReports: map[string]time.Time{},
@@ -719,6 +722,12 @@ func (s *Store) insert(ctx context.Context, queued queuedRecord) {
 
 	if err := tx.Commit(); err != nil {
 		s.logExchangeFailure(ctx, "mitm.capture.commit_failed", rec, err)
+
+		return
+	}
+
+	if s.committed != nil {
+		s.committed(rec.summary(rowID))
 	}
 }
 

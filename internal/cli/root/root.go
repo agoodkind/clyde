@@ -8,6 +8,7 @@ import (
 	cliAuth "goodkind.io/clyde/internal/cli/auth"
 	"goodkind.io/clyde/internal/cli/daemon"
 	cliHooks "goodkind.io/clyde/internal/cli/hooks"
+	"goodkind.io/clyde/internal/cli/listen"
 	cliMITM "goodkind.io/clyde/internal/cli/mitm"
 	"goodkind.io/clyde/internal/cli/output"
 	cliStatus "goodkind.io/clyde/internal/cli/status"
@@ -55,6 +56,7 @@ func New(factory *cli.Factory) *cobra.Command {
 		{Build: daemon.NewCmd, Parent: nil},
 		{Build: daemon.NewConversationIndexCmd, Parent: clispec.ConversationGroup()},
 		{Build: cliHooks.NewCmd, Parent: nil},
+		{Build: listen.NewCmd, Parent: nil},
 		{Build: cliMITM.NewCmd, Parent: nil},
 		{Build: cliStatus.NewCmd, Parent: nil},
 	} {

@@ -125,12 +125,12 @@ func SegmentPaths(dir string) ([]string, error) {
 	return paths, nil
 }
 
-// CurrentSegmentPath returns the hour file path the capture writer has open.
+// CurrentSegmentPath returns the open capture database path.
 //
-// CurrentSegmentPath returns an empty string before StartWriter opens an hour
-// file.
+// It returns an empty string before StartWriter opens the database.
 //
 //	<dir>/capture/capture-2026120611.db
+//	<dir>/capture.db
 func (s *Store) CurrentSegmentPath() string {
 	s.segmentMu.RLock()
 	defer s.segmentMu.RUnlock()
@@ -139,6 +139,10 @@ func (s *Store) CurrentSegmentPath() string {
 }
 
 func (s *Store) selectSegment(ctx context.Context, rec Record) bool {
+	if s.fixedPath != "" {
+		return true
+	}
+
 	hour := s.currentHour()
 	if hour.Equal(s.segmentHour) {
 		return true
@@ -173,14 +177,18 @@ func (s *Store) openSegment(
 	hour time.Time,
 	timings *openTimings,
 ) (*sql.DB, string, error) {
-	directory := hourFileDirectory(s.cfg.Dir)
+	path := s.fixedPath
+	if path == "" {
+		path = SegmentPath(s.cfg.Dir, hour)
+	}
+
+	directory := filepath.Dir(path)
 	if err := os.MkdirAll(directory, hourFileDirectoryMode); err != nil {
 		s.log.WarnContext(ctx, "mitm.capture.hour_directory_failed", "path", directory, "err", err)
 
 		return nil, "", fmt.Errorf("capture: create hour file directory %s: %w", directory, err)
 	}
 
-	path := SegmentPath(s.cfg.Dir, hour)
 	database, err := sql.Open("sqlite3", writerDSN(path))
 	if err != nil {
 		s.log.WarnContext(ctx, "mitm.capture.open_writer_failed", "path", path, "err", err)
