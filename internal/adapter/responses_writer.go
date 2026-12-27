@@ -15,7 +15,11 @@ import (
 	"goodkind.io/clyde/internal/clock"
 )
 
-const responseFunctionCall = "function_call"
+const (
+	responseFunctionCall     = "function_call"
+	responsesPartSummaryText = "summary_text"
+	responsesPartRefusal     = "refusal"
+)
 
 // responsesStreamWriter implements provider.EventWriter for the OpenAI
 // Responses streaming path. It consumes the same normalized render
@@ -39,11 +43,12 @@ type responsesStreamWriter struct {
 	seq             int
 	nextOutputIndex int
 
-	reasoningOpen        bool
-	reasoningItemID      string
-	reasoningOutputIndex int
-	reasoningStatus      adapteropenai.ResponsesOutputItemStatus
-	reasoningText        strings.Builder
+	reasoningOpen             bool
+	reasoningItemID           string
+	reasoningOutputIndex      int
+	reasoningStatus           adapteropenai.ResponsesOutputItemStatus
+	reasoningText             strings.Builder
+	reasoningEncryptedContent string
 	// The documented stream starts one reasoning item per reasoning segment.
 	// completedReasoning stores each finished item before the current one.
 	completedReasoning []responsesStreamReasoningItem
@@ -57,9 +62,13 @@ type responsesStreamWriter struct {
 	toolStates map[int]*responsesStreamToolState
 	toolOrder  []int
 
-	requireUsageDetails bool
-	saveCompleted       func(*adapteropenai.ResponsesResponse) error
-	echo                *adapteropenai.ResponsesEcho
+	webSearchStates map[string]*responsesStreamWebSearchState
+	webSearchOrder  []string
+
+	includeEncryptedReasoning bool
+	requireUsageDetails       bool
+	saveCompleted             func(*adapteropenai.ResponsesResponse) error
+	echo                      *adapteropenai.ResponsesEcho
 }
 
 func emptyLogprobs() *[]adapteropenai.ResponsesTokenLogprob {
@@ -70,11 +79,14 @@ func emptyLogprobs() *[]adapteropenai.ResponsesTokenLogprob {
 
 func (p *responsesStreamWriter) emitReasoningSummaryPart(name string, text string) error {
 	evt := adapteropenai.ResponsesReasoningSummaryPartEvent{
-		Type:           name,
-		ItemID:         p.reasoningItemID,
-		OutputIndex:    p.reasoningOutputIndex,
-		SummaryIndex:   0,
-		Part:           adapteropenai.ResponsesSummaryPart{Type: "summary_text", Text: text},
+		Type:         name,
+		ItemID:       p.reasoningItemID,
+		OutputIndex:  p.reasoningOutputIndex,
+		SummaryIndex: 0,
+		Part: adapteropenai.ResponsesSummaryPart{
+			Type: responsesPartSummaryText,
+			Text: text,
+		},
 		SequenceNumber: p.nextSeq(),
 	}
 
@@ -82,18 +94,33 @@ func (p *responsesStreamWriter) emitReasoningSummaryPart(name string, text strin
 }
 
 type responsesStreamReasoningItem struct {
-	itemID      string
-	outputIndex int
-	status      adapteropenai.ResponsesOutputItemStatus
-	text        string
+	itemID           string
+	outputIndex      int
+	status           adapteropenai.ResponsesOutputItemStatus
+	text             string
+	encryptedContent string
 }
 
 func (r responsesStreamReasoningItem) outputItem() adapteropenai.ResponsesOutputItem {
-	return adapteropenai.NewResponsesReasoningItem(
-		r.itemID,
-		r.status,
-		[]adapteropenai.ResponsesSummaryPart{{Type: "summary_text", Text: r.text}},
-	)
+	summary := []adapteropenai.ResponsesSummaryPart{}
+	if r.text != "" {
+		summary = []adapteropenai.ResponsesSummaryPart{
+			{Type: responsesPartSummaryText, Text: r.text},
+		}
+	}
+
+	item := adapteropenai.NewResponsesReasoningItem(r.itemID, r.status, summary)
+	item.EncryptedContent = r.encryptedContent
+
+	return item
+}
+
+type responsesStreamWebSearchState struct {
+	itemID      string
+	outputIndex int
+	status      adapteropenai.ResponsesOutputItemStatus
+	query       string
+	doneSent    bool
 }
 
 // startNextReasoningItem saves the previous segment before starting another.
@@ -105,13 +132,15 @@ func (p *responsesStreamWriter) startNextReasoningItem() string {
 	p.completedReasoning = append(
 		p.completedReasoning,
 		responsesStreamReasoningItem{
-			itemID:      p.reasoningItemID,
-			outputIndex: p.reasoningOutputIndex,
-			status:      p.reasoningStatus,
-			text:        p.reasoningText.String(),
+			itemID:           p.reasoningItemID,
+			outputIndex:      p.reasoningOutputIndex,
+			status:           p.reasoningStatus,
+			text:             p.reasoningText.String(),
+			encryptedContent: p.reasoningEncryptedContent,
 		},
 	)
 	p.reasoningText.Reset()
+	p.reasoningEncryptedContent = ""
 
 	return "rs_" + p.itemBase + "_" + strconv.Itoa(len(p.completedReasoning))
 }
@@ -167,34 +196,38 @@ func newResponsesStreamWriter(
 	flusher, _ := w.(http.Flusher)
 
 	return &responsesStreamWriter{
-		sse:                  sse,
-		flusher:              flusher,
-		log:                  log,
-		responseID:           responseID,
-		model:                model,
-		itemBase:             responsesItemBase(responseID),
-		createdAt:            clock.Now().Unix(),
-		warnings:             warnings,
-		began:                false,
-		onBegin:              nil,
-		seq:                  0,
-		nextOutputIndex:      0,
-		reasoningOpen:        false,
-		reasoningItemID:      "",
-		reasoningOutputIndex: 0,
-		reasoningStatus:      "",
-		reasoningText:        strings.Builder{},
-		completedReasoning:   nil,
-		messageOpen:          false,
-		messageItemID:        "",
-		messageOutputIndex:   0,
-		messageStatus:        "",
-		messageParts:         nil,
-		toolStates:           make(map[int]*responsesStreamToolState),
-		toolOrder:            nil,
-		requireUsageDetails:  false,
-		saveCompleted:        nil,
-		echo:                 nil,
+		sse:                       sse,
+		flusher:                   flusher,
+		log:                       log,
+		responseID:                responseID,
+		model:                     model,
+		itemBase:                  responsesItemBase(responseID),
+		createdAt:                 clock.Now().Unix(),
+		warnings:                  warnings,
+		began:                     false,
+		onBegin:                   nil,
+		seq:                       0,
+		nextOutputIndex:           0,
+		reasoningOpen:             false,
+		reasoningItemID:           "",
+		reasoningOutputIndex:      0,
+		reasoningStatus:           "",
+		reasoningText:             strings.Builder{},
+		reasoningEncryptedContent: "",
+		completedReasoning:        nil,
+		messageOpen:               false,
+		messageItemID:             "",
+		messageOutputIndex:        0,
+		messageStatus:             "",
+		messageParts:              nil,
+		toolStates:                make(map[int]*responsesStreamToolState),
+		toolOrder:                 nil,
+		webSearchStates:           make(map[string]*responsesStreamWebSearchState),
+		webSearchOrder:            nil,
+		includeEncryptedReasoning: false,
+		requireUsageDetails:       false,
+		saveCompleted:             nil,
+		echo:                      nil,
 	}, nil
 }
 
@@ -284,6 +317,10 @@ func (p *responsesStreamWriter) WriteEvent(ev adapterrender.Event) error {
 		return p.handleToolCalls(e.ToolCalls)
 	case adapterrender.Reference:
 		return p.handleReference(e.Annotation)
+	case adapterrender.WebSearchCall:
+		return p.handleWebSearchCall(e)
+	case adapterrender.ReplayMetadata:
+		return p.handleReplayMetadata(e)
 	}
 
 	return nil
@@ -457,8 +494,9 @@ func (p *responsesStreamWriter) closeReasoning(
 	item := adapteropenai.NewResponsesReasoningItem(
 		p.reasoningItemID,
 		p.reasoningStatus,
-		[]adapteropenai.ResponsesSummaryPart{{Type: "summary_text", Text: full}},
+		[]adapteropenai.ResponsesSummaryPart{{Type: responsesPartSummaryText, Text: full}},
 	)
+	item.EncryptedContent = p.reasoningEncryptedContent
 
 	return p.emitOutputItem(
 		adapteropenai.ResponsesEventOutputItemDone,
@@ -822,9 +860,9 @@ func (p *responsesStreamWriter) buildResponse(
 }
 
 func responsesContentPart(kind, text string) adapteropenai.ResponsesContentPart {
-	if kind == "refusal" {
+	if kind == responsesPartRefusal {
 		return adapteropenai.ResponsesContentPart{
-			Type:        "refusal",
+			Type:        responsesPartRefusal,
 			Text:        "",
 			Refusal:     text,
 			Annotations: nil,
@@ -866,10 +904,11 @@ func (p *responsesStreamWriter) orderedOutput() []adapteropenai.ResponsesOutputI
 
 	if p.reasoningItemID != "" {
 		current := responsesStreamReasoningItem{
-			itemID:      p.reasoningItemID,
-			outputIndex: p.reasoningOutputIndex,
-			status:      p.reasoningStatus,
-			text:        p.reasoningText.String(),
+			itemID:           p.reasoningItemID,
+			outputIndex:      p.reasoningOutputIndex,
+			status:           p.reasoningStatus,
+			text:             p.reasoningText.String(),
+			encryptedContent: p.reasoningEncryptedContent,
 		}
 		output[p.reasoningOutputIndex] = current.outputItem()
 	}
@@ -885,192 +924,16 @@ func (p *responsesStreamWriter) orderedOutput() []adapteropenai.ResponsesOutputI
 		)
 	}
 
-	return output
-}
-
-// collectedReasoning starts a new item for each reasoning segment.
-type collectedReasoning struct {
-	index    int
-	count    int
-	finished bool
-}
-
-func (r *collectedReasoning) finish() {
-	if r.index >= 0 {
-		r.finished = true
-	}
-}
-
-func (r *collectedReasoning) appendDelta(
-	output []adapteropenai.ResponsesOutputItem,
-	base string,
-	itemStatus adapteropenai.ResponsesOutputItemStatus,
-	text string,
-) []adapteropenai.ResponsesOutputItem {
-	if text == "" {
-		return output
-	}
-
-	startNew := r.index < 0 || r.finished
-	if !startNew {
-		output[r.index].Status = itemStatus
-		output[r.index].Summary[0].Text += text
-
-		return output
-	}
-
-	itemID := "rs_" + base
-	if r.count > 0 {
-		itemID += "_" + strconv.Itoa(r.count)
-	}
-
-	r.count++
-	r.finished = false
-	r.index = len(output)
-
-	return append(
-		output,
-		adapteropenai.NewResponsesReasoningItem(
-			itemID,
-			itemStatus,
-			[]adapteropenai.ResponsesSummaryPart{{Type: "summary_text", Text: text}},
-		),
-	)
-}
-
-func responsesOutputFromEvents(
-	responseID string,
-	events []adapterrender.Event,
-	status adapteropenai.ResponsesStatus,
-) []adapteropenai.ResponsesOutputItem {
-	output := make([]adapteropenai.ResponsesOutputItem, 0)
-	base := responsesItemBase(responseID)
-	itemStatus := responsesTerminalItemStatus(status)
-	messageIndex := -1
-	reasoning := collectedReasoning{
-		index:    -1,
-		count:    0,
-		finished: false,
-	}
-	toolIndexes := make(map[int]int)
-
-	for _, event := range events {
-		switch typed := event.(type) {
-		case adapterrender.Reference:
-			if messageIndex >= 0 {
-				parts := output[messageIndex].Content
-				if len(parts) > 0 {
-					last := &parts[len(parts)-1]
-					last.Annotations = append(last.Annotations, typed.Annotation)
-				}
-			}
-		case adapterrender.TextDelta:
-			if typed.Text != "" {
-				reasoning.finish()
-			}
-
-			output, messageIndex = appendCollectedMessagePart(
-				output,
-				messageIndex,
-				base,
-				itemStatus,
-				"output_text",
-				typed.Text,
-			)
-		case adapterrender.RefusalDelta:
-			if typed.Text != "" {
-				reasoning.finish()
-			}
-
-			output, messageIndex = appendCollectedMessagePart(
-				output,
-				messageIndex,
-				base,
-				itemStatus,
-				"refusal",
-				typed.Text,
-			)
-		case adapterrender.ReasoningDelta:
-			output = reasoning.appendDelta(output, base, itemStatus, typed.Text)
-		case adapterrender.ReasoningFinished:
-			if reasoning.index >= 0 {
-				output[reasoning.index].Status = adapteropenai.ResponsesOutputItemStatusCompleted
-			}
-
-			reasoning.finish()
-		case adapterrender.ToolCallDelta:
-			reasoning.finish()
-
-			for _, toolCall := range typed.ToolCalls {
-				outputIndex, found := toolIndexes[toolCall.Index]
-				if !found {
-					outputIndex = len(output)
-					toolIndexes[toolCall.Index] = outputIndex
-					output = append(
-						output,
-						adapteropenai.NewResponsesFunctionCallItem(
-							"fc_"+base+"_"+strconv.Itoa(toolCall.Index),
-							adapteropenai.ResponsesCallID(base, toolCall),
-							toolCall.Function.Name,
-							toolCall.Function.Arguments,
-							itemStatus,
-						),
-					)
-					continue
-				}
-
-				item := &output[outputIndex]
-				if toolCall.Function.Name != "" {
-					item.Name = toolCall.Function.Name
-				}
-
-				item.Arguments += toolCall.Function.Arguments
-			}
-		}
-	}
-
-	return output
-}
-
-func appendCollectedMessagePart(
-	output []adapteropenai.ResponsesOutputItem,
-	messageIndex int,
-	base string,
-	status adapteropenai.ResponsesOutputItemStatus,
-	kind string,
-	text string,
-) ([]adapteropenai.ResponsesOutputItem, int) {
-	if text == "" {
-		return output, messageIndex
-	}
-
-	if messageIndex < 0 {
-		messageIndex = len(output)
-		output = append(
-			output,
-			adapteropenai.NewResponsesMessageItem(
-				"msg_"+base,
-				status,
-				[]adapteropenai.ResponsesContentPart{},
-			),
+	for _, id := range p.webSearchOrder {
+		state := p.webSearchStates[id]
+		output[state.outputIndex] = adapteropenai.NewResponsesWebSearchCallItem(
+			state.itemID,
+			state.status,
+			state.query,
 		)
 	}
 
-	item := &output[messageIndex]
-	contentCount := len(item.Content)
-	if contentCount > 0 && item.Content[contentCount-1].Type == kind {
-		if kind == "refusal" {
-			item.Content[contentCount-1].Refusal += text
-		} else {
-			item.Content[contentCount-1].Text += text
-		}
-
-		return output, messageIndex
-	}
-
-	item.Content = append(item.Content, responsesContentPart(kind, text))
-
-	return output, messageIndex
+	return output
 }
 
 func (p *responsesStreamWriter) emitEnvelope(

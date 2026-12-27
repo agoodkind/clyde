@@ -44,9 +44,14 @@ func ComputeWarnings(
 		return WarningSet{warnings: nil}
 	}
 
+	var include []string
+	if rawInclude, ok := fields["include"]; ok {
+		_ = json.Unmarshal(rawInclude, &include)
+	}
+
 	return ComputeWarningsFromResponsesPresence(
 		func(param string) int { return int(presence(fields[param])) },
-		ResponsesWarningValues{N: nil, ToolChoice: fields["tool_choice"]},
+		ResponsesWarningValues{N: nil, ToolChoice: fields["tool_choice"], Include: include},
 		provider,
 		endpoint,
 		unsupportedTools,
@@ -262,13 +267,13 @@ func TestComputeWarningsStoreOmittedForAnthropic(t *testing.T) {
 func TestComputeWarningsAntigravityOmittedFieldsAndTools(t *testing.T) {
 	t.Parallel()
 	body := []byte(
-		`{"model":"gemini-fixture","temperature":1.5,"top_p":0.9,"max_output_tokens":128,"stop":["END"],"service_tier":"flex","include":["reasoning.encrypted_content"],"store":true}`,
+		`{"model":"gemini-fixture","temperature":1.5,"top_p":0.9,"max_output_tokens":128,"stop":["END"],"service_tier":"flex","include":["message.output_text.logprobs"],"store":true}`,
 	)
 	set := ComputeWarnings(
 		body,
 		adaptermodel.BackendAntigravity,
 		EndpointResponses,
-		[]string{"web_search"},
+		[]string{"file_search"},
 	)
 	got := warningParams(set.Slice())
 	want := []string{"service_tier", "include", "store", "tools"}
@@ -284,6 +289,20 @@ func TestComputeWarningsAntigravityOmittedFieldsAndTools(t *testing.T) {
 
 	if set.Slice()[3].Code != "tool_unsupported" {
 		t.Fatalf("tool warning = %+v, want tool_unsupported", set.Slice()[3])
+	}
+
+	supportedBody := []byte(`{"model":"gemini-fixture","include":["reasoning.encrypted_content"]}`)
+	supportedSet := ComputeWarnings(
+		supportedBody,
+		adaptermodel.BackendAntigravity,
+		EndpointResponses,
+		[]string{"web_search"},
+	)
+	if !supportedSet.Empty() {
+		t.Fatalf(
+			"antigravity supported web_search and encrypted reasoning warnings = %+v, want empty",
+			supportedSet.Slice(),
+		)
 	}
 }
 

@@ -83,6 +83,8 @@ var knownResponsesRequestKeys = map[string]bool{
 	"max_completion_tokens":        true,
 	"n":                            true,
 	"stop":                         true,
+	"client_metadata":              true,
+	"request_country":              true,
 }
 
 // UnknownResponsesKeys returns, in sorted order, the top-level keys that
@@ -159,6 +161,8 @@ type ResponsesRequest struct {
 	MaxCompletionTokens  *int              `json:"max_completion_tokens,omitempty"`
 	N                    *int              `json:"n,omitempty"`
 	Stop                 json.RawMessage   `json:"stop,omitempty"`
+	ClientMetadata       json.RawMessage   `json:"client_metadata,omitempty"`
+	RequestCountry       json.RawMessage   `json:"request_country,omitempty"`
 	Fields               ResponsesFieldSet `json:"-"`
 	DiscoveredTools      []json.RawMessage `json:"-"`
 	// Tools stays raw at this edge because the Responses tools array mixes

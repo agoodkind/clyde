@@ -40,6 +40,8 @@ const (
 	paramMaxOutputTokens     = "max_output_tokens"
 	paramStop                = "stop"
 	paramToolChoice          = "tool_choice"
+	paramText                = "text"
+	paramInclude             = "include"
 )
 
 // toolUnsupportedWarning builds the warning for one dropped Responses tool
@@ -109,10 +111,10 @@ var responsesCatalog = []catalogEntry{
 		antigravity: dispositionOmitWarn,
 	},
 	{
-		param:       "text",
+		param:       paramText,
 		codex:       dispositionPartial,
 		anthropic:   dispositionOmitWarn,
-		antigravity: dispositionOmitWarn,
+		antigravity: dispositionPartial,
 	},
 	{
 		param:       "tools",
@@ -211,16 +213,16 @@ var responsesCatalog = []catalogEntry{
 		antigravity: dispositionPartial,
 	},
 	{
-		param:       "include",
+		param:       paramInclude,
 		codex:       dispositionPartial,
 		anthropic:   dispositionOmitWarn,
-		antigravity: dispositionOmitWarn,
+		antigravity: dispositionPartial,
 	},
 	{
 		param:       "parallel_tool_calls",
 		codex:       dispositionTranslate,
 		anthropic:   dispositionTranslate,
-		antigravity: dispositionOmitWarn,
+		antigravity: dispositionTranslate,
 	},
 	{
 		param:       "store",
@@ -363,16 +365,11 @@ func warningFor(entry catalogEntry, column providerColumn) CompatibilityWarning 
 
 // SerialToolRejection checks whether the provider can limit tool calls.
 //
-// Both listeners enforce the requested limit before generation.
+// Codex, Anthropic, and Antigravity all honor parallel_tool_calls: false.
 //
 // Results:
-//   - rejection: the unsupported field when the limit cannot apply.
-//   - rejected: true when the request must fail before dispatch.
-func SerialToolRejection(provider adaptermodel.BackendID, parallel *bool) (Rejection, bool) {
-	column, known := providerColumnFor(provider)
-	if known && column == columnAntigravity && parallel != nil && !*parallel {
-		return unsupportedParameter("parallel_tool_calls", column), true
-	}
-
+//   - rejection: empty Rejection when the provider honors serial tool calls.
+//   - rejected: false when the provider honors serial tool calls.
+func SerialToolRejection(_ adaptermodel.BackendID, _ *bool) (Rejection, bool) {
 	return noRejection(), false
 }

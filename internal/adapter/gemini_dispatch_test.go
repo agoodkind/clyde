@@ -603,7 +603,7 @@ func TestAntigravityCompatRejectionAndWarningsByListener(t *testing.T) {
 		}),
 	)
 
-	const body = `{"model":"gemini-fixture","input":"hello","store":true,"tools":[{"type":"web_search"}]}`
+	const body = `{"model":"gemini-fixture","input":"hello","store":true,"tools":[{"type":"file_search"}]}`
 
 	openAIStatus, openAIErr := serveOpenAIJSON(t, srv, "/v1/responses", "openai", body)
 	if openAIStatus != http.StatusBadRequest || openAIErr.Error.Param != "tools" {
@@ -629,6 +629,153 @@ func TestAntigravityCompatRejectionAndWarningsByListener(t *testing.T) {
 			"Cursor warnings = %q, want store antigravity warning and tool_unsupported",
 			warnings,
 		)
+	}
+}
+
+func TestAntigravityResponsesWebSearchAndEncryptedReasoningRoundTrip(t *testing.T) {
+	var upstreamBodies []string
+	srv := newAntigravityRoutingServer(
+		t,
+		http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			raw, _ := io.ReadAll(r.Body)
+			upstreamBodies = append(upstreamBodies, string(raw))
+			w.Header().Set("Content-Type", "text/event-stream")
+
+			switch len(upstreamBodies) {
+			case 1:
+				// Turn 1 main call: model invokes synthetic search_web.
+				_, _ = io.WriteString(
+					w,
+					"data: "+`{"response":{"candidates":[{"content":{"role":"model","parts":[{"thought":true,"text":"Checking web."},{"functionCall":{"id":"ws-call-1","name":"search_web","args":{"query":"clyde test"}},"thoughtSignature":"sig-tool-1"}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":10,"candidatesTokenCount":4,"thoughtsTokenCount":2,"totalTokenCount":16}}}`+"\n\n",
+				)
+			case 2:
+				// Turn 1 separated googleSearch-only subrequest.
+				_, _ = io.WriteString(
+					w,
+					"data: "+`{"response":{"candidates":[{"content":{"role":"model","parts":[{"text":"Search result ok."}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":5,"candidatesTokenCount":3,"totalTokenCount":8}}}`+"\n\n",
+				)
+			case 3:
+				// Turn 1 resumed main call with final answer + thoughtSignature.
+				_, _ = io.WriteString(
+					w,
+					"data: "+`{"response":{"candidates":[{"content":{"role":"model","parts":[{"text":"Final grounded answer."},{"thoughtSignature":"sig-turn-1"}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":15,"candidatesTokenCount":6,"totalTokenCount":21}}}`+"\n\n",
+				)
+			case 4:
+				// Turn 2 with echoed encrypted_content.
+				_, _ = io.WriteString(
+					w,
+					"data: "+`{"response":{"candidates":[{"content":{"role":"model","parts":[{"text":"Follow-up ok."}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":12,"candidatesTokenCount":3,"totalTokenCount":15}}}`+"\n\n",
+				)
+			default:
+				w.WriteHeader(http.StatusInternalServerError)
+			}
+		}),
+	)
+
+	const turn1Body = `{"model":"gemini-fixture","input":"Search for clyde test","store":false,"include":["reasoning.encrypted_content"],"tools":[{"type":"function","name":"exec_command","parameters":{"type":"object","properties":{}}},{"type":"web_search","external_web_access":true}]}`
+
+	req1 := httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(turn1Body))
+	req1.Header.Set("Content-Type", "application/json")
+	req1 = req1.WithContext(context.WithValue(req1.Context(), ingressLabelKey{}, "openai"))
+	rec1 := httptest.NewRecorder()
+	srv.mux.ServeHTTP(rec1, req1)
+	if rec1.Code != http.StatusOK {
+		t.Fatalf("turn 1 status = %d, body = %s", rec1.Code, rec1.Body.String())
+	}
+
+	var resp1 struct {
+		Output []struct {
+			Type             string `json:"type"`
+			Status           string `json:"status"`
+			EncryptedContent string `json:"encrypted_content"`
+			Action           *struct {
+				Type  string `json:"type"`
+				Query string `json:"query"`
+			} `json:"action"`
+		} `json:"output"`
+	}
+	if err := json.Unmarshal(rec1.Body.Bytes(), &resp1); err != nil {
+		t.Fatalf("unmarshal turn 1 response: %v", err)
+	}
+
+	var gotEncrypted string
+	var sawWebSearch bool
+
+	for _, item := range resp1.Output {
+		if item.Type == "reasoning" && item.EncryptedContent != "" {
+			gotEncrypted = item.EncryptedContent
+		}
+
+		if item.Type == "web_search_call" && item.Action != nil &&
+			item.Action.Type == "search" && item.Action.Query == "clyde test" {
+			sawWebSearch = true
+		}
+	}
+
+	if !sawWebSearch {
+		t.Fatalf("turn 1 output missing web_search_call: %s", rec1.Body.String())
+	}
+
+	if gotEncrypted != "clyde:v1:antigravity:sig-turn-1" {
+		t.Fatalf(
+			"turn 1 encrypted_content = %q, want clyde:v1:antigravity:sig-turn-1",
+			gotEncrypted,
+		)
+	}
+
+	// Turn 2 echoes the encrypted_content back plus a foreign encrypted blob.
+	turn2Body := `{"model":"gemini-fixture","store":false,"include":["reasoning.encrypted_content"],"input":[{"type":"message","role":"user","content":[{"type":"input_text","text":"Search for clyde test"}]},{"type":"reasoning","summary":[{"type":"summary_text","text":"Checking web."}],"encrypted_content":"` + gotEncrypted + `"},{"type":"reasoning","summary":[],"encrypted_content":"foreign-openai-blob"},{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Final grounded answer."}]},{"type":"message","role":"user","content":[{"type":"input_text","text":"Follow up"}]}]}`
+
+	req2 := httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(turn2Body))
+	req2.Header.Set("Content-Type", "application/json")
+	req2 = req2.WithContext(context.WithValue(req2.Context(), ingressLabelKey{}, "openai"))
+	rec2 := httptest.NewRecorder()
+	srv.mux.ServeHTTP(rec2, req2)
+	if rec2.Code != http.StatusOK {
+		t.Fatalf("turn 2 status = %d, body = %s", rec2.Code, rec2.Body.String())
+	}
+
+	if len(upstreamBodies) != 4 {
+		t.Fatalf("upstream calls = %d, want 4", len(upstreamBodies))
+	}
+
+	if !strings.Contains(upstreamBodies[3], `"thoughtSignature":"sig-turn-1"`) {
+		t.Fatalf("turn 2 upstream request missing restored thoughtSignature: %s", upstreamBodies[3])
+	}
+
+	if strings.Contains(upstreamBodies[3], "foreign-openai-blob") {
+		t.Fatalf("turn 2 upstream request leaked foreign encrypted_content: %s", upstreamBodies[3])
+	}
+}
+
+func TestAntigravityResponsesTextFormatAndCodexHints(t *testing.T) {
+	var upstreamBody string
+	srv := newAntigravityRoutingServer(
+		t,
+		http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			raw, _ := io.ReadAll(r.Body)
+			upstreamBody = string(raw)
+			w.Header().Set("Content-Type", "text/event-stream")
+			_, _ = io.WriteString(
+				w,
+				"data: "+`{"response":{"candidates":[{"content":{"role":"model","parts":[{"text":"{\"ok\":true}"}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":10,"candidatesTokenCount":3,"totalTokenCount":13}}}`+"\n\n",
+			)
+		}),
+	)
+
+	const body = `{"model":"gemini-fixture","input":"Return JSON","store":false,"text":{"format":{"type":"json_schema","name":"result","schema":{"type":"object","properties":{"ok":{"type":"boolean"}}}}},"client_metadata":{"codex_version":"0.180.0"},"request_country":"US"}`
+	req := httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	req = req.WithContext(context.WithValue(req.Context(), ingressLabelKey{}, "openai"))
+	rec := httptest.NewRecorder()
+	srv.mux.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, body = %s", rec.Code, rec.Body.String())
+	}
+
+	if !strings.Contains(upstreamBody, `"responseMimeType":"application/json"`) ||
+		!strings.Contains(upstreamBody, `"responseJsonSchema"`) {
+		t.Fatalf("upstream request missing mapped text.format schema: %s", upstreamBody)
 	}
 }
 

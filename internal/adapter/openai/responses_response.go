@@ -244,25 +244,33 @@ type ResponsesError struct {
 	Message string `json:"message"`
 }
 
+// ResponsesWebSearchAction describes the action performed by a server-side
+// web_search_call output item.
+type ResponsesWebSearchAction struct {
+	Type  string `json:"type"`
+	Query string `json:"query,omitempty"`
+}
+
 // ResponsesOutputItem is one item in the Responses output array. It is
-// a tagged union over the three item shapes the adapter emits
-// (reasoning, message, function_call). MarshalJSON emits only the
-// fields that belong to Type so each item matches the Responses wire
+// a tagged union over the item shapes the adapter emits. MarshalJSON emits
+// only the fields that belong to Type so each item matches the Responses wire
 // shape exactly.
 type ResponsesOutputItem struct {
-	Namespace       string                    `json:"namespace,omitempty"`
-	Type            string                    `json:"type"`
-	ID              string                    `json:"id"`
-	Status          ResponsesOutputItemStatus `json:"status,omitempty"`
-	Role            string                    `json:"role,omitempty"`
-	Content         []ResponsesContentPart    `json:"content,omitempty"`
-	Summary         []ResponsesSummaryPart    `json:"summary,omitempty"`
-	CallID          string                    `json:"call_id,omitempty"`
-	Name            string                    `json:"name,omitempty"`
-	Arguments       string                    `json:"arguments,omitempty"`
-	Execution       string                    `json:"execution,omitempty"`
-	Input           string                    `json:"input,omitempty"`
-	SearchArguments json.RawMessage           `json:"search_arguments,omitempty"`
+	Namespace        string                    `json:"namespace,omitempty"`
+	Type             string                    `json:"type"`
+	ID               string                    `json:"id"`
+	Status           ResponsesOutputItemStatus `json:"status,omitempty"`
+	Role             string                    `json:"role,omitempty"`
+	Content          []ResponsesContentPart    `json:"content,omitempty"`
+	Summary          []ResponsesSummaryPart    `json:"summary,omitempty"`
+	EncryptedContent string                    `json:"encrypted_content,omitempty"`
+	CallID           string                    `json:"call_id,omitempty"`
+	Name             string                    `json:"name,omitempty"`
+	Arguments        string                    `json:"arguments,omitempty"`
+	Execution        string                    `json:"execution,omitempty"`
+	Input            string                    `json:"input,omitempty"`
+	SearchArguments  json.RawMessage           `json:"search_arguments,omitempty"`
+	Action           *ResponsesWebSearchAction `json:"action,omitempty"`
 }
 
 // responsesMessageItemWire is the exact JSON shape of a message output
@@ -279,10 +287,11 @@ type responsesMessageItemWire struct {
 // responsesReasoningItemWire is the exact JSON shape of a reasoning
 // output item.
 type responsesReasoningItemWire struct {
-	Type    string                    `json:"type"`
-	ID      string                    `json:"id"`
-	Status  ResponsesOutputItemStatus `json:"status"`
-	Summary []ResponsesSummaryPart    `json:"summary"`
+	Type             string                    `json:"type"`
+	ID               string                    `json:"id"`
+	Status           ResponsesOutputItemStatus `json:"status"`
+	Summary          []ResponsesSummaryPart    `json:"summary"`
+	EncryptedContent string                    `json:"encrypted_content,omitempty"`
 }
 
 // responsesFunctionCallItemWire is the exact JSON shape of a
@@ -320,6 +329,15 @@ type responsesToolSearchCallItemWire struct {
 	Status    ResponsesOutputItemStatus `json:"status"`
 }
 
+// responsesWebSearchCallItemWire is the exact JSON shape of a
+// web_search_call output item.
+type responsesWebSearchCallItemWire struct {
+	Type   string                    `json:"type"`
+	ID     string                    `json:"id"`
+	Status ResponsesOutputItemStatus `json:"status"`
+	Action *ResponsesWebSearchAction `json:"action,omitempty"`
+}
+
 // responsesOutputItemKind enumerates the Responses output item type
 // discriminators MarshalJSON routes on so each item emits only the
 // fields for its shape.
@@ -331,6 +349,7 @@ const (
 	responsesItemFunctionCall   responsesOutputItemKind = "function_call"
 	responsesItemCustomToolCall responsesOutputItemKind = "custom_tool_call"
 	responsesItemToolSearchCall responsesOutputItemKind = "tool_search_call"
+	responsesItemWebSearchCall  responsesOutputItemKind = "web_search_call"
 )
 
 // NewResponsesMessageItem constructs a Responses message output item with all
@@ -345,19 +364,21 @@ func NewResponsesMessageItem(
 	content []ResponsesContentPart,
 ) ResponsesOutputItem {
 	return ResponsesOutputItem{
-		Type:            string(responsesItemMessage),
-		ID:              itemID,
-		Status:          status,
-		Role:            assistantRole,
-		Content:         content,
-		Summary:         nil,
-		CallID:          "",
-		Namespace:       "",
-		Name:            "",
-		Arguments:       "",
-		Execution:       "",
-		Input:           "",
-		SearchArguments: nil,
+		Type:             string(responsesItemMessage),
+		ID:               itemID,
+		Status:           status,
+		Role:             assistantRole,
+		Content:          content,
+		Summary:          nil,
+		EncryptedContent: "",
+		CallID:           "",
+		Namespace:        "",
+		Name:             "",
+		Arguments:        "",
+		Execution:        "",
+		Input:            "",
+		SearchArguments:  nil,
+		Action:           nil,
 	}
 }
 
@@ -373,19 +394,21 @@ func NewResponsesReasoningItem(
 	summary []ResponsesSummaryPart,
 ) ResponsesOutputItem {
 	return ResponsesOutputItem{
-		Type:            string(responsesItemReasoning),
-		ID:              itemID,
-		Status:          status,
-		Role:            "",
-		Content:         nil,
-		Summary:         summary,
-		CallID:          "",
-		Namespace:       "",
-		Name:            "",
-		Arguments:       "",
-		Execution:       "",
-		Input:           "",
-		SearchArguments: nil,
+		Type:             string(responsesItemReasoning),
+		ID:               itemID,
+		Status:           status,
+		Role:             "",
+		Content:          nil,
+		Summary:          summary,
+		EncryptedContent: "",
+		CallID:           "",
+		Namespace:        "",
+		Name:             "",
+		Arguments:        "",
+		Execution:        "",
+		Input:            "",
+		SearchArguments:  nil,
+		Action:           nil,
 	}
 }
 
@@ -404,19 +427,52 @@ func NewResponsesFunctionCallItem(
 	status ResponsesOutputItemStatus,
 ) ResponsesOutputItem {
 	return ResponsesOutputItem{
-		Type:            string(responsesItemFunctionCall),
-		ID:              itemID,
-		Status:          status,
-		Role:            "",
-		Content:         nil,
-		Summary:         nil,
-		CallID:          callID,
-		Namespace:       "",
-		Name:            name,
-		Arguments:       arguments,
-		Execution:       "",
-		Input:           "",
-		SearchArguments: nil,
+		Type:             string(responsesItemFunctionCall),
+		ID:               itemID,
+		Status:           status,
+		Role:             "",
+		Content:          nil,
+		Summary:          nil,
+		EncryptedContent: "",
+		CallID:           callID,
+		Namespace:        "",
+		Name:             name,
+		Arguments:        arguments,
+		Execution:        "",
+		Input:            "",
+		SearchArguments:  nil,
+		Action:           nil,
+	}
+}
+
+// NewResponsesWebSearchCallItem constructs a Responses web_search_call output
+// item with all non-search fields initialized to zero values.
+func NewResponsesWebSearchCallItem(
+	itemID string,
+	status ResponsesOutputItemStatus,
+	query string,
+) ResponsesOutputItem {
+	var action *ResponsesWebSearchAction
+	if query != "" {
+		action = &ResponsesWebSearchAction{Type: "search", Query: query}
+	}
+
+	return ResponsesOutputItem{
+		Type:             string(responsesItemWebSearchCall),
+		ID:               itemID,
+		Status:           status,
+		Role:             "",
+		Content:          nil,
+		Summary:          nil,
+		EncryptedContent: "",
+		CallID:           "",
+		Namespace:        "",
+		Name:             "",
+		Arguments:        "",
+		Execution:        "",
+		Input:            "",
+		SearchArguments:  nil,
+		Action:           action,
 	}
 }
 
@@ -450,10 +506,11 @@ func (i ResponsesOutputItem) MarshalJSON() ([]byte, error) {
 		return marshalResponsesItemWire(
 			i.Type,
 			responsesReasoningItemWire{
-				Type:    "reasoning",
-				ID:      i.ID,
-				Status:  i.Status,
-				Summary: summary,
+				Type:             "reasoning",
+				ID:               i.ID,
+				Status:           i.Status,
+				Summary:          summary,
+				EncryptedContent: i.EncryptedContent,
 			},
 		)
 	case responsesItemFunctionCall:
@@ -499,6 +556,16 @@ func (i ResponsesOutputItem) MarshalJSON() ([]byte, error) {
 				Status:    i.Status,
 			},
 		)
+	case responsesItemWebSearchCall:
+		return marshalResponsesItemWire(
+			i.Type,
+			responsesWebSearchCallItemWire{
+				Type:   string(responsesItemWebSearchCall),
+				ID:     i.ID,
+				Status: i.Status,
+				Action: i.Action,
+			},
+		)
 	default:
 		return nil, fmt.Errorf("unsupported responses output item type %q", i.Type)
 	}
@@ -508,18 +575,20 @@ func (i ResponsesOutputItem) MarshalJSON() ([]byte, error) {
 // `arguments` on `tool_search_call` items into SearchArguments.
 func (i *ResponsesOutputItem) UnmarshalJSON(data []byte) error {
 	type wire struct {
-		Namespace string                    `json:"namespace,omitempty"`
-		Type      string                    `json:"type"`
-		ID        string                    `json:"id"`
-		Status    ResponsesOutputItemStatus `json:"status,omitempty"`
-		Role      string                    `json:"role,omitempty"`
-		Content   []ResponsesContentPart    `json:"content,omitempty"`
-		Summary   []ResponsesSummaryPart    `json:"summary,omitempty"`
-		CallID    string                    `json:"call_id,omitempty"`
-		Name      string                    `json:"name,omitempty"`
-		Arguments json.RawMessage           `json:"arguments,omitempty"`
-		Execution string                    `json:"execution,omitempty"`
-		Input     string                    `json:"input,omitempty"`
+		Namespace        string                    `json:"namespace,omitempty"`
+		Type             string                    `json:"type"`
+		ID               string                    `json:"id"`
+		Status           ResponsesOutputItemStatus `json:"status,omitempty"`
+		Role             string                    `json:"role,omitempty"`
+		Content          []ResponsesContentPart    `json:"content,omitempty"`
+		Summary          []ResponsesSummaryPart    `json:"summary,omitempty"`
+		EncryptedContent string                    `json:"encrypted_content,omitempty"`
+		CallID           string                    `json:"call_id,omitempty"`
+		Name             string                    `json:"name,omitempty"`
+		Arguments        json.RawMessage           `json:"arguments,omitempty"`
+		Execution        string                    `json:"execution,omitempty"`
+		Input            string                    `json:"input,omitempty"`
+		Action           *ResponsesWebSearchAction `json:"action,omitempty"`
 	}
 
 	var decoded wire
@@ -534,10 +603,12 @@ func (i *ResponsesOutputItem) UnmarshalJSON(data []byte) error {
 	i.Role = decoded.Role
 	i.Content = decoded.Content
 	i.Summary = decoded.Summary
+	i.EncryptedContent = decoded.EncryptedContent
 	i.CallID = decoded.CallID
 	i.Name = decoded.Name
 	i.Execution = decoded.Execution
 	i.Input = decoded.Input
+	i.Action = decoded.Action
 	i.Arguments = ""
 	i.SearchArguments = nil
 
@@ -584,6 +655,7 @@ func (responsesReasoningItemWire) isResponsesOutputItemWire()      {}
 func (responsesFunctionCallItemWire) isResponsesOutputItemWire()   {}
 func (responsesCustomToolCallItemWire) isResponsesOutputItemWire() {}
 func (responsesToolSearchCallItemWire) isResponsesOutputItemWire() {}
+func (responsesWebSearchCallItemWire) isResponsesOutputItemWire()  {}
 
 // ResponsesContentPart is one content part inside a message output item.
 // Its marshal implementation permits only output_text and refusal parts.
@@ -852,13 +924,15 @@ func buildResponsesOutput(params ResponsesResponseParams) []ResponsesOutputItem 
 				Summary: []ResponsesSummaryPart{
 					{Type: "summary_text", Text: params.Reasoning},
 				},
-				CallID:          "",
-				Namespace:       "",
-				Name:            "",
-				Arguments:       "",
-				Execution:       "",
-				Input:           "",
-				SearchArguments: nil,
+				EncryptedContent: "",
+				CallID:           "",
+				Namespace:        "",
+				Name:             "",
+				Arguments:        "",
+				Execution:        "",
+				Input:            "",
+				SearchArguments:  nil,
+				Action:           nil,
 			},
 		)
 	}
@@ -892,19 +966,21 @@ func buildResponsesOutput(params ResponsesResponseParams) []ResponsesOutputItem 
 		output = append(
 			output,
 			ResponsesOutputItem{
-				Type:            "message",
-				ID:              responsesMessageItemID(params.ItemIDBase),
-				Status:          itemStatus,
-				Role:            assistantRole,
-				Content:         content,
-				Summary:         nil,
-				CallID:          "",
-				Namespace:       "",
-				Name:            "",
-				Arguments:       "",
-				Execution:       "",
-				Input:           "",
-				SearchArguments: nil,
+				Type:             "message",
+				ID:               responsesMessageItemID(params.ItemIDBase),
+				Status:           itemStatus,
+				Role:             assistantRole,
+				Content:          content,
+				Summary:          nil,
+				EncryptedContent: "",
+				CallID:           "",
+				Namespace:        "",
+				Name:             "",
+				Arguments:        "",
+				Execution:        "",
+				Input:            "",
+				SearchArguments:  nil,
+				Action:           nil,
 			},
 		)
 	}

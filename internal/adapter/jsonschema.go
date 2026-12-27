@@ -10,6 +10,7 @@ import (
 type responseFormatType string
 
 const (
+	responseFormatText       responseFormatType = "text"
 	responseFormatJSONObject responseFormatType = "json_object"
 	responseFormatJSONSchema responseFormatType = "json_schema"
 )
@@ -48,6 +49,8 @@ func ParseResponseFormat(raw json.RawMessage) JSONResponseSpec {
 	}
 
 	switch responseFormatType(rf.Type) {
+	case responseFormatText:
+		return JSONResponseSpec{Mode: "", SchemaName: "", Schema: nil}
 	case responseFormatJSONObject:
 		return JSONResponseSpec{Mode: "json_object", SchemaName: "", Schema: nil}
 	case responseFormatJSONSchema:

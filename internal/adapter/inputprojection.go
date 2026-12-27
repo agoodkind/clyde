@@ -37,6 +37,7 @@ func projectResponsesRequest(
 		ReasoningEffort:      "",
 		Reasoning:            responseRequest.Reasoning,
 		Tools:                functionTools,
+		WebSearch:            adapteropenai.ExtractResponsesWebSearchTool(responseRequest.Tools),
 		ToolChoice:           responseRequest.ToolChoice,
 		Functions:            nil,
 		FunctionCall:         nil,
@@ -54,7 +55,7 @@ func projectResponsesRequest(
 		TopLogprobs:          nil,
 		Stop:                 responseRequest.Stop,
 		Seed:                 nil,
-		ResponseFormat:       nil,
+		ResponseFormat:       responseFormatFromResponsesText(responseRequest.Text),
 		Audio:                nil,
 		Modalities:           nil,
 		ParallelTools:        responseRequest.ParallelTools,
@@ -106,6 +107,67 @@ func responsesString(value *string) string {
 	}
 
 	return *value
+}
+
+type responsesTextEnvelope struct {
+	Format *responsesTextFormat `json:"format"`
+}
+
+type responsesTextFormat struct {
+	Type   responseFormatType `json:"type"`
+	Name   string             `json:"name,omitempty"`
+	Schema json.RawMessage    `json:"schema,omitempty"`
+}
+
+type chatJSONSchemaFormat struct {
+	Type       responseFormatType    `json:"type"`
+	JSONSchema chatJSONSchemaPayload `json:"json_schema"`
+}
+
+type chatJSONSchemaPayload struct {
+	Name   string          `json:"name,omitempty"`
+	Schema json.RawMessage `json:"schema,omitempty"`
+}
+
+type chatSimpleFormat struct {
+	Type responseFormatType `json:"type"`
+}
+
+func responseFormatFromResponsesText(raw json.RawMessage) json.RawMessage {
+	trimmed := strings.TrimSpace(string(raw))
+	if trimmed == "" || trimmed == "null" {
+		return nil
+	}
+
+	var env responsesTextEnvelope
+	if err := json.Unmarshal(raw, &env); err != nil || env.Format == nil {
+		return nil
+	}
+
+	switch env.Format.Type {
+	case responseFormatText, responseFormatJSONObject:
+		encoded, err := json.Marshal(chatSimpleFormat{Type: env.Format.Type})
+		if err != nil {
+			return nil
+		}
+
+		return encoded
+	case responseFormatJSONSchema:
+		encoded, err := json.Marshal(chatJSONSchemaFormat{
+			Type: responseFormatJSONSchema,
+			JSONSchema: chatJSONSchemaPayload{
+				Name:   env.Format.Name,
+				Schema: env.Format.Schema,
+			},
+		})
+		if err != nil {
+			return nil
+		}
+
+		return encoded
+	default:
+		return nil
+	}
 }
 
 // responsesSystemMessage builds the system ChatMessage the projection

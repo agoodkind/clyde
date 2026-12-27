@@ -37,6 +37,8 @@ type CompatibilityWarning struct {
 type ResponsesWarningValues struct {
 	N          *int
 	ToolChoice json.RawMessage
+	Include    []string
+	Text       json.RawMessage
 }
 
 // WarningSet is the ordered, de-duplicated, bounded set of warnings for
@@ -107,7 +109,7 @@ func ComputeWarningsFromResponsesPresence(
 		}
 	}
 
-	for _, toolType := range unsupportedTools {
+	for _, toolType := range filterUnsupportedToolsForColumn(column, unsupportedTools) {
 		raw = append(raw, toolUnsupportedWarning(toolType))
 	}
 
@@ -119,6 +121,32 @@ func partialWarningFor(
 	column providerColumn,
 	values ResponsesWarningValues,
 ) (CompatibilityWarning, bool) {
+	if column == columnAntigravity && entry.param == paramInclude {
+		if !hasUnsupportedAntigravityInclude(values.Include) {
+			return CompatibilityWarning{Code: "", Param: "", Disposition: "", Message: ""}, false
+		}
+
+		return CompatibilityWarning{
+			Code:        warningCodeOmitted,
+			Param:       paramInclude,
+			Disposition: dispositionLabelOmitted,
+			Message:     "include is not supported by the antigravity backend and was omitted",
+		}, true
+	}
+
+	if column == columnAntigravity && entry.param == paramText {
+		if !hasUnsupportedAntigravityText(values.Text) {
+			return CompatibilityWarning{Code: "", Param: "", Disposition: "", Message: ""}, false
+		}
+
+		return CompatibilityWarning{
+			Code:        warningCodeOmitted,
+			Param:       paramText,
+			Disposition: dispositionLabelOmitted,
+			Message:     "text is not supported by the antigravity backend and was omitted",
+		}, true
+	}
+
 	if column != columnCodex || entry.param != paramToolChoice {
 		return CompatibilityWarning{Code: "", Param: "", Disposition: "", Message: ""}, false
 	}

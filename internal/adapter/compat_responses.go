@@ -25,6 +25,8 @@ func responsesCompatibilityWarnings(
 	warningValues := adaptercompat.ResponsesWarningValues{
 		N:          responseReq.N,
 		ToolChoice: responseReq.ToolChoice,
+		Include:    responseReq.Include,
+		Text:       responseReq.Text,
 	}
 	base := adaptercompat.ComputeWarningsFromResponsesPresence(
 		presenceFor,
@@ -66,6 +68,8 @@ func documentedResponsesRejection(
 		ParallelTools: responseReq.ParallelTools,
 		Truncation:    responseReq.Truncation,
 		ServiceTier:   responseReq.ServiceTier,
+		Include:       responseReq.Include,
+		Text:          responseReq.Text,
 		UnknownKeys:   responseReq.Fields.UnknownResponsesKeys(),
 	}
 	presenceFor := func(param string) int { return responsesProjectionPresence(responseReq, param) }

@@ -45,6 +45,8 @@ func TestResponsesRequestJSONTagsMatchCurrentOfficialFields(t *testing.T) {
 		"max_completion_tokens",
 		"n",
 		"stop",
+		"client_metadata",
+		"request_country",
 	}
 	got := responsesRequestJSONTags()
 	if strings.Join(got, ",") != strings.Join(want, ",") {

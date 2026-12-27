@@ -407,6 +407,8 @@ func renderPolicyForEvent(kind EventKind) string {
 		return "content_delta"
 	case EventReplayMetadata:
 		return "replay_metadata"
+	case EventWebSearchCall:
+		return "tool_call_delta"
 	}
 
 	return "content_delta"

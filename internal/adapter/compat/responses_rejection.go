@@ -20,6 +20,8 @@ type ResponsesRequestValues struct {
 	ParallelTools *bool
 	Truncation    *string
 	ServiceTier   *string
+	Include       []string
+	Text          json.RawMessage
 	UnknownKeys   []string
 }
 
@@ -34,6 +36,8 @@ var responsesHintParams = map[string]bool{
 	"safety_identifier":      true,
 	"metadata":               true,
 	"stream_options":         true,
+	"client_metadata":        true,
+	"request_country":        true,
 }
 
 // ResponsesRejection returns the first Responses request field that the
@@ -112,15 +116,100 @@ func responsesPartialUnsupported(
 	unsupportedTools []string,
 ) bool {
 	checks := map[string]func() bool{
-		"n":     func() bool { return values.N != nil && *values.N > 1 },
-		"tools": func() bool { return len(unsupportedTools) > 0 },
+		"n": func() bool { return values.N != nil && *values.N > 1 },
+		"tools": func() bool {
+			return len(filterUnsupportedToolsForColumn(column, unsupportedTools)) > 0
+		},
 		paramToolChoice: func() bool {
 			return column == columnCodex && !choiceIsAuto(values.ToolChoice)
+		},
+		paramInclude: func() bool {
+			return column == columnAntigravity && hasUnsupportedAntigravityInclude(values.Include)
+		},
+		paramText: func() bool {
+			return column == columnAntigravity && hasUnsupportedAntigravityText(values.Text)
 		},
 	}
 	check, ok := checks[param]
 
 	return ok && check()
+}
+
+type responsesTextFormatType string
+
+const (
+	responsesTextFormatText       responsesTextFormatType = paramText
+	responsesTextFormatJSONObject responsesTextFormatType = "json_object"
+	responsesTextFormatJSONSchema responsesTextFormatType = "json_schema"
+)
+
+func hasUnsupportedAntigravityText(raw json.RawMessage) bool {
+	if isNullOrEmptyJSON(raw) {
+		return false
+	}
+
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &fields); err != nil {
+		return true
+	}
+
+	for key, val := range fields {
+		if key != "format" {
+			if !isNullOrEmptyJSON(val) {
+				return true
+			}
+
+			continue
+		}
+
+		if isNullOrEmptyJSON(val) {
+			continue
+		}
+
+		var format struct {
+			Type responsesTextFormatType `json:"type"`
+		}
+		if err := json.Unmarshal(val, &format); err != nil {
+			return true
+		}
+
+		switch format.Type {
+		case responsesTextFormatText, responsesTextFormatJSONObject, responsesTextFormatJSONSchema:
+		default:
+			return true
+		}
+	}
+
+	return false
+}
+
+const includeReasoningEncryptedContent = "reasoning.encrypted_content"
+
+func hasUnsupportedAntigravityInclude(includes []string) bool {
+	for _, entry := range includes {
+		if strings.TrimSpace(entry) != includeReasoningEncryptedContent {
+			return true
+		}
+	}
+
+	return false
+}
+
+func filterUnsupportedToolsForColumn(column providerColumn, unsupportedTools []string) []string {
+	if column != columnAntigravity || len(unsupportedTools) == 0 {
+		return unsupportedTools
+	}
+
+	filtered := make([]string, 0, len(unsupportedTools))
+	for _, toolType := range unsupportedTools {
+		if toolType == "web_search" || toolType == "web_search_preview" {
+			continue
+		}
+
+		filtered = append(filtered, toolType)
+	}
+
+	return filtered
 }
 
 // A provider that ignores one of these fields still produces the documented

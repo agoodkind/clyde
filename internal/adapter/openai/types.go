@@ -42,6 +42,7 @@ type ChatRequest struct {
 	ReasoningEffort      string          `json:"reasoning_effort,omitempty"`
 	Reasoning            *Reasoning      `json:"reasoning,omitempty"`
 	Tools                []Tool          `json:"tools,omitempty"`
+	WebSearch            *WebSearchTool  `json:"-"`
 	ToolChoice           json.RawMessage `json:"tool_choice,omitempty"`
 	Functions            []Function      `json:"functions,omitempty"`
 	FunctionCall         json.RawMessage `json:"function_call,omitempty"`
@@ -70,6 +71,14 @@ type ChatRequest struct {
 	Text                 json.RawMessage `json:"text,omitempty"`
 	Truncation           string          `json:"truncation,omitempty"`
 	PromptCacheRetention string          `json:"prompt_cache_retention,omitempty"`
+}
+
+// WebSearchTool describes an OpenAI Responses built-in web_search tool
+// extracted from the raw Responses tools array for providers that run
+// server-side web search.
+type WebSearchTool struct {
+	ExternalWebAccess *bool
+	AllowedDomains    []string
 }
 
 // Reasoning is part of Clyde's typed adapter surface.

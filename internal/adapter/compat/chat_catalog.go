@@ -334,7 +334,7 @@ func responseFormatIsText(raw json.RawMessage) bool {
 		return false
 	}
 
-	return format.Type == "text"
+	return format.Type == paramText
 }
 
 func isNullOrEmptyJSON(raw json.RawMessage) bool {
