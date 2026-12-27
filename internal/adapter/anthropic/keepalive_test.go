@@ -177,6 +177,51 @@ func TestBuildCacheWarmRequestStripsToolsAndSetsMaxTokensOne(t *testing.T) {
 	}
 }
 
+func TestWarmCacheDoesNotReuseRequestMetadata(t *testing.T) {
+	t.Parallel()
+
+	original := RequestMetadataHeaders{
+		ClientRequestID: "original-request",
+		PromptID:        "original-prompt",
+		AgentID:         "original-agent",
+		Compaction:      "original-compaction",
+	}
+	req := sampleKeepAliveRequest()
+	headers := original
+	req.RequestHeaders = &headers
+
+	var sent *RequestMetadataHeaders
+	client := newKeepAliveTestClient(
+		t,
+		func(ping *http.Request) (*http.Response, error) {
+			sent = ExtractRequestMetadataHeaders(ping.Header)
+
+			return keepAliveOKResponse(), nil
+		},
+	)
+	provider := NewProvider(adapterprovider.Deps{}, ProviderOptions{Client: client})
+	seen := map[string]bool{original.ClientRequestID: true}
+
+	for range 2 {
+		if err := provider.WarmCache(t.Context(), req); err != nil {
+			t.Fatal(err)
+		}
+
+		if sent == nil || sent.ClientRequestID == "" || seen[sent.ClientRequestID] {
+			t.Fatal("cache ping did not receive a fresh request ID")
+		}
+
+		seen[sent.ClientRequestID] = true
+		if *sent != (RequestMetadataHeaders{ClientRequestID: sent.ClientRequestID}) {
+			t.Fatal("cache ping reused metadata from the original request")
+		}
+	}
+
+	if *req.RequestHeaders != original {
+		t.Fatal("cache warming changed the original request metadata")
+	}
+}
+
 func TestKeepAliveDisabledSendsZeroPings(t *testing.T) {
 	t.Parallel()
 

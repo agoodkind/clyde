@@ -126,10 +126,8 @@ func (turn *keepAliveTurn) stop() {
 // BuildCacheWarmRequest builds a minimal non-streaming warm request from the
 // last Anthropic request in a chat.
 //
-// It clears tools, tool choice, thinking, output config, context management,
-// and header callbacks, sets max_tokens to 1, and appends a lightweight user
-// sentinel message while preserving system blocks and prior messages without
-// mutating the input slices.
+// Each ping uses a fresh request ID and omits the previous turn's headers.
+// It preserves the system blocks and messages and appends a user sentinel.
 //
 // Example:
 //   - Input with Stream=true, MaxTokens=4096, and 2 messages produces a
@@ -145,6 +143,7 @@ func BuildCacheWarmRequest(last Request) Request {
 	warm.ContextManagement = nil
 	warm.Tools = nil
 	warm.ToolChoice = nil
+	warm.RequestHeaders = nil
 	warm.OnHeaders = nil
 	warm.SystemBlocks = slices.Clone(last.SystemBlocks)
 
