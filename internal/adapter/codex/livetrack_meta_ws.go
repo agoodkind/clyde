@@ -43,6 +43,7 @@ func NewWsSessionRegistry(group *livetrack.Group) *livetrack.Registry[WsSessionM
 			Phase:         livetrack.PhaseEgress,
 			QuietRelevant: true,
 			CancelNoWait:  false,
+			SkipIdleGrace: false,
 		},
 		livetrack.Options[WsSessionMeta]{
 			Component:     "adapter.codex",

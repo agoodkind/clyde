@@ -58,6 +58,7 @@ func newEgressRegistry(group *livetrack.Group) *livetrack.Registry[EgressMeta] {
 			Phase:         livetrack.PhaseEgress,
 			QuietRelevant: true,
 			CancelNoWait:  false,
+			SkipIdleGrace: true,
 		},
 		livetrack.Options[EgressMeta]{
 			Component:     "adapter.egress",

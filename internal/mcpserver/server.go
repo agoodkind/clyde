@@ -95,6 +95,7 @@ func NewServer(auditRotation audit.RotationConfig, opts ...ServerOption) *Server
 			Phase:         livetrack.PhaseIngress,
 			QuietRelevant: true,
 			CancelNoWait:  false,
+			SkipIdleGrace: false,
 		},
 		livetrack.Options[MCPMeta]{
 			Component:     "mcpserver",

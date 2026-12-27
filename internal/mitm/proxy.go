@@ -153,25 +153,9 @@ func NewProxy(
 			logevent.RequiredLegsFromStrings(logging.RequiredLegs),
 			mitmEmitterOptions(logging)...,
 		),
-		store:  store,
-		client: client,
-		Tunnels: livetrack.Attach[TunnelMeta](
-			group,
-			livetrack.MemberSpec{
-				Phase:         livetrack.PhaseIngress,
-				QuietRelevant: true,
-				CancelNoWait:  false,
-			},
-			livetrack.Options[TunnelMeta]{
-				Component:     "mitm",
-				Concern:       slogger.ConcernProviderMITMLifecycle,
-				Log:           log,
-				PollEvery:     50 * time.Millisecond,
-				CloserGrace:   2 * time.Second,
-				ParallelClose: false,
-				Now:           nil,
-			},
-		),
+		store:                store,
+		client:               client,
+		Tunnels:              newMITMTunnelRegistry(group, log),
 		mu:                   sync.RWMutex{},
 		cfg:                  cfg,
 		requestResponseHooks: nil,
@@ -191,6 +175,30 @@ func NewProxy(
 	}
 
 	return p, nil
+}
+
+func newMITMTunnelRegistry(
+	group *livetrack.Group,
+	log *slog.Logger,
+) *livetrack.Registry[TunnelMeta] {
+	return livetrack.Attach[TunnelMeta](
+		group,
+		livetrack.MemberSpec{
+			Phase:         livetrack.PhaseIngress,
+			QuietRelevant: true,
+			CancelNoWait:  false,
+			SkipIdleGrace: false,
+		},
+		livetrack.Options[TunnelMeta]{
+			Component:     "mitm",
+			Concern:       slogger.ConcernProviderMITMLifecycle,
+			Log:           log,
+			PollEvery:     50 * time.Millisecond,
+			CloserGrace:   2 * time.Second,
+			ParallelClose: false,
+			Now:           nil,
+		},
+	)
 }
 
 // mitmEmitterOptions converts the typed [config.LoggingRequest] into the

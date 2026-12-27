@@ -108,6 +108,7 @@ func newConfigWatcher(
 				Phase:         livetrack.PhaseWorkers,
 				QuietRelevant: false,
 				CancelNoWait:  true,
+				SkipIdleGrace: false,
 			},
 			livetrack.Options[configWatcherMeta]{
 				Component:     "daemon",

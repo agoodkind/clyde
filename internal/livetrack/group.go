@@ -55,11 +55,15 @@ type Budget struct {
 // whose active sessions count toward AwaitQuiet (the client-exchange surfaces).
 // CancelNoWait marks a member whose closer is invoked but whose natural release
 // is not waited for on the reload path (the config watcher, which can be the
-// caller blocked in its own reload RPC).
+// caller blocked in its own reload RPC). SkipIdleGrace marks a request-scoped
+// registry whose sessions only exist while a request is actively executing, so
+// reload drain waits up to Budget.Cap instead of evicting sessions under
+// Budget.IdleGrace and AwaitQuiet counts every registered session as active.
 type MemberSpec struct {
 	Phase         Phase
 	QuietRelevant bool
 	CancelNoWait  bool
+	SkipIdleGrace bool
 }
 
 // GroupOptions configures a Group.
@@ -226,7 +230,12 @@ func (g *Group) quiescePhase(ctx context.Context, phase Phase, reason string, bu
 					)
 				}
 			}()
-			member.drainWith(ctx, reason, DrainOptions{IdleGrace: budget.IdleGrace})
+			idleGrace := budget.IdleGrace
+			if member.spec().SkipIdleGrace {
+				idleGrace = 0
+			}
+
+			member.drainWith(ctx, reason, DrainOptions{IdleGrace: idleGrace})
 		}(
 			m,
 		)

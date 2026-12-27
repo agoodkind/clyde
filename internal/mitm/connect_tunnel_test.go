@@ -1199,6 +1199,7 @@ func newTestTunnelRegistry(group *livetrack.Group) *livetrack.Registry[TunnelMet
 			Phase:         livetrack.PhaseIngress,
 			QuietRelevant: true,
 			CancelNoWait:  false,
+			SkipIdleGrace: false,
 		},
 		livetrack.Options[TunnelMeta]{
 			Component:     "mitm",
@@ -1638,6 +1639,7 @@ func TestSpliceConnectionsTouchesSessionOnWrite(t *testing.T) {
 			Phase:         livetrack.PhaseIngress,
 			QuietRelevant: true,
 			CancelNoWait:  false,
+			SkipIdleGrace: false,
 		},
 		livetrack.Options[TunnelMeta]{
 			Component:     "test",

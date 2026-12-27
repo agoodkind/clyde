@@ -27,6 +27,7 @@ func TestToolCallMiddlewareRegistersAndReleases(t *testing.T) {
 			Phase:         livetrack.PhaseIngress,
 			QuietRelevant: true,
 			CancelNoWait:  false,
+			SkipIdleGrace: false,
 		},
 		livetrack.Options[MCPMeta]{
 			Component: "test",
@@ -76,6 +77,7 @@ func TestToolCallMiddlewareMetaFields(t *testing.T) {
 			Phase:         livetrack.PhaseIngress,
 			QuietRelevant: true,
 			CancelNoWait:  false,
+			SkipIdleGrace: false,
 		},
 		livetrack.Options[MCPMeta]{
 			Component: "test",
@@ -147,6 +149,7 @@ func TestToolCallMiddlewareRejectsWhenDraining(t *testing.T) {
 			Phase:         livetrack.PhaseIngress,
 			QuietRelevant: true,
 			CancelNoWait:  false,
+			SkipIdleGrace: false,
 		},
 		livetrack.Options[MCPMeta]{
 			Component: "test",
@@ -215,6 +218,7 @@ func TestServeStdioLockedDrainsOnExit(t *testing.T) {
 			Phase:         livetrack.PhaseIngress,
 			QuietRelevant: true,
 			CancelNoWait:  false,
+			SkipIdleGrace: false,
 		},
 		livetrack.Options[MCPMeta]{
 			Component:   "test",
@@ -316,6 +320,7 @@ func TestForceCloseOnDeadlineCancelsHandlerContext(t *testing.T) {
 			Phase:         livetrack.PhaseIngress,
 			QuietRelevant: true,
 			CancelNoWait:  false,
+			SkipIdleGrace: false,
 		},
 		livetrack.Options[MCPMeta]{
 			Component:   "test",

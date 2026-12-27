@@ -87,6 +87,7 @@ func NewSupervisor(group *livetrack.Group, log *slog.Logger) *Supervisor {
 			Phase:         livetrack.PhaseWorkers,
 			QuietRelevant: false,
 			CancelNoWait:  false,
+			SkipIdleGrace: false,
 		},
 		livetrack.Options[ProcessMeta]{
 			Component:     supervisorComponent,

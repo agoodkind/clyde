@@ -83,6 +83,7 @@ func newAdapterIngressRegistry(
 			Phase:         livetrack.PhaseIngress,
 			QuietRelevant: true,
 			CancelNoWait:  false,
+			SkipIdleGrace: true,
 		},
 		livetrack.Options[IngressMeta]{
 			Component:     "adapter",

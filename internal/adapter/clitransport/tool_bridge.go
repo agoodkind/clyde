@@ -231,6 +231,7 @@ func attachBridgeRegistry(
 			Phase:         livetrack.PhaseWorkers,
 			QuietRelevant: false,
 			CancelNoWait:  false,
+			SkipIdleGrace: false,
 		},
 		livetrack.Options[BridgeMeta]{
 			Component:     bridgeComponent,
