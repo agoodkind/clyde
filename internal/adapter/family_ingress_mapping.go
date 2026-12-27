@@ -14,12 +14,15 @@ import (
 // vendor type. The shape mirrors boundaryRegistry from
 // family_error_mapping.go so the layering is identical.
 type ingressRegistry struct {
+	// The composition root registers this translator once before serving requests.
+	responses ingresscontract.ResponsesTranslator
 	mu        sync.RWMutex
 	contracts map[ingresscontract.IngressFamily]ingresscontract.IngressContract
 }
 
 func newIngressRegistry() *ingressRegistry {
 	return &ingressRegistry{
+		responses: nil,
 		mu:        sync.RWMutex{},
 		contracts: map[ingresscontract.IngressFamily]ingresscontract.IngressContract{},
 	}

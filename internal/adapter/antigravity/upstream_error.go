@@ -116,6 +116,9 @@ func classifyUpstreamError(status int, payload errorStatus) *UpstreamError {
 
 	class := classifySemanticError(status, code, message, details)
 	suspended := details.suspended || isAccountSuspendedMessage(status, message)
+	// Google can omit ErrorInfo on a temporary rate limit.
+	retryRateLimit := class == errcontract.UpstreamClassRateLimit &&
+		(details.retryable || code == "" || code == "RESOURCE_EXHAUSTED")
 
 	return &UpstreamError{
 		Status:  status,
@@ -123,8 +126,7 @@ func classifyUpstreamError(status int, payload errorStatus) *UpstreamError {
 		Message: message,
 		Class:   class,
 		Retryable: !details.terminal && !suspended &&
-			(class == errcontract.UpstreamClassServerError ||
-				(class == errcontract.UpstreamClassRateLimit && details.retryable)),
+			(class == errcontract.UpstreamClassServerError || retryRateLimit),
 		RetryAfter: details.retryDelay,
 		Quota:      details.quota,
 		Suspended:  suspended,

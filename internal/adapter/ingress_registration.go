@@ -47,6 +47,7 @@ func newServerIngress() ingresscontract.IngressContract {
 // RegisterIngress(ingresscontract.IngressRegistrar) so this file can
 // register Cursor without speaking Cursor's request-shape conventions.
 func init() {
+	defaultIngressRegistry.responses = adaptercodex.TranslateResponses
 	adaptercursor.RegisterIngress(defaultIngressRegistry)
 	adaptercodex.RegisterBackendFacet(defaultBackendFacetRegistry)
 	adapteranthropic.RegisterBackendFacet(defaultBackendFacetRegistry)

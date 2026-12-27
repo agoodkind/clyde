@@ -2,18 +2,122 @@ package antigravity
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"io"
 	"net/http"
 	"strings"
 	"testing"
 	"testing/synctest"
+	"time"
 
 	"goodkind.io/clyde/internal/adapter/render"
 )
 
 func TestRetryReusesEncodedGeneration(t *testing.T) {
 	synctest.Test(t, testGenerationRetry)
+}
+
+func TestGenericRateLimitBackoff(t *testing.T) {
+	synctest.Test(
+		t,
+		func(t *testing.T) {
+			var attempts []time.Time
+			send := streamTransport(func(*http.Request) (*http.Response, error) {
+				attempts = append(attempts, time.Now())
+
+				return genericRateLimitResponse(), nil
+			})
+			backend := continuationTestBackend(t, send)
+			var events generationEvents
+			_, err := runContinuationTest(t, backend, &events)
+			upstream, ok := errors.AsType[*UpstreamError](err)
+			if !ok || upstream.Status != http.StatusTooManyRequests || len(events) != 0 ||
+				len(attempts) != 3 {
+				t.Fatalf("attempts=%d events=%d error=%v", len(attempts), len(events), err)
+			}
+
+			for i, base := range []time.Duration{500 * time.Millisecond, time.Second} {
+				delay := attempts[i+1].Sub(attempts[i])
+				if delay < base-base/5 || delay > base+base/5 {
+					t.Errorf("retry %d waited %v, want %v within 20%%", i+1, delay, base)
+				}
+			}
+		},
+	)
+}
+
+func TestGenericRateLimitRecovery(t *testing.T) {
+	synctest.Test(
+		t,
+		func(t *testing.T) {
+			attempts := 0
+			send := streamTransport(func(*http.Request) (*http.Response, error) {
+				attempts++
+				if attempts == 1 {
+					response := genericRateLimitResponse()
+					response.Header = http.Header{"Retry-After": {"3"}}
+
+					return response, nil
+				}
+
+				const answer = `data: {"response":{"candidates":[{"content":{"parts":[{"text":"answer"}]},"finishReason":"STOP"}]}}` + "\n"
+
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Body:       io.NopCloser(strings.NewReader(answer)),
+				}, nil
+			})
+			backend := continuationTestBackend(t, send)
+			var events generationEvents
+			start := time.Now()
+			result, err := runContinuationTest(t, backend, &events)
+			if err != nil || result.FinishReason != "stop" || len(events) != 1 || attempts != 2 {
+				t.Fatalf("attempts=%d events=%d error=%v", attempts, len(events), err)
+			}
+
+			if elapsed := time.Since(start); elapsed != 3*time.Second {
+				t.Fatalf("waited %v, want the server's 3s delay", elapsed)
+			}
+		},
+	)
+}
+
+func TestGenericRateLimitHonorsDeadline(t *testing.T) {
+	synctest.Test(
+		t,
+		func(t *testing.T) {
+			attempts := 0
+			send := streamTransport(func(*http.Request) (*http.Response, error) {
+				attempts++
+
+				return genericRateLimitResponse(), nil
+			})
+			backend := continuationTestBackend(t, send)
+			ctx, cancel := context.WithTimeout(t.Context(), time.Millisecond)
+			defer cancel()
+
+			prepared, err := prepareStream(ctx, "fixture-token", CodeAssistEnvelope{}, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			var events generationEvents
+			_, err = backend.executeStream(ctx, prepared, &events, nil)
+			if !errors.Is(err, context.DeadlineExceeded) || attempts != 1 {
+				t.Fatalf("attempts=%d error=%v, want deadline after one attempt", attempts, err)
+			}
+		},
+	)
+}
+
+func genericRateLimitResponse() *http.Response {
+	const body = `{"error":{"code":429,"status":"RESOURCE_EXHAUSTED","message":"Resource has been exhausted (e.g. check quota)."}}`
+
+	return &http.Response{
+		StatusCode: http.StatusTooManyRequests,
+		Body:       io.NopCloser(strings.NewReader(body)),
+	}
 }
 
 type generationEvents []render.Event

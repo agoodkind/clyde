@@ -41,6 +41,8 @@ type CodeAssistRequest struct {
 type CodeAssistLabels struct {
 	CascadeID              string `json:"cascade_id,omitempty"`
 	RootCascadeID          string `json:"root_cascade_id,omitempty"`
+	ParentCascadeID        string `json:"parent_cascade_id,omitempty"`
+	SubagentType           string `json:"subagent_type,omitempty"`
 	TrajectoryID           string `json:"trajectory_id,omitempty"`
 	LastExecutionID        string `json:"last_execution_id,omitempty"`
 	LastStepIndex          string `json:"last_step_index,omitempty"`
