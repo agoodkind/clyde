@@ -16,6 +16,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -59,11 +60,13 @@ func New(httpClient *http.Client, source OAuthSource, cfg Config) *Client {
 	}
 
 	return &Client{
-		http:         httpClient,
-		oauth:        source,
-		cfg:          cfg,
-		flavorLoader: newWireFlavorsLoader(),
-		modelLines:   atomic.Pointer[map[string]string]{},
+		http:            httpClient,
+		oauth:           source,
+		cfg:             cfg,
+		flavorLoader:    newWireFlavorsLoader(),
+		modelLines:      atomic.Pointer[map[string]string]{},
+		rejectedBetasMu: sync.RWMutex{},
+		rejectedBetas:   nil,
 	}
 }
 
@@ -262,13 +265,38 @@ func (c *Client) CountTokens(ctx context.Context, body []byte) (int, int, error)
 	inputTokens, status, err := c.doCountTokensRequest(ctx, targetURL, body, token, headers)
 	if status == http.StatusUnauthorized {
 		if freshToken := c.recoverTokenAfter401(ctx, model, token); freshToken != "" {
-			inputTokens, status, err = c.doCountTokensRequest(
-				ctx,
-				targetURL,
-				body,
-				freshToken,
-				headers,
-			)
+			token = freshToken
+			inputTokens, status, err = c.doCountTokensRequest(ctx, targetURL, body, token, headers)
+		}
+	}
+
+	if status == http.StatusBadRequest && err != nil {
+		if rejected := parseRejectedBetaFlags([]byte(err.Error())); len(rejected) > 0 {
+			if filtered, removed := wireflags.Suppress(headers.anthropicBeta, rejected); len(
+				removed,
+			) > 0 {
+				c.recordRejectedBetaFlags(removed)
+				log.WarnContext(
+					ctx,
+					"anthropic.count_tokens.rejected_beta_retry",
+					"concern",
+					"adapter.providers.anthropic.request",
+					"subcomponent",
+					"anthropic",
+					"model",
+					model,
+					"rejected_betas",
+					removed,
+				)
+				headers.anthropicBeta = filtered
+				inputTokens, status, err = c.doCountTokensRequest(
+					ctx,
+					targetURL,
+					body,
+					token,
+					headers,
+				)
+			}
 		}
 	}
 
@@ -325,7 +353,10 @@ func (c *Client) resolveCountTokensHeaders(ctx context.Context, model string) co
 	headers = c.applyFlavorCountTokensHeaders(ctx, model, headers)
 
 	if headers.anthropicBeta != "" {
-		filtered, _ := wireflags.Suppress(headers.anthropicBeta, c.cfg.StripWireFlags)
+		filtered, _ := wireflags.Suppress(
+			headers.anthropicBeta,
+			c.effectiveStripWireFlagsForRequest(headers.anthropicBeta, false),
+		)
 		headers.anthropicBeta = filtered
 	}
 
@@ -510,7 +541,14 @@ func (c *Client) do(ctx context.Context, req Request) (*http.Response, error) {
 		return nil, err
 	}
 
-	CheckWireParity(ctx, req.Model, httpReq.Header, body, flavor, c.cfg.StripWireFlags)
+	CheckWireParity(
+		ctx,
+		req.Model,
+		httpReq.Header,
+		body,
+		flavor,
+		c.effectiveStripWireFlagsForRequest(flavor.AnthropicBeta, len(req.Safeguards) > 0),
+	)
 
 	postStarted := clock.Now()
 	ex := egressExchange{
@@ -538,6 +576,15 @@ func (c *Client) do(ctx context.Context, req Request) (*http.Response, error) {
 	}
 
 	resp, postStarted = c.retryWithOtherLogin(ctx, req, body, flavor, resp, postStarted)
+	resp, postStarted = c.retryWithoutRejectedBeta(
+		ctx,
+		req,
+		body,
+		flavor,
+		resp,
+		httpReq.Header.Get("Anthropic-Beta"),
+		postStarted,
+	)
 
 	base := responseEvent{
 		Subcomponent:  "anthropic",
