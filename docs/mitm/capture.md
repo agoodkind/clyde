@@ -1,10 +1,44 @@
-# Search MITM captures
+# Inspect MITM and adapter captures
 
-Enable a temporary recording period through the [capture settings](../logging/config.md)
-before reproducing a problem. Each recorded exchange creates one row in `requests`
+Each recorded exchange creates one row in `requests`
 and stores its raw request and response bytes in `bodies`, keyed by
 `request_row_id`. Provider decoders can also create decoded representations and
 tool events.
+
+## Record a single listener
+
+1. Run `clyde listen mitm` for a proxy or `clyde listen adapter` for an API
+   endpoint. To compare both, run each command in a separate terminal.
+   Each command picks a free local port and prints its address and private
+   SQLite database path. Use `--port` to choose a specific port.
+2. Point the client at the printed address. For a proxy, set the client's
+   HTTPS proxy address. For an OpenAI client, append `/v1` to the address
+   and use it as the API base URL.
+3. Reproduce the problem. Clyde prints each saved exchange with its row ID.
+   Open the printed database in SQLite and run this query to inspect recent requests.
+
+   ```sql
+   SELECT id, client, method, host, path, status, duration_ms
+   FROM requests ORDER BY id DESC LIMIT 20;
+   ```
+
+4. Press Ctrl-C to stop the listener. Clyde deletes the private directory on
+   exit unless the command included `--keep`. Captures can contain private
+   headers and conversation content.
+
+To reuse a configured listener on a new port, supply its name, for example
+`clyde listen mitm cli.codex` or `clyde listen adapter gemini`. A named adapter
+uses its configured login restrictions and response format. Use
+`clyde listen adapter --cursor` for an unnamed Cursor listener.
+
+The proxy skips hooks that edit traffic unless the command includes `--hooks`.
+The adapter records both client and provider exchanges. Each command records
+until it stops, regardless of the daemon's recording deadline.
+
+## Record daemon traffic
+
+Enable a temporary recording period through the [capture settings](../logging/config.md)
+before reproducing a problem.
 
 ## Select exchange metadata
 
@@ -37,5 +71,4 @@ conversion stops at the first NUL byte. The hex match scans the whole blob.
 Start without a `client`, `provider`, or `host` filter. Add those filters after
 the raw scan identifies matching exchanges.
 
-Captured bodies can contain private conversation content. Keep query output
-that contains that content out of tickets and chat.
+Keep query output that contains private content out of tickets and chat.
