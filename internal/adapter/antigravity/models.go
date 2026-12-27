@@ -157,6 +157,23 @@ func (p *Provider) resolveDeveloperInstructions(
 		return nil
 	}
 
+	if p.systemPromptPrefix != "" {
+		adapted := make([]content, 0, len(body.Contents))
+		for _, message := range body.Contents {
+			if message.Role != roleDeveloper {
+				adapted = append(adapted, message)
+
+				continue
+			}
+
+			adapted = append(adapted, wrapDeveloperAsSystemMessage(message))
+		}
+
+		body.Contents = adapted
+
+		return nil
+	}
+
 	models, err := p.modelCatalog(ctx, token, fingerprint, modelEnumCacheTTL)
 	if err != nil {
 		return err

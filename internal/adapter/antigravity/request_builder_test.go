@@ -8,6 +8,7 @@ import (
 
 	"goodkind.io/clyde/internal/adapter/antigravity"
 	"goodkind.io/clyde/internal/adapter/openai"
+	"goodkind.io/clyde/internal/adapter/render"
 	"goodkind.io/clyde/internal/adapter/resolver"
 )
 
@@ -22,12 +23,12 @@ func TestBuildGenerateContent(t *testing.T) {
 		{
 			name:     "roles and tool round trip",
 			input:    `{"messages":[{"role":"system","content":"policy"},{"role":"developer","content":"tone"},{"role":"user","content":"start"},{"role":"assistant","content":"checking","tool_calls":[{"type":"function","id":"lookup-1","function":{"name":"lookup","arguments":"{\"id\":7}"}}]},{"role":"tool","tool_call_id":"lookup-1","content":"done"}],"tools":[{"type":"function","function":{"name":"lookup","parameters":{"type":"object"}}}],"tool_choice":{"type":"function","function":{"name":"lookup"}}}`,
-			expected: `{"systemInstruction":{"role":"user","parts":[{"text":"policy"},{"text":"tone"}]},"contents":[{"role":"user","parts":[{"text":"start"}]},{"role":"model","parts":[{"text":"checking"},{"functionCall":{"id":"lookup-1","name":"lookup","args":{"id":7}},"thoughtSignature":"skip_thought_signature_validator"}]},{"role":"user","parts":[{"functionResponse":{"id":"lookup-1","name":"lookup","response":{"output":"done"}}}]}],"tools":[{"functionDeclarations":[{"name":"lookup","parameters":{"type":"OBJECT"}}]}],"toolConfig":{"functionCallingConfig":{"mode":"ANY","allowedFunctionNames":["lookup"]}}}`,
+			expected: `{"systemInstruction":{"role":"user","parts":[{"text":"policy"},{"text":"tone"}]},"contents":[{"role":"user","parts":[{"text":"start"}]},{"role":"model","parts":[{"text":"checking"},{"functionCall":{"id":"lookup-1","name":"lookup","args":{"id":7}},"thoughtSignature":"skip_thought_signature_validator"}]},{"role":"model","parts":[{"functionResponse":{"id":"lookup-1","name":"lookup","response":{"output":"done"}}}]}],"tools":[{"functionDeclarations":[{"name":"lookup","parameters":{"type":"OBJECT"}}]}],"toolConfig":{"functionCallingConfig":{"mode":"ANY","allowedFunctionNames":["lookup"]}}}`,
 		},
 		{
 			name:     "ordered parallel results and a follow-up",
 			input:    `{"messages":[{"role":"assistant","tool_calls":[{"id":"a","type":"function","function":{"name":"one","arguments":"{}"}},{"id":"b","type":"function","function":{"name":"two","arguments":"{}"}}]},{"role":"tool","tool_call_id":"b","content":[{"type":"text","text":"B"},{"type":"image_url","image_url":{"url":"data:image/png;base64,AQ=="}}]},{"role":"tool","tool_call_id":"a","content":"A"},{"role":"user","content":"next"}]}`,
-			expected: `{"contents":[{"role":"model","parts":[{"functionCall":{"id":"a","name":"one","args":{}},"thoughtSignature":"skip_thought_signature_validator"},{"functionCall":{"id":"b","name":"two","args":{}}}]},{"role":"user","parts":[{"functionResponse":{"id":"b","name":"two","response":{"output":"B"}}},{"inlineData":{"mimeType":"image/png","data":"AQ=="}},{"functionResponse":{"id":"a","name":"one","response":{"output":"A"}}}]},{"role":"user","parts":[{"text":"next"}]}]}`,
+			expected: `{"contents":[{"role":"model","parts":[{"functionCall":{"id":"a","name":"one","args":{}},"thoughtSignature":"skip_thought_signature_validator"},{"functionCall":{"id":"b","name":"two","args":{}}}]},{"role":"model","parts":[{"functionResponse":{"id":"b","name":"two","response":{"output":"B"}}},{"inlineData":{"mimeType":"image/png","data":"AQ=="}},{"functionResponse":{"id":"a","name":"one","response":{"output":"A"}}}]},{"role":"user","parts":[{"text":"next"}]}]}`,
 		},
 		{
 			name:     "image and schema",
@@ -338,7 +339,7 @@ func TestBuildGenerateContentDropsTrailingModelTurns(t *testing.T) {
 		{
 			name:     "trailing reasoning after tool result",
 			input:    `{"messages":[{"role":"user","content":"inspect"},{"role":"assistant","tool_calls":[{"type":"function","id":"call_1","function":{"name":"read","arguments":"{}"}}]},{"role":"tool","tool_call_id":"call_1","content":"ok"},{"role":"assistant","reasoning":"interrupted thought"}]}`,
-			expected: `{"contents":[{"role":"user","parts":[{"text":"inspect"}]},{"role":"model","parts":[{"functionCall":{"id":"call_1","name":"read","args":{}},"thoughtSignature":"skip_thought_signature_validator"}]},{"role":"user","parts":[{"functionResponse":{"id":"call_1","name":"read","response":{"output":"ok"}}}]}]}`,
+			expected: `{"contents":[{"role":"user","parts":[{"text":"inspect"}]},{"role":"model","parts":[{"functionCall":{"id":"call_1","name":"read","args":{}},"thoughtSignature":"skip_thought_signature_validator"}]},{"role":"model","parts":[{"functionResponse":{"id":"call_1","name":"read","response":{"output":"ok"}}}]}]}`,
 		},
 		{
 			name:     "trailing assistant text after user",
@@ -348,7 +349,7 @@ func TestBuildGenerateContentDropsTrailingModelTurns(t *testing.T) {
 		{
 			name:     "consecutive trailing reasoning and text after tool result",
 			input:    `{"messages":[{"role":"user","content":"inspect"},{"role":"assistant","tool_calls":[{"type":"function","id":"call_1","function":{"name":"read","arguments":"{}"}}]},{"role":"tool","tool_call_id":"call_1","content":"ok"},{"role":"assistant","reasoning":"thought"},{"role":"assistant","content":"partial"}]}`,
-			expected: `{"contents":[{"role":"user","parts":[{"text":"inspect"}]},{"role":"model","parts":[{"functionCall":{"id":"call_1","name":"read","args":{}},"thoughtSignature":"skip_thought_signature_validator"}]},{"role":"user","parts":[{"functionResponse":{"id":"call_1","name":"read","response":{"output":"ok"}}}]}]}`,
+			expected: `{"contents":[{"role":"user","parts":[{"text":"inspect"}]},{"role":"model","parts":[{"functionCall":{"id":"call_1","name":"read","args":{}},"thoughtSignature":"skip_thought_signature_validator"}]},{"role":"model","parts":[{"functionResponse":{"id":"call_1","name":"read","response":{"output":"ok"}}}]}]}`,
 		},
 		{
 			name:     "trailing assistant tool call preserved",
@@ -403,5 +404,136 @@ func TestBuildGenerateContentDropsTrailingModelTurns(t *testing.T) {
 				}
 			},
 		)
+	}
+}
+
+func TestBuildGenerateContentThoughtSignatureAndToolThoughtReplay(t *testing.T) {
+	req := resolver.ResolvedRequest{
+		Model: "gemini-4-neon-high",
+		OpenAI: openai.ChatRequest{
+			Messages: []openai.ChatMessage{
+				{Role: "user", Content: json.RawMessage(`"first"`)},
+				{
+					Role: "assistant",
+					ToolCalls: []openai.ToolCall{
+						{
+							ID:   "call-1",
+							Type: "function",
+							Function: openai.ToolCallFunction{
+								Name:      "run_command",
+								Arguments: `{"cmd":"ls"}`,
+							},
+						},
+					},
+					ReplayParts: []render.SyntheticPart{
+						{
+							Kind:   render.SyntheticKindThinking,
+							Origin: render.OriginAntigravity,
+							Body:   "tool-turn-thought",
+						},
+						{
+							Kind:      render.SyntheticToolSignature,
+							Origin:    render.OriginAntigravity,
+							Ref:       "call-1",
+							Signature: "sig-call-1",
+						},
+					},
+				},
+				{Role: "tool", ToolCallID: "call-1", Content: json.RawMessage(`"ok"`)},
+				{
+					Role: "assistant",
+					ReplayParts: []render.SyntheticPart{
+						{
+							Kind:   render.SyntheticKindThinking,
+							Origin: render.OriginAntigravity,
+							Body:   "final-thought",
+						},
+						{
+							Kind:   render.SyntheticKindText,
+							Origin: render.OriginAntigravity,
+							Body:   "final answer",
+						},
+						{
+							Kind:      render.SyntheticThoughtSignature,
+							Origin:    render.OriginAntigravity,
+							Signature: "sig-text-1",
+						},
+					},
+				},
+				{Role: "user", Content: json.RawMessage(`"second"`)},
+				{
+					Role: "assistant",
+					ReplayParts: []render.SyntheticPart{
+						{
+							Kind:      render.SyntheticThoughtSignature,
+							Origin:    render.OriginAntigravity,
+							Signature: "sig-standalone",
+						},
+					},
+				},
+				{Role: "user", Content: json.RawMessage(`"third"`)},
+			},
+		},
+	}
+
+	built, err := antigravity.BuildGenerateContent(req, true)
+	if err != nil {
+		t.Fatalf("BuildGenerateContent: %v", err)
+	}
+
+	wire, err := json.Marshal(built)
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+
+	type wirePart struct {
+		Text             *string `json:"text"`
+		Thought          bool    `json:"thought"`
+		ThoughtSignature string  `json:"thoughtSignature"`
+		FunctionCall     *struct {
+			ID string `json:"id"`
+		} `json:"functionCall"`
+		FunctionResponse *struct {
+			ID string `json:"id"`
+		} `json:"functionResponse"`
+	}
+
+	var decoded struct {
+		Contents []struct {
+			Role  string     `json:"role"`
+			Parts []wirePart `json:"parts"`
+		} `json:"contents"`
+	}
+	if err := json.Unmarshal(wire, &decoded); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+
+	// Tool-call turn omits thought text and preserves thoughtSignature on functionCall.
+	toolCallParts := decoded.Contents[1].Parts
+	if len(toolCallParts) != 1 || toolCallParts[0].FunctionCall == nil ||
+		toolCallParts[0].ThoughtSignature != "sig-call-1" {
+		t.Fatalf("tool call turn parts = %+v, want only signed functionCall", toolCallParts)
+	}
+
+	// Tool response uses role=model.
+	if decoded.Contents[2].Role != "model" || len(decoded.Contents[2].Parts) != 1 ||
+		decoded.Contents[2].Parts[0].FunctionResponse == nil {
+		t.Fatalf("tool response entry = %+v, want role=model functionResponse", decoded.Contents[2])
+	}
+
+	// Final text turn keeps thought part and attaches thoughtSignature onto the text part.
+	textTurnParts := decoded.Contents[3].Parts
+	if len(textTurnParts) != 2 ||
+		!textTurnParts[0].Thought || textTurnParts[0].Text == nil || *textTurnParts[0].Text != "final-thought" ||
+		textTurnParts[1].Thought || textTurnParts[1].Text == nil || *textTurnParts[1].Text != "final answer" ||
+		textTurnParts[1].ThoughtSignature != "sig-text-1" {
+		t.Fatalf("text turn parts = %+v, want thought + signed text part", textTurnParts)
+	}
+
+	// Signature without preceding text falls back to a standalone signature part.
+	standaloneParts := decoded.Contents[5].Parts
+	if len(standaloneParts) != 1 || standaloneParts[0].Text != nil ||
+		standaloneParts[0].ThoughtSignature != "sig-standalone" {
+		t.Fatalf("standalone parts = %+v, want single signature-only part", standaloneParts)
 	}
 }

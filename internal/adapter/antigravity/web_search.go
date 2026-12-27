@@ -334,7 +334,7 @@ func (p *Provider) appendSyntheticSearchTurn(
 	envelope.Request.Contents = append(
 		envelope.Request.Contents,
 		content{Role: roleModel, Parts: modelParts},
-		content{Role: roleUser, Parts: responseParts},
+		content{Role: roleModel, Parts: responseParts},
 	)
 	advanceEnvelopeMetadata(envelope, metadata, p.now().UnixMilli())
 
@@ -465,6 +465,7 @@ func (p *Provider) executeGoogleSearchSubrequest(
 		UUID:           replay.NewID(),
 		Step:           1,
 		Turn:           0,
+		Execution:      0,
 		Labels:         nil,
 	}
 	subEnvelope, err := NewCodeAssistEnvelope(subBody, subMeta)

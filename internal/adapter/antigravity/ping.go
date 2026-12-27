@@ -33,7 +33,7 @@ func keepAliveRequest(original CodeAssistEnvelope, sequence int64) CodeAssistEnv
 
 func keepAliveContents(contents []content) []content {
 	for index, message := range slices.Backward(contents) {
-		if message.Role != roleUser {
+		if message.Role != roleUser && !isToolResponseContent(message) {
 			break
 		}
 

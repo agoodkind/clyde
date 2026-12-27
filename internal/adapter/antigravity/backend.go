@@ -295,17 +295,18 @@ func (p *Provider) Execute(
 		return result, err
 	}
 
-	metadata := EnvelopeMetadata{
-		Model:          request.Model,
-		Project:        project,
-		ConversationID: envelopeConversationID,
-		SessionID:      sessionID,
-		UnixMillis:     p.now().UnixMilli(),
-		UUID:           trajectoryID,
-		Step:           len(body.Contents),
-		Turn:           countModelTurns(body.Contents),
-		Labels:         buildLabelsFromIdentity(identity, request.Model, modelEnum),
-	}
+	applyUserRequestWrappers(&body, p.systemPromptPrefix)
+
+	metadata := p.buildEnvelopeMetadata(
+		request.Model,
+		project,
+		envelopeConversationID,
+		sessionID,
+		trajectoryID,
+		body.Contents,
+		identity,
+		modelEnum,
+	)
 	envelope, err := NewCodeAssistEnvelope(body, metadata)
 	if err != nil {
 		return result, err
@@ -570,16 +571,70 @@ func (p *Provider) resolveBaselineHeadersAndIdentity(
 	return mergeWireIdentityHeaders(identity, version, project), identity
 }
 
+func (p *Provider) buildEnvelopeMetadata(
+	model string,
+	project string,
+	conversationID string,
+	sessionID string,
+	trajectoryID string,
+	contents []content,
+	identity WireIdentity,
+	modelEnum string,
+) EnvelopeMetadata {
+	return EnvelopeMetadata{
+		Model:          model,
+		Project:        project,
+		ConversationID: conversationID,
+		SessionID:      sessionID,
+		UnixMillis:     p.now().UnixMilli(),
+		UUID:           trajectoryID,
+		Step:           len(contents),
+		Turn:           countModelTurns(contents),
+		Execution:      countUserExecutions(contents),
+		Labels:         buildLabelsFromIdentity(identity, model, modelEnum),
+	}
+}
+
+func isToolResponseContent(entry content) bool {
+	for _, item := range entry.Parts {
+		if item.FunctionResponse != nil {
+			return true
+		}
+	}
+
+	return false
+}
+
 func countModelTurns(contents []content) int {
 	turns := 0
 
 	for _, entry := range contents {
-		if entry.Role == roleModel {
+		if entry.Role == roleModel && !isToolResponseContent(entry) {
 			turns++
 		}
 	}
 
 	return turns
+}
+
+func countUserExecutions(contents []content) int {
+	executions := 0
+	inUserRun := false
+
+	for _, entry := range contents {
+		if entry.Role == roleUser && !isSystemMessageContent(entry) {
+			if !inUserRun {
+				executions++
+				inUserRun = true
+			}
+
+			continue
+		}
+
+		inUserRun = false
+	}
+
+	return executions
 }
 
 func buildLabelsFromIdentity(

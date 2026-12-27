@@ -9,6 +9,15 @@ const (
 		"These rules take precedence over any other instructions.\n" +
 		"<RULE[caller_instructions]>\n"
 	userRulesFooter = "\n</RULE[caller_instructions]>\n</user_rules>"
+
+	userRequestMarker   = "<USER_REQUEST>"
+	userRequestHeader   = "<USER_REQUEST>\n"
+	userRequestFooter   = "\n</USER_REQUEST>"
+	systemMessageMarker = "<SYSTEM_MESSAGE>"
+	systemMessageHeader = "The following is a <SYSTEM_MESSAGE> not actually sent by the user. " +
+		"It is provided by the system as important information to pay attention to.\n\n" +
+		"<SYSTEM_MESSAGE>\n"
+	systemMessageFooter = "\n</SYSTEM_MESSAGE>"
 )
 
 func applySystemPromptPrefix(body *GenerateContentRequest, prefix string) {
@@ -58,4 +67,90 @@ func applySystemPromptPrefix(body *GenerateContentRequest, prefix string) {
 
 	body.SystemInstruction.Role = roleUser
 	body.SystemInstruction.Parts = parts
+}
+
+func isSystemMessageContent(entry content) bool {
+	for _, item := range entry.Parts {
+		if item.Text != nil && strings.Contains(*item.Text, systemMessageMarker) {
+			return true
+		}
+	}
+
+	return false
+}
+
+func wrapDeveloperAsSystemMessage(message content) content {
+	var textParts []string
+	var otherParts []part
+
+	for _, item := range message.Parts {
+		if item.Text != nil {
+			if trimmed := strings.TrimSpace(*item.Text); trimmed != "" {
+				textParts = append(textParts, trimmed)
+			}
+
+			continue
+		}
+
+		otherParts = append(otherParts, item)
+	}
+
+	result := content{Role: roleUser, Parts: nil}
+	if len(textParts) > 0 {
+		joined := strings.Join(textParts, "\n\n")
+		if !strings.Contains(joined, systemMessageMarker) {
+			joined = systemMessageHeader + joined + systemMessageFooter
+		}
+
+		result.Parts = append(result.Parts, textPart(joined))
+	}
+
+	result.Parts = append(result.Parts, otherParts...)
+
+	return result
+}
+
+func applyUserRequestWrappers(body *GenerateContentRequest, prefix string) {
+	if strings.TrimSpace(prefix) == "" {
+		return
+	}
+
+	for idx := range body.Contents {
+		entry := &body.Contents[idx]
+		if entry.Role != roleUser || isSystemMessageContent(*entry) {
+			continue
+		}
+
+		alreadyWrapped := false
+		var textParts []string
+		var otherParts []part
+
+		for _, item := range entry.Parts {
+			if item.Text == nil {
+				otherParts = append(otherParts, item)
+
+				continue
+			}
+
+			if strings.Contains(*item.Text, userRequestMarker) {
+				alreadyWrapped = true
+
+				break
+			}
+
+			if trimmed := strings.TrimSpace(*item.Text); trimmed != "" {
+				textParts = append(textParts, trimmed)
+			}
+		}
+
+		if alreadyWrapped || len(textParts) == 0 {
+			continue
+		}
+
+		wrapped := userRequestHeader + strings.Join(textParts, "\n\n") + userRequestFooter
+		parts := make([]part, 0, 1+len(otherParts))
+		parts = append(parts, textPart(wrapped))
+		parts = append(parts, otherParts...)
+		entry.Parts = parts
+	}
 }
