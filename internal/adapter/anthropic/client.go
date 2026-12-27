@@ -20,6 +20,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/andybalholm/brotli"
+	"github.com/klauspost/compress/zstd"
 	"goodkind.io/clyde/internal/adapter/wireflags"
 	"goodkind.io/clyde/internal/authprofile"
 	"goodkind.io/clyde/internal/clock"
@@ -204,7 +206,7 @@ func (c *Client) StreamEvents(
 // upstream HTTP response for callers that need to preserve Anthropic JSON
 // or SSE framing at the adapter boundary.
 func (c *Client) Do(ctx context.Context, req Request) (*http.Response, error) {
-	return c.do(ctx, req)
+	return c.doWithOptions(ctx, req, true)
 }
 
 const (
@@ -518,6 +520,14 @@ func (c *Client) doCountTokensRequest(
 }
 
 func (c *Client) do(ctx context.Context, req Request) (*http.Response, error) {
+	return c.doWithOptions(ctx, req, false)
+}
+
+func (c *Client) doWithOptions(
+	ctx context.Context,
+	req Request,
+	nativeIngress bool,
+) (*http.Response, error) {
 	log := anthropicRequestLog.Logger()
 	if c.oauth == nil {
 		return nil, errors.New("anthropic client missing oauth source")
@@ -527,7 +537,7 @@ func (c *Client) do(ctx context.Context, req Request) (*http.Response, error) {
 		req.MaxTokens = MaxOutputTokens
 	}
 
-	flavor, body, err := c.prepareRequestBody(ctx, &req)
+	flavor, body, err := c.prepareRequestBody(ctx, &req, nativeIngress)
 	if err != nil {
 		return nil, err
 	}
@@ -749,6 +759,7 @@ func (c *Client) handle429Response(
 func (c *Client) prepareRequestBody(
 	ctx context.Context,
 	req *Request,
+	nativeIngress bool,
 ) (WireFlavor, []byte, error) {
 	log := anthropicRequestLog.Logger()
 	flavor, err := c.activeFlavor(ctx, featureVectorForRequest(*req))
@@ -767,6 +778,10 @@ func (c *Client) prepareRequestBody(
 		)
 
 		return WireFlavor{}, nil, err
+	}
+
+	if nativeIngress {
+		c.applyNativeOAuthShape(ctx, req, flavor)
 	}
 
 	applyBillingAttestation(req.SystemBlocks, flavor.BillingAttestation)
@@ -1033,7 +1048,19 @@ type httpContentEncoding string
 const (
 	httpContentEncodingGzip    httpContentEncoding = "gzip"
 	httpContentEncodingDeflate httpContentEncoding = "deflate"
+	httpContentEncodingBrotli  httpContentEncoding = "br"
+	httpContentEncodingZstd    httpContentEncoding = "zstd"
 )
+
+type zstdReadCloser struct {
+	*zstd.Decoder
+}
+
+func (z zstdReadCloser) Close() error {
+	z.Decoder.Close()
+
+	return nil
+}
 
 func decodeResponseBody(resp *http.Response) {
 	enc := strings.ToLower(strings.TrimSpace(resp.Header.Get("Content-Encoding")))
@@ -1059,14 +1086,34 @@ func decodeResponseBody(resp *http.Response) {
 		}
 
 		resp.Body = &decodedBody{r: zr, src: resp.Body}
-		resp.Header.Del("Content-Encoding")
+		clearDecodedResponseHeaders(resp)
 	case httpContentEncodingDeflate:
 		fr := flate.NewReader(resp.Body)
 		resp.Body = &decodedBody{r: fr, src: resp.Body}
-		resp.Header.Del("Content-Encoding")
+		clearDecodedResponseHeaders(resp)
+	case httpContentEncodingBrotli:
+		br := brotli.NewReader(resp.Body)
+		resp.Body = &decodedBody{r: io.NopCloser(br), src: resp.Body}
+		clearDecodedResponseHeaders(resp)
+	case httpContentEncodingZstd:
+		zr, err := zstd.NewReader(resp.Body)
+		if err != nil {
+			anthropicRequestLog.Logger().Warn(
+				"anthropic.response.zstd_decode_failed",
+				"concern",
+				"adapter.providers.anthropic.request",
+				"subcomponent",
+				"anthropic",
+				"err",
+				err.Error(),
+			)
+
+			return
+		}
+
+		resp.Body = &decodedBody{r: zstdReadCloser{Decoder: zr}, src: resp.Body}
+		clearDecodedResponseHeaders(resp)
 	default:
-		// br, zstd, etc. Keep raw bytes; callers will see binary in
-		// the slog body field if the server actually picks one of these.
 		anthropicRequestLog.Logger().Warn(
 			"anthropic.response.unsupported_encoding",
 			"concern",
@@ -1077,6 +1124,12 @@ func decodeResponseBody(resp *http.Response) {
 			enc,
 		)
 	}
+}
+
+func clearDecodedResponseHeaders(resp *http.Response) {
+	resp.Header.Del("Content-Encoding")
+	resp.Header.Del("Content-Length")
+	resp.ContentLength = -1
 }
 
 // decodedBody wraps a decompressing reader so Close() also closes the
