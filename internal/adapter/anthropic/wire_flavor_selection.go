@@ -327,50 +327,13 @@ func selectInteractiveFlavor(
 			continue
 		}
 
-		firstModel := ""
-		bestScore := -1
-
-		for _, learned := range flavor.FeatureVectors {
-			learnedModel := strings.TrimSpace(learned.ModelID)
-			if firstModel == "" {
-				firstModel = learnedModel
-			}
-
-			score := featureVectorMatchScore(learned, featureVector)
-			if score > bestScore {
-				bestScore = score
-			}
-
-			switch {
-			case featureVectorsMatch(learned, featureVector):
-				candidates[flavorStepExactModel].consider(
-					slug,
-					flavor,
-					learnedModel,
-					score,
-					preferNonSideQuery,
-				)
-			case requestedLine != "" && modelLines[learnedModel] == requestedLine:
-				candidates[flavorStepSameLine].consider(
-					slug,
-					flavor,
-					learnedModel,
-					score,
-					preferNonSideQuery,
-				)
-			}
-		}
-
-		if bestScore < 0 {
-			var emptyVector WireFlavorFeatureVector
-			bestScore = featureVectorMatchScore(emptyVector, featureVector)
-		}
-
-		candidates[flavorStepAnyInteractive].consider(
+		considerInteractiveFlavor(
+			&candidates,
 			slug,
 			flavor,
-			firstModel,
-			bestScore,
+			featureVector,
+			requestedLine,
+			modelLines,
 			preferNonSideQuery,
 		)
 	}
@@ -387,6 +350,63 @@ func selectInteractiveFlavor(
 	return zero, newWireFlavorSelectionError(
 		ErrBaselineInvalid,
 		"anthropic wire baseline invalid: no claude-code-interactive flavor in baseline",
+	)
+}
+
+func considerInteractiveFlavor(
+	candidates *[flavorStepAnyInteractive + 1]flavorSelection,
+	slug string,
+	flavor WireFlavor,
+	featureVector WireFlavorFeatureVector,
+	requestedLine string,
+	modelLines map[string]string,
+	preferNonSideQuery bool,
+) {
+	firstModel := ""
+	bestScore := -1
+
+	for _, learned := range flavor.FeatureVectors {
+		learnedModel := strings.TrimSpace(learned.ModelID)
+		if firstModel == "" {
+			firstModel = learnedModel
+		}
+
+		score := featureVectorMatchScore(learned, featureVector)
+		if score > bestScore {
+			bestScore = score
+		}
+
+		switch {
+		case featureVectorsMatch(learned, featureVector):
+			candidates[flavorStepExactModel].consider(
+				slug,
+				flavor,
+				learnedModel,
+				score,
+				preferNonSideQuery,
+			)
+		case requestedLine != "" && modelLines[learnedModel] == requestedLine:
+			candidates[flavorStepSameLine].consider(
+				slug,
+				flavor,
+				learnedModel,
+				score,
+				preferNonSideQuery,
+			)
+		}
+	}
+
+	if bestScore < 0 {
+		var emptyVector WireFlavorFeatureVector
+		bestScore = featureVectorMatchScore(emptyVector, featureVector)
+	}
+
+	candidates[flavorStepAnyInteractive].consider(
+		slug,
+		flavor,
+		firstModel,
+		bestScore,
+		preferNonSideQuery,
 	)
 }
 
