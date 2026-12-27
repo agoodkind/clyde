@@ -121,6 +121,11 @@ when that bundle is installed. When the bundle is absent, Clyde uses
 queries the Antigravity Hub release manifest and caches the version in memory
 with a built-in minimum version floor.
 
+When a Responses client returns a Gemini thought signature in a reasoning
+item immediately before a plain assistant reply, Clyde puts the signature
+on the reply text. If the item includes a summary, Clyde keeps it as a
+separate thought part in that reply.
+
 Gemini can attach a thought signature to a function call. Gemini requires
 that same value when the client returns the tool result. Clyde saves each
 signature in its local replay store and restores it only on the matching
