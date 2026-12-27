@@ -159,7 +159,7 @@ func TestKeepAliveRouteChangeByProfile(t *testing.T) {
 					return original.RoundTrip(req)
 				},
 			)
-			registry := provider.NewRegistry()
+			registry := provider.NewRegistry[provider.Dispatch]()
 			registry.Register(backend)
 
 			for _, port := range []int{11436, 11437} {

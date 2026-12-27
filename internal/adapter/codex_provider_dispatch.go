@@ -20,16 +20,6 @@ import (
 	"goodkind.io/gklog/correlation"
 )
 
-func nativePatchRepresentationForResolvedCursorRoute(
-	resolved adapterresolver.ResolvedRequest,
-) adapterrender.NativePatchRepresentation {
-	if strings.HasPrefix(strings.TrimSpace(resolved.Cursor.NormalizedModel), "clyde-codex-") {
-		return adapterrender.NativePatchRepresentationJSON
-	}
-
-	return adapterrender.NativePatchRepresentationRaw
-}
-
 // codexEgressContext builds a derived context for a Codex provider
 // Execute call. It:
 //
@@ -167,14 +157,7 @@ func (s *Server) dispatchCodexProvider(
 		ctx = adapterruntime.WithExecutionID(ctx, newExecutionID())
 	}
 
-	s.emitRequestStarted(
-		ctx,
-		&resolvedReq,
-		s.dispatchFor(backend.ID()).path,
-		reqID,
-		alias,
-		req.Stream,
-	)
+	s.emitRequestStarted(ctx, &resolvedReq, s.providerPath(backend.ID()), reqID, alias, req.Stream)
 
 	if req.Stream {
 		s.dispatchCodexProviderStream(ctx, w, r, req, reqID, started, backend, resolvedReq)
@@ -207,7 +190,7 @@ func (s *Server) dispatchCodexProviderStream(
 				ctx,
 				resolvedReq.SyntheticThinkingStyle,
 			),
-			NativePatchRepresentation: nativePatchRepresentationForResolvedCursorRoute(resolvedReq),
+			NativePatchRepresentation: resolvedReq.Cursor.NativePatchRepresentation(),
 		},
 	)
 	if err != nil {
@@ -217,7 +200,7 @@ func (s *Server) dispatchCodexProviderStream(
 
 	writer.configureStreamUsage(req.StreamOptions != nil && req.StreamOptions.IncludeUsage)
 
-	s.emitRequestStreamOpened(ctx, &resolvedReq, s.dispatchFor(backend.ID()).path, reqID, alias)
+	s.emitRequestStreamOpened(ctx, &resolvedReq, s.providerPath(backend.ID()), reqID, alias)
 
 	result, runErr := backend.Execute(ctx, resolvedReq, writer)
 	if runErr != nil {
@@ -339,74 +322,26 @@ func (s *Server) dispatchCodexProviderCollect(
 	}
 
 	result.UsageNotices = notices
-	mergedEvents := collector.events
-	if currentReply(ctx) == nil {
-		mergedEvents = adapterruntime.EventsWithInjectedUsageNotices(ctx, mergedEvents, notices)
-	}
-
-	merged := adaptercodex.MergeEventsWithNativePatchRepresentation(
-		reqID,
-		alias,
-		systemFingerprint,
-		mergedEvents,
-		codexRunResult(result),
-		nativePatchRepresentationForResolvedCursorRoute(resolvedReq),
-	)
-	if currentReply(ctx) != nil {
-		if err := s.saveCollectedReply(
-			ctx,
-			adapterresolver.ProviderCodex.String(),
-			&merged,
-			collector.events,
-			notices,
-			s.streamReasoningRenderMode(ctx, resolvedReq.SyntheticThinkingStyle),
-		); err != nil {
-			s.respondAdapterError(w, r, adapterErrInternal("could not save Cursor reply", err))
-
-			return
-		}
-	}
-
-	usage := result.Usage
+	resolvedReq.RequestID = reqID
+	result.SystemFingerprint = systemFingerprint
 	if resolvedReq.ContextBudget.InputTokens > 0 {
-		usage.MaxTokens = resolvedReq.ContextBudget.InputTokens
+		result.Usage.MaxTokens = resolvedReq.ContextBudget.InputTokens
 	}
 
-	if merged.Usage != nil {
-		merged.Usage.MaxTokens = usage.MaxTokens
-	}
-
-	mergedBody, err := marshalChat(ctx, merged)
-	if err != nil {
-		s.log.WarnContext(
-			ctx,
-			"adapter.codex.collect_marshal_failed",
-			"concern",
-			"adapter.providers.codex.request",
-			"err",
-			err,
-		)
+	if failure := s.writeCollectedChat(
+		ctx,
+		w,
+		resolvedReq,
+		result,
+		collector.events,
+	); failure != nil {
+		s.logCodexProviderTerminalFailure(ctx, resolvedReq, reqID, started, failure, false)
+		s.respondAdapterError(w, r, failure)
 
 		return
 	}
 
-	writeJSON(w, mergedBody)
-	result.Usage = usage
 	s.logCodexProviderCompletion(ctx, resolvedReq, reqID, started, result, false)
-}
-
-func codexRunResult(result adapterprovider.Result) adaptercodex.RunResult {
-	var runResult adaptercodex.RunResult
-	runResult.Usage = result.Usage
-	runResult.FinishReason = normalizedProviderFinishReason(result)
-	runResult.ReasoningSignaled = result.ReasoningSignaled
-	runResult.ReasoningVisible = result.ReasoningVisible
-	runResult.DerivedCacheCreationTokens = result.DerivedCacheCreationTokens
-	runResult.ToolCallCount = result.ToolCallCount
-	runResult.ToolCallNames = result.ToolCallNames
-	runResult.HasSubagentToolCall = result.HasSubagentToolCall
-
-	return runResult
 }
 
 func (s *Server) logCodexProviderCompletion(
@@ -442,11 +377,8 @@ func (s *Server) logCodexProviderCompletion(
 		ctx,
 		s.deps.RequestEvents,
 		adapterruntime.RequestEvent{
-			Stage: adapterruntime.RequestStageCompleted,
-			Provider: providerName(
-				&resolved,
-				s.dispatchFor(resolved.Provider).path,
-			),
+			Stage:                      adapterruntime.RequestStageCompleted,
+			Provider:                   providerName(&resolved, s.providerPath(resolved.Provider)),
 			Backend:                    resolved.Provider.String(),
 			RequestID:                  reqID,
 			ExecutionID:                adapterruntime.ExecutionIDFromContext(ctx),
@@ -511,7 +443,7 @@ func (s *Server) logCodexProviderTerminalFailure(
 			Stage: adapterruntime.RequestStageFailed,
 			Provider: providerName(
 				&resolvedReq,
-				s.dispatchFor(resolvedReq.Provider).path,
+				s.providerPath(resolvedReq.Provider),
 			),
 			Backend:     resolvedReq.Provider.String(),
 			RequestID:   reqID,

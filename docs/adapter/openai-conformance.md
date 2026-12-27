@@ -204,6 +204,10 @@ Request fields that Codex, Anthropic, and Antigravity handle differently (OpenAI
 
 For legacy Chat requests, Clyde converts function definitions and earlier results to tools. Clyde returns a single `function_call` in messages and streaming deltas. A response with multiple calls cannot use this format.
 
+Both listeners encode control characters in assistant text as JSON escapes.
+For example, a client that decodes a terminal color sequence receives the
+original escape character.
+
 ## Listener differences
 
 How a generic OpenAI listener and a Cursor BYOK listener differ from each other (see [Cursor BYOK contract](../cursor.md) for full Cursor details):

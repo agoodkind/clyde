@@ -407,7 +407,7 @@ func TestKeepAliveRouteChange(t *testing.T) {
 							)
 						}
 
-						registry := provider.NewRegistry()
+						registry := provider.NewRegistry[provider.Dispatch]()
 						registry.Register(backend)
 						if _, err := pingTurn(t.Context(), backend, "chat"); err != nil {
 							t.Fatal(err)

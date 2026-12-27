@@ -130,7 +130,6 @@ func runPrepared(
 
 	ConfigureCodexFileLogger(cfg.FileLog)
 
-	cfg.NativePatchRepresentation = nativePatchRepresentationForCursorRoute(resolved)
 	// WARNING: this is the websocket session identity, not the
 	// prompt_cache_key. Codex uses prompt_cache_key for upstream cache
 	// partitioning, but websocket previous_response_id reuse is only safe
@@ -224,19 +223,4 @@ func runPrepared(
 	}
 
 	return result, err
-}
-
-func nativePatchRepresentationForCursorRoute(
-	resolved *adapterresolver.ResolvedRequest,
-) adapterrender.NativePatchRepresentation {
-	if resolved == nil {
-		return adapterrender.NativePatchRepresentationRaw
-	}
-
-	route := strings.TrimSpace(resolved.Cursor.NormalizedModel)
-	if strings.HasPrefix(route, "clyde-codex-") {
-		return adapterrender.NativePatchRepresentationJSON
-	}
-
-	return adapterrender.NativePatchRepresentationRaw
 }

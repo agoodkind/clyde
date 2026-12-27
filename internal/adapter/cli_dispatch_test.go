@@ -155,23 +155,29 @@ func TestCodexCLIDispatch(t *testing.T) {
 	}
 }
 
+type testDispatch struct {
+	dispatchContract
+}
+
+const testLoginFailure = "Provider login required"
+
+func (testDispatch) Classify(err error) *adapterError {
+	return adapterErrInvalidRequest(testLoginFailure, err)
+}
+
 // Replacing the classifier after startup verifies that both handlers use
 // the registration for the selected backend.
 func TestRegisteredErrorsOnChatAndResponses(t *testing.T) {
 	cfg := baseConfig()
 	cfg.Codex.Transport = config.AdapterTransportCLI
 	srv := newRoutingAdapter(t, cfg, "http://localhost")
-	backend, err := srv.providerRegistry.Lookup(resolver.ProviderCodex)
+	route, err := srv.providerRegistry.LookupRoute(resolver.ProviderCodex)
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	dispatch := srv.dispatchFor(backend.ID())
-	const message = "Provider login required"
-	dispatch.classify = func(err error) *adapterError {
-		return adapterErrInvalidRequest(message, err)
-	}
-	srv.providerRegistry.RegisterRoute(backend, dispatch)
+	srv.registerBackend(t.Context(), route.Provider, testDispatch{dispatchContract: route.Dispatch})
+	srv.providerRegistry.Register(route.Provider)
 
 	for _, request := range []struct{ path, body string }{
 		{
@@ -181,7 +187,8 @@ func TestRegisteredErrorsOnChatAndResponses(t *testing.T) {
 		{"/v1/responses", `{"model":"gpt-future","input":"hello"}`},
 	} {
 		status, envelope := serveOpenAIJSON(t, srv, request.path, "openai", request.body)
-		if status != http.StatusBadRequest || !strings.Contains(envelope.Error.Message, message) {
+		if status != http.StatusBadRequest ||
+			!strings.Contains(envelope.Error.Message, testLoginFailure) {
 			t.Errorf("%s returned %d %s", request.path, status, envelope.Error.Message)
 		}
 	}

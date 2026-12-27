@@ -750,7 +750,7 @@ func (s *Server) dispatchResponsesCollect(
 
 	collected := adapterrender.CollectMessageWithNativePatchRepresentation(
 		collector.events,
-		nativePatchRepresentationForResolvedCursorRoute(resolvedReq),
+		resolvedReq.Cursor.NativePatchRepresentation(),
 	)
 	text, reasoning, refusal, toolCalls := collected.Text, collected.Reasoning, collected.Refusal, collected.ToolCalls
 	usage := result.Usage

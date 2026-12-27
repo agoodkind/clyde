@@ -209,7 +209,7 @@ func appendRawCompactionSSEContentPart(item []byte, transcriptText string) ([]by
 		Role string `json:"role"`
 	}
 	if json.Unmarshal(item, &identity) != nil || identity.Type != "message" ||
-		identity.Role != "assistant" {
+		identity.Role != string(CompactionRoleAssistant) {
 		return item, false, false
 	}
 

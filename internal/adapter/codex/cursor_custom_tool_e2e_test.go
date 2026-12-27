@@ -201,7 +201,7 @@ func renderCursorToolCalls(
 	declared []codexwire.ToolSpec,
 ) []adapteropenai.ToolCall {
 	t.Helper()
-	representation := nativePatchRepresentationForCursorRoute(cursorNativeGPTResolved())
+	representation := cursorNativeGPTResolved().Cursor.NativePatchRepresentation()
 	renderer := adapterrender.NewEventRendererWithOptions(
 		"req-custom-tool",
 		cursorNativeGPTRoute,

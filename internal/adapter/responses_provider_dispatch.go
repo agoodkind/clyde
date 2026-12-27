@@ -128,11 +128,11 @@ func (s *Server) classifyProviderError(
 		return mapped
 	}
 
-	dispatch := s.dispatchFor(resolved.Provider)
+	route, failure := s.lookupResolvedProvider(&resolved, resolvedRequestAlias(&resolved))
 
 	var aerr *adapterError
-	if dispatch.classify != nil {
-		aerr = dispatch.classify(err)
+	if failure == nil {
+		aerr = route.Dispatch.Classify(err)
 	} else {
 		aerr = mapUpstreamForFamily(
 			adapterRouteOpenAI,

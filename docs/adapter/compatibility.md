@@ -20,9 +20,9 @@ the call and its result. A conversation ID alone cannot restore that history.
 Clyde can reuse a temporary conversation when a stable client identifier
 or a verified reply reference identifies the chat. The client still supplies
 the full history. If that history matches the previous exchange exactly,
-Clyde sends only the new user message. For example, after a question and
-answer, the next request includes all three messages. The CLI receives just
-the follow-up question.
+Clyde sends only the new user message. A string and a list of plain text
+parts match when the text is identical, including whitespace. For example,
+`"a b"` matches two text parts containing `"a "` and `"b"`.
 
 Edits, changed instructions or tools, and interrupted turns require a fresh
 conversation. When a model requests a tool, Clyde closes the conversation

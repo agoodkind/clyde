@@ -540,7 +540,7 @@ func TestAnthropicIngressProviderErrorPreservesNativeRateLimitShape(t *testing.T
 func TestAnthropicLineageTrackerAndBuildWire(t *testing.T) {
 	t.Parallel()
 
-	providerReg := adapterprovider.NewRegistry()
+	providerReg := adapterprovider.NewRegistry[dispatchContract]()
 	providerReg.RegisterRoute(
 		anthropic.NewProvider(adapterprovider.Deps{}, anthropic.ProviderOptions{}),
 		providerDispatch{},

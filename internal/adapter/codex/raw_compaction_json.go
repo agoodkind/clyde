@@ -56,7 +56,7 @@ func appendRawCompactionAssistantItem(
 		return item, false, false
 	}
 
-	if identity.Type != "message" || identity.Role != "assistant" {
+	if identity.Type != "message" || identity.Role != string(CompactionRoleAssistant) {
 		return item, false, true
 	}
 

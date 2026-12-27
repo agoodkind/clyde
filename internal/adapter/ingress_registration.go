@@ -53,6 +53,18 @@ func init() {
 	antigravity.RegisterBackendFacet(defaultBackendFacetRegistry)
 }
 
+type dispatchContract interface {
+	adapterprovider.Dispatch
+	DispatchChat(
+		writer http.ResponseWriter,
+		request *http.Request,
+		backend adapterprovider.Provider,
+		requestID string,
+		resolved adapterresolver.ResolvedRequest,
+	)
+	Classify(err error) *adapterError
+}
+
 type providerDispatch struct {
 	chat func(
 		http.ResponseWriter,
@@ -66,6 +78,28 @@ type providerDispatch struct {
 }
 
 func (d providerDispatch) ProviderPath() string { return d.path }
+
+func (d providerDispatch) DispatchChat(
+	writer http.ResponseWriter,
+	request *http.Request,
+	backend adapterprovider.Provider,
+	requestID string,
+	resolved adapterresolver.ResolvedRequest,
+) {
+	d.chat(writer, request, backend, requestID, resolved)
+}
+
+func (d providerDispatch) Classify(err error) *adapterError {
+	return d.classify(err)
+}
+
+type cliDispatch struct {
+	dispatchContract
+}
+
+func (cliDispatch) ProviderPath() string {
+	return string(config.AdapterTransportCLI)
+}
 
 type providerExecution func(
 	context.Context,

@@ -135,8 +135,15 @@ type acpPromptResultMeta struct {
 	Antigravity *acpPromptResultAntigravityMeta `json:"antigravity,omitempty"`
 }
 
+type acpStopReason string
+
+const (
+	acpStopCancelled acpStopReason = "cancelled"
+	acpStopMaxTokens acpStopReason = "max_tokens"
+)
+
 type acpSessionPromptResult struct {
-	StopReason string               `json:"stopReason,omitempty"`
+	StopReason acpStopReason        `json:"stopReason,omitempty"`
 	Usage      *acpTurnUsage        `json:"usage,omitempty"`
 	Meta       *acpPromptResultMeta `json:"_meta,omitempty"`
 }

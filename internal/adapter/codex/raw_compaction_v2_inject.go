@@ -122,7 +122,7 @@ func InjectRawResponsesCompactionV2Recovery(
 			} `json:"content"`
 		}{
 			Type: "message",
-			Role: "assistant",
+			Role: string(CompactionRoleAssistant),
 			Content: []struct {
 				Type string `json:"type"`
 				Text string `json:"text"`

@@ -132,7 +132,7 @@ func rawResponsesCompactionV2CompletePrefixEnd(
 
 	for itemIndex, item := range items {
 		if item.Kind != transcript.CompactedContextItemKindMessage || item.Message == nil ||
-			item.Message.Role != "assistant" {
+			item.Message.Role != string(CompactionRoleAssistant) {
 			continue
 		}
 

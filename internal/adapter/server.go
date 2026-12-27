@@ -96,7 +96,7 @@ type Server struct {
 	httpClient       *http.Client
 	ctxUsage         *contextUsageTracker
 	usageNoticeGate  *adapterruntime.UsageNoticeGate
-	providerRegistry *adapterprovider.Registry
+	providerRegistry *adapterprovider.Registry[dispatchContract]
 	cliGroup         *livetrack.Group
 	cliSupervisor    *clitransport.Supervisor
 
@@ -193,7 +193,7 @@ func New(
 		},
 		ctxUsage:         newContextUsageTracker(),
 		usageNoticeGate:  adapterruntime.NewUsageNoticeGateWithLogger(log),
-		providerRegistry: adapterprovider.NewRegistry(),
+		providerRegistry: adapterprovider.NewRegistry[dispatchContract](),
 		cliGroup:         group,
 		cliSupervisor:    clitransport.NewSupervisor(group, adapterLog),
 
@@ -681,12 +681,12 @@ func (s *Server) registerCodexProvider(
 func (s *Server) registerBackend(
 	ctx context.Context,
 	backend adapterprovider.Provider,
-	dispatch providerDispatch,
+	dispatch dispatchContract,
 ) {
 	transport := config.AdapterTransportUpstream
 	if driver, ok := backend.(clitransport.Driver); ok {
 		transport = config.AdapterTransportCLI
-		dispatch.path = string(transport)
+		dispatch = cliDispatch{dispatchContract: dispatch}
 		s.cliGroup.AddHookBefore(
 			livetrack.PhaseWorkers,
 			"adapter.cli."+driver.ID().String(),

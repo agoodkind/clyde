@@ -11,6 +11,7 @@ import (
 	"goodkind.io/clyde/internal/adapter/openai"
 	"goodkind.io/clyde/internal/adapter/provider"
 	"goodkind.io/clyde/internal/adapter/render"
+	"goodkind.io/clyde/internal/adapter/replay"
 	"goodkind.io/clyde/internal/adapter/resolver"
 )
 
@@ -131,6 +132,68 @@ func TestPredictReusesExactContinuations(t *testing.T) {
 	}
 }
 
+func TestPredictReusesPlainTextAcrossWireShapes(t *testing.T) {
+	t.Parallel()
+
+	var cache Conversations[*testConversation]
+	defer cache.Close(t.Context())
+	req := chatRequest("stable")
+	original := chatPrediction(t, &cache, req)
+	nextTurn(&req)
+	req.OpenAI.Messages[1].Content = json.RawMessage(
+		`[{"type":"output_text","text":"previous answer","annotations":[]}]`,
+	)
+	if chatPrediction(t, &cache, req) != original {
+		t.Fatal("a Responses text part did not match the streamed answer")
+	}
+
+	nextTurn(&req)
+	req.OpenAI.Messages[0].Content = json.RawMessage(`[{"type":"input_text","text":"first"}]`)
+	req.OpenAI.Messages[1].Content = json.RawMessage(`"previous answer"`)
+	req.OpenAI.Messages[2].Content = json.RawMessage(`[{"type":"text","text":"more"}]`)
+	req.OpenAI.Messages[3].Content = json.RawMessage(
+		`[{"type":"text","text":"previous"},{"type":"text","text":" answer"}]`,
+	)
+	if chatPrediction(t, &cache, req) != original {
+		t.Fatal("equivalent text in earlier turns did not preserve the original conversation")
+	}
+}
+
+func TestPredictReusesVerifiedTextReplay(t *testing.T) {
+	t.Parallel()
+
+	var cache Conversations[*testConversation]
+	defer cache.Close(t.Context())
+	req := chatRequest("stable")
+	original := chatPrediction(t, &cache, req)
+	nextTurn(&req)
+
+	const answer = "previous answer"
+	record := replay.Record{VisibleDigest: replay.TextFingerprint(answer)}
+	parts, ok := record.Parts(answer)
+	if !ok || len(parts) != 1 {
+		t.Fatal("could not restore the reply text")
+	}
+
+	req.OpenAI.Messages[1].ReplayParts = parts
+	if chatPrediction(t, &cache, req) != original {
+		t.Fatal("verified replay text broke a string continuation")
+	}
+
+	nextTurn(&req)
+	req.OpenAI.Messages[1].ReplayParts = nil
+	req.OpenAI.Messages[3].Content = json.RawMessage(
+		`[{"type":"output_text","text":"previous answer"}]`,
+	)
+	req.OpenAI.Messages[3].ReplayParts = []render.SyntheticPart{
+		{Kind: render.SyntheticKindText, Body: "previous "},
+		{Kind: render.SyntheticKindText, Body: "answer"},
+	}
+	if chatPrediction(t, &cache, req) != original {
+		t.Fatal("equivalent replay parts broke a continuation with an earlier plain reply")
+	}
+}
+
 func TestPredictDropsEditedHistory(t *testing.T) {
 	t.Parallel()
 
@@ -140,6 +203,62 @@ func TestPredictDropsEditedHistory(t *testing.T) {
 		},
 		"reply": func(req *resolver.ResolvedRequest) {
 			req.OpenAI.Messages[1].Content = json.RawMessage(`"edited"`)
+		},
+		"changed whitespace": func(req *resolver.ResolvedRequest) {
+			req.OpenAI.Messages[1].Content = json.RawMessage(
+				`[{"type":"text","text":"previous"},{"type":"text","text":"answer"}]`,
+			)
+		},
+		"image": func(req *resolver.ResolvedRequest) {
+			req.OpenAI.Messages[1].Content = json.RawMessage(
+				`[{"type":"text","text":"previous answer"},{"type":"image_url","image_url":{"url":"image"}}]`,
+			)
+		},
+		"earlier media": func(req *resolver.ResolvedRequest) {
+			req.OpenAI.Messages[0].Content = json.RawMessage(
+				`[{"type":"text","text":"first"},{"type":"file","file":{"file_id":"file_1"}}]`,
+			)
+		},
+		"tool call": func(req *resolver.ResolvedRequest) {
+			req.OpenAI.Messages[1].ToolCalls = []openai.ToolCall{{ID: "call_1", Type: "function"}}
+		},
+		"reasoning": func(req *resolver.ResolvedRequest) {
+			req.OpenAI.Messages[1].Reasoning = "edited"
+		},
+		"edited replay text": func(req *resolver.ResolvedRequest) {
+			req.OpenAI.Messages[1].ReplayParts = []render.SyntheticPart{
+				{Kind: render.SyntheticKindText, Body: "previous "},
+			}
+		},
+		"replayed reasoning": func(req *resolver.ResolvedRequest) {
+			req.OpenAI.Messages[1].ReplayParts = []render.SyntheticPart{
+				{Kind: render.SyntheticKindText, Body: "previous answer"},
+				{Kind: render.SyntheticReasoning, Body: "edited"},
+			}
+		},
+		"signed replay text": func(req *resolver.ResolvedRequest) {
+			req.OpenAI.Messages[1].ReplayParts = []render.SyntheticPart{
+				{Kind: render.SyntheticKindText, Body: "previous answer", Signature: "extra"},
+			}
+		},
+		"replayed tool data": func(req *resolver.ResolvedRequest) {
+			req.OpenAI.Messages[1].ReplayParts = []render.SyntheticPart{
+				{Kind: render.SyntheticKindText, Body: "previous answer"},
+				{Kind: render.SyntheticToolSignature, Ref: "call_1"},
+			}
+		},
+		"speaker": func(req *resolver.ResolvedRequest) {
+			req.OpenAI.Messages[1].Name = "second assistant"
+		},
+		"annotation": func(req *resolver.ResolvedRequest) {
+			req.OpenAI.Messages[1].Content = json.RawMessage(
+				`[{"type":"output_text","text":"previous answer","annotations":[{"type":"file_path"}]}]`,
+			)
+		},
+		"earlier metadata": func(req *resolver.ResolvedRequest) {
+			req.OpenAI.Messages[0].Content = json.RawMessage(
+				`[{"type":"text","text":"first","metadata":{"source":"edited"}}]`,
+			)
 		},
 		"model":        func(req *resolver.ResolvedRequest) { req.Model = "other" },
 		"effort":       func(req *resolver.ResolvedRequest) { req.Effort = resolver.EffortHigh },

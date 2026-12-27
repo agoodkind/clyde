@@ -128,7 +128,7 @@ func rawCompactionStrictFinalAnswerOutput(output []json.RawMessage) bool {
 			item["role"],
 			&role,
 		) != nil || json.Unmarshal(item["phase"], &phase) != nil ||
-			role != "assistant" ||
+			role != string(CompactionRoleAssistant) ||
 			phase != "final_answer" {
 			return false
 		}

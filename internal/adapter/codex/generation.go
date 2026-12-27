@@ -21,6 +21,13 @@ type cliTurn struct {
 	events *clitransport.Subscription
 }
 
+// Worker identifies the app-server process for this thread.
+//
+// Only that process can accept another turn on the same thread.
+//
+//   - A replacement process starts a new thread.
+func (thread *cliThread) Worker() *cliWorker { return thread.worker }
+
 // Close releases the app-server subscription for an ephemeral thread.
 //
 // Each prediction closes its own event queue independently.

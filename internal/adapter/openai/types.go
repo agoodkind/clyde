@@ -656,14 +656,20 @@ func NormalizeContent(raw json.RawMessage) ([]ContentPart, ContentKind) {
 
 func canonicalizeContentParts(parts []ContentPart) {
 	for index := range parts {
-		switch responsesInputPartType(parts[index].Type) {
-		case "", responsesInputPartText, responsesInputPartInputText, responsesInputPartOutputText:
-			parts[index].Type = string(openAIChatContentPartText)
-		case responsesInputPartInputImage, responsesInputPartImageURL:
-			parts[index].Type = string(openAIChatContentPartImageURL)
-		case responsesInputPartFile:
-			parts[index].Type = chatFilePart
-		}
+		parts[index].Type = canonicalContentPartType(parts[index].Type)
+	}
+}
+
+func canonicalContentPartType(kind string) string {
+	switch responsesInputPartType(kind) {
+	case "", responsesInputPartText, responsesInputPartInputText, responsesInputPartOutputText:
+		return string(openAIChatContentPartText)
+	case responsesInputPartInputImage, responsesInputPartImageURL:
+		return string(openAIChatContentPartImageURL)
+	case responsesInputPartFile:
+		return chatFilePart
+	default:
+		return kind
 	}
 }
 

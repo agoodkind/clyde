@@ -14,16 +14,16 @@ type Dispatch interface {
 }
 
 // Route associates the active backend with its dispatch policy.
-type Route struct {
+type Route[D Dispatch] struct {
 	Provider
 
-	Dispatch Dispatch
+	Dispatch D
 }
 
 // Registry stores one route for each provider identity.
-type Registry struct {
+type Registry[D Dispatch] struct {
 	mu        sync.RWMutex
-	providers map[adapterresolver.ProviderID]Route
+	providers map[adapterresolver.ProviderID]Route[D]
 }
 
 // NewRegistry creates an empty registry.
@@ -32,9 +32,9 @@ type Registry struct {
 //
 // Results:
 //   - registry: the provider routes for one adapter server.
-func NewRegistry() *Registry {
-	return &Registry{
-		providers: make(map[adapterresolver.ProviderID]Route),
+func NewRegistry[D Dispatch]() *Registry[D] {
+	return &Registry[D]{
+		providers: make(map[adapterresolver.ProviderID]Route[D]),
 		mu:        sync.RWMutex{},
 	}
 }
@@ -45,8 +45,8 @@ func NewRegistry() *Registry {
 //
 // Results:
 //   - The next lookup selects the replacement backend.
-func (r *Registry) Register(p Provider) {
-	r.RegisterRoute(p, nil)
+func (r *Registry[D]) Register(p Provider) {
+	r.register(p, nil)
 }
 
 // RegisterRoute binds a provider and its dispatch policy in one operation.
@@ -55,23 +55,8 @@ func (r *Registry) Register(p Provider) {
 //
 // Results:
 //   - The registry uses the provider and policy for subsequent requests.
-func (r *Registry) RegisterRoute(p Provider, dispatch Dispatch) {
-	if p == nil {
-		return
-	}
-
-	id := p.ID()
-	if !id.Valid() {
-		return
-	}
-
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if dispatch == nil {
-		dispatch = r.providers[id].Dispatch
-	}
-
-	r.providers[id] = Route{Provider: p, Dispatch: dispatch}
+func (r *Registry[D]) RegisterRoute(p Provider, dispatch D) {
+	r.register(p, &dispatch)
 }
 
 // Lookup selects an enabled provider by ID.
@@ -81,7 +66,7 @@ func (r *Registry) RegisterRoute(p Provider, dispatch Dispatch) {
 // Results:
 //   - provider: the active backend.
 //   - error: ErrProviderNotRegistered when the provider is unavailable.
-func (r *Registry) Lookup(id adapterresolver.ProviderID) (Provider, error) {
+func (r *Registry[D]) Lookup(id adapterresolver.ProviderID) (Provider, error) {
 	route, err := r.LookupRoute(id)
 
 	return route.Provider, err
@@ -98,12 +83,12 @@ func (r *Registry) Lookup(id adapterresolver.ProviderID) (Provider, error) {
 // Results:
 //   - route: the provider and its dispatch policy.
 //   - error: ErrProviderNotRegistered when the provider is unavailable.
-func (r *Registry) LookupRoute(id adapterresolver.ProviderID) (Route, error) {
+func (r *Registry[D]) LookupRoute(id adapterresolver.ProviderID) (Route[D], error) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	p, ok := r.providers[id]
 	if !ok {
-		return Route{}, ErrProviderNotRegistered
+		return Route[D]{}, ErrProviderNotRegistered
 	}
 
 	return p, nil
@@ -119,7 +104,7 @@ func (r *Registry) LookupRoute(id adapterresolver.ProviderID) (Route, error) {
 //
 // Results:
 //   - ids: the provider identities in unspecified order.
-func (r *Registry) IDs() []adapterresolver.ProviderID {
+func (r *Registry[D]) IDs() []adapterresolver.ProviderID {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 
@@ -137,7 +122,7 @@ func (r *Registry) IDs() []adapterresolver.ProviderID {
 //
 // Example:
 //   - A chat switches providers while the previous provider still has a timer.
-func (r *Registry) ReleaseOtherRoutes(
+func (r *Registry[D]) ReleaseOtherRoutes(
 	ctx context.Context,
 	current adapterresolver.ProviderID,
 	chat string,
@@ -163,4 +148,25 @@ func (r *Registry) ReleaseOtherRoutes(
 	for _, target := range listeners {
 		target.LeaveChat(ctx, chat)
 	}
+}
+
+func (r *Registry[D]) register(p Provider, dispatch *D) {
+	if p == nil {
+		return
+	}
+
+	id := p.ID()
+	if !id.Valid() {
+		return
+	}
+
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	route := r.providers[id]
+	route.Provider = p
+	if dispatch != nil {
+		route.Dispatch = *dispatch
+	}
+
+	r.providers[id] = route
 }

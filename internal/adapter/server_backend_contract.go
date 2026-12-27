@@ -121,47 +121,50 @@ func (s *Server) dispatchResolvedChat(
 		return
 	}
 
-	dispatch, ok := route.Dispatch.(providerDispatch)
-	if !ok || dispatch.chat == nil {
-		s.respondAdapterError(w, r, unsupportedBackendError(&resolvedReq, req.Model))
-		return
-	}
-
-	dispatch.chat(w, r, route.Provider, reqID, resolvedReq)
+	route.Dispatch.DispatchChat(w, r, route.Provider, reqID, resolvedReq)
 }
 
 func (s *Server) lookupResolvedProvider(
 	resolved *adapterresolver.ResolvedRequest,
 	alias string,
-) (adapterprovider.Route, *adapterError) {
+) (adapterprovider.Route[dispatchContract], *adapterError) {
 	lookupID, known := canonicalProviderID(resolved.Provider)
 	if !known {
-		return adapterprovider.Route{}, unsupportedBackendError(resolved, alias)
+		return adapterprovider.Route[dispatchContract]{}, unsupportedBackendError(resolved, alias)
+	}
+
+	if s.providerRegistry == nil {
+		return adapterprovider.Route[dispatchContract]{}, upstreamUnavailableForProvider(
+			lookupID,
+			resolved,
+			alias,
+		)
 	}
 
 	route, lookupErr := s.providerRegistry.LookupRoute(lookupID)
 	if lookupErr != nil || route.Provider == nil || route.Dispatch == nil {
-		return adapterprovider.Route{}, upstreamUnavailableForProvider(lookupID, resolved, alias)
+		return adapterprovider.Route[dispatchContract]{}, upstreamUnavailableForProvider(
+			lookupID,
+			resolved,
+			alias,
+		)
 	}
 
 	return route, nil
 }
 
-func (s *Server) dispatchFor(id adapterresolver.ProviderID) providerDispatch {
-	var dispatch providerDispatch
+func (s *Server) providerPath(id adapterresolver.ProviderID) string {
 	key, known := canonicalProviderID(id)
 	if !known || s.providerRegistry == nil {
-		return dispatch
+		return ""
 	}
 
 	route, err := s.providerRegistry.LookupRoute(key)
-	if err != nil {
-		return dispatch
+	if err != nil || route.Dispatch == nil {
+		return ""
 	}
 
-	dispatch, _ = route.Dispatch.(providerDispatch)
-
-	return dispatch
+	return route.Dispatch.ProviderPath()
 }
 
 // The legacy Claude alias uses the Anthropic registration.
