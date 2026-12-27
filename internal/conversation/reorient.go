@@ -177,6 +177,7 @@ func (idx *Index) renderReorientSnapshot(
 		ExportOptions{
 			Format:       ExportFormatMarkdown,
 			HistoryStart: 0,
+			Roles:        nil,
 			LastN:        0,
 			MaxLines:     0,
 			MaxTokens:    "",

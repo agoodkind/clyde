@@ -23,9 +23,7 @@ import (
 	"goodkind.io/clyde/internal/providerid"
 )
 
-// searchInput is the raw input of the single conversation operation. The
-// optional conversation id positional selects one conversation; the remaining
-// flags decide whether the operation searches, reads, windows, or browses.
+// searchInput selects a message search, context window, or metadata listing.
 type searchInput struct {
 	Query           string
 	Backend         string
@@ -64,9 +62,6 @@ const (
 	// searchModeReadWindow reads a context window around a message index. Query
 	// is empty, conversation and a non-negative around are set.
 	searchModeReadWindow
-	// searchModeReadConversation prints a whole conversation transcript. Query
-	// is empty, conversation is set, around is negative.
-	searchModeReadConversation
 	// searchModeBrowse lists conversation metadata. Query and conversation are
 	// both empty.
 	searchModeBrowse
@@ -138,9 +133,11 @@ func ConversationGroup() *Group {
 
 // conversationGroup is the terminal parent for conversation operations.
 var conversationGroup = &Group{
-	Use:     cli.ConversationGroupName,
-	Short:   "Inspect " + ConversationProviderList() + " conversations",
-	Long:    "Inspect indexed " + ConversationProviderList() + " conversations: search across or within conversations, read a transcript or a context window, browse metadata, inspect static conversation info, rebuild recovery context, and export transcripts. Clyde reads provider-owned artifacts and never mutates them.",
+	Use:   cli.ConversationGroupName,
+	Short: "Inspect " + ConversationProviderList() + " conversations",
+	Long: "Inspect indexed " + ConversationProviderList() + " conversations: search across or within " +
+		"conversations, read a context window, browse metadata, inspect static conversation info, " +
+		"rebuild recovery context, and export transcripts. Clyde reads provider-owned artifacts and never mutates them.",
 	Example: cli.ConversationBrowseCommand() + " --query \"auth timeout\"\n" + cli.ConversationBrowseCommand() + " zed:1a2b3c --around 42\nclyde conversation export zed:1a2b3c --only chat --stdout",
 	Parent:  nil,
 }
@@ -200,13 +197,6 @@ func conversationInfoOp() Operation[conversationInfoInput, conversationInfoPaylo
 	}
 }
 
-// searchOp is the single conversation read-and-search operation. It renders to
-// the terminal command `clyde conversation search` and the MCP tool
-// `clyde_search`. Every input is an optional flag, and Run dispatches on the
-// prepared mode: query alone searches the corpus, query plus conversation scopes
-// the search to one conversation, conversation alone reads it (a context window
-// when around is set, otherwise the whole transcript), and neither browses
-// metadata.
 func searchParams() []Param[searchInput] {
 	return []Param[searchInput]{
 		StringParam(
@@ -341,7 +331,12 @@ func searchOp() Operation[searchInput, searchPayload] {
 		Surfaces:   SurfaceSet{CLI: true, MCP: true},
 		outputKind: resultKindValue,
 		Short:      "Search, read, or browse " + ConversationProviderList() + " conversations through the daemon.",
-		Long:       "One daemon-backed operation over indexed " + ConversationProviderList() + " conversations. Set --query to search the corpus, or pass CONVERSATION_ID plus --query to search within one conversation. Pass CONVERSATION_ID without --query to read a whole transcript, or add --around to read a context window. Set neither --query nor CONVERSATION_ID to browse conversation metadata.",
+		Long: "One daemon-backed operation over indexed " + ConversationProviderList() + " conversations. " +
+			"Set --query to search the corpus, or pass " +
+			"CONVERSATION_ID plus --query to search within one conversation. " +
+			"Pass CONVERSATION_ID with --around to read a context window. " +
+			"Use clyde conversation export or clyde_export_transcript for transcripts. " +
+			"Set neither --query nor CONVERSATION_ID to browse conversation metadata.",
 		Examples: []string{
 			browseCommand + " --query \"auth timeout\" --limit 10",
 			browseCommand + " --query \"auth timeout\" --after 2026-05-01 --before 2026-05-21",
@@ -352,7 +347,7 @@ func searchOp() Operation[searchInput, searchPayload] {
 		Args: []Arg[searchInput]{
 			OptionalPositionalArg(
 				"conversation_id",
-				"Conversation id, native id, title, or artifact path to scope or read.",
+				"Conversation id, native id, title, or artifact path. Requires query or around.",
 				func(in *searchInput, v string) { in.ConversationID = v },
 			),
 		},
@@ -504,6 +499,13 @@ func searchBackendListTransform(
 	}
 }
 
+var errSearchNeedsQueryOrWindow = errors.New(
+	"a conversation ID requires query or around. " +
+		"For chat history, run clyde conversation export CONVERSATION_ID --only chat --full-history " +
+		"or call clyde_export_transcript with only=[\"chat\"] and full_history=true. " +
+		"Use roles to filter messages and last_n to limit matches",
+)
+
 // prepareSearch parses and validates the raw input into the single payload,
 // choosing the behavior from which inputs are set. It rejects an around read
 // without a conversation to center on.
@@ -563,44 +565,11 @@ func prepareSearch(in searchInput) (searchPayload, error) {
 			LoadRules:    strings.TrimSpace(in.LoadRules),
 		}, nil
 	case conversation != "":
-		mode := searchModeReadConversation
-		if in.Around >= 0 {
-			mode = searchModeReadWindow
+		if in.Around < 0 {
+			return searchPayload{}, errSearchNeedsQueryOrWindow
 		}
 
-		return searchPayload{
-			Mode: mode,
-			SearchOpts: conv.SearchConversationsOptions{
-				Query:                "",
-				Backend:              "",
-				Limit:                0,
-				Offset:               0,
-				Provider:             providerid.ProviderUnspecified,
-				WorkspaceRoot:        "",
-				IncludeArchived:      false,
-				Roles:                nil,
-				FromUnix:             nil,
-				UntilUnix:            nil,
-				MinScore:             0,
-				PerConversationLimit: 0,
-				ConversationID:       "",
-				ContextWindow:        0,
-				Cursor:               "",
-			},
-			ListOpts: conv.ListOptions{
-				Limit:           0,
-				Offset:          0,
-				Provider:        providerid.ProviderUnspecified,
-				WorkspaceRoot:   "",
-				Query:           "",
-				IncludeArchived: false,
-				All:             false,
-			},
-			Conversation: conversation,
-			Around:       in.Around,
-			Window:       in.Window,
-			LoadRules:    strings.TrimSpace(in.LoadRules),
-		}, nil
+		return contextWindowPayload(in, conversation), nil
 	default:
 		opts, err := listOptionsFromInput(in)
 		if err != nil {
@@ -632,6 +601,42 @@ func prepareSearch(in searchInput) (searchPayload, error) {
 			Window:       in.Window,
 			LoadRules:    strings.TrimSpace(in.LoadRules),
 		}, nil
+	}
+}
+
+func contextWindowPayload(in searchInput, conversation string) searchPayload {
+	return searchPayload{
+		Mode: searchModeReadWindow,
+		SearchOpts: conv.SearchConversationsOptions{
+			Query:                "",
+			Backend:              "",
+			Limit:                0,
+			Offset:               0,
+			Provider:             providerid.ProviderUnspecified,
+			WorkspaceRoot:        "",
+			IncludeArchived:      false,
+			Roles:                nil,
+			FromUnix:             nil,
+			UntilUnix:            nil,
+			MinScore:             0,
+			PerConversationLimit: 0,
+			ConversationID:       "",
+			ContextWindow:        0,
+			Cursor:               "",
+		},
+		ListOpts: conv.ListOptions{
+			Limit:           0,
+			Offset:          0,
+			Provider:        providerid.ProviderUnspecified,
+			WorkspaceRoot:   "",
+			Query:           "",
+			IncludeArchived: false,
+			All:             false,
+		},
+		Conversation: conversation,
+		Around:       in.Around,
+		Window:       in.Window,
+		LoadRules:    strings.TrimSpace(in.LoadRules),
 	}
 }
 
@@ -668,20 +673,6 @@ func runSearchResult(ctx context.Context, p searchPayload) (Result, error) {
 				MessageIndex:   p.Around,
 				Before:         p.Window,
 				After:          p.Window,
-				Text:           text,
-			},
-			Text: text,
-		}, nil
-	case searchModeReadConversation:
-		text, err := daemon.GetConversation(ctx, p.Conversation, 0)
-		if err != nil {
-			return nil, logOperationError(ctx, "get conversation", err)
-		}
-
-		return valueResult{
-			Payload: getConversationOutput{
-				ConversationID: p.Conversation,
-				LastN:          0,
 				Text:           text,
 			},
 			Text: text,
@@ -742,7 +733,7 @@ func searchConversationsOptionsFromInput(in searchInput) (conv.SearchConversatio
 		Provider:             provider,
 		WorkspaceRoot:        cleanWorkspaceRoot(in.WorkspaceRoot),
 		IncludeArchived:      in.IncludeArchived,
-		Roles:                splitRoles(in.Roles),
+		Roles:                conv.SplitRoles(in.Roles),
 		FromUnix:             fromUnix,
 		UntilUnix:            untilUnix,
 		MinScore:             in.MinScore,
@@ -751,25 +742,6 @@ func searchConversationsOptionsFromInput(in searchInput) (conv.SearchConversatio
 		ContextWindow:        in.Window,
 		Cursor:               strings.TrimSpace(in.Cursor),
 	}, nil
-}
-
-// splitRoles parses the comma-separated roles flag into the role set, dropping
-// empty entries.
-func splitRoles(raw string) []string {
-	if strings.TrimSpace(raw) == "" {
-		return nil
-	}
-
-	parts := strings.Split(raw, ",")
-
-	roles := make([]string, 0, len(parts))
-	for _, part := range parts {
-		if trimmed := strings.TrimSpace(part); trimmed != "" {
-			roles = append(roles, trimmed)
-		}
-	}
-
-	return roles
 }
 
 // timeBoundLayouts are the accepted spellings for the after and until flags.

@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"slices"
 	"strings"
 
 	"github.com/spf13/pflag"
@@ -197,9 +198,13 @@ func Declarations() []Declaration {
 			"Export all compaction segments. Equivalent to --include-compactions all.",
 			false,
 		),
+		stringDeclaration(
+			"roles",
+			"Keep messages from these comma-separated roles, such as user or assistant.",
+		),
 		intDeclaration(
 			"last_n",
-			"Keep only the last N visible messages after compaction segment selection.",
+			"Keep the last N visible messages that match the selected segments and roles.",
 		),
 		intDeclaration(
 			"max_lines",
@@ -221,6 +226,9 @@ func Declarations() []Declaration {
 		),
 	}
 
+	selectors := conversation.ContentKindSelectorValues()
+	declarations = slices.Grow(declarations, len(whitespaceShortcutModes)+len(selectors))
+
 	for _, mode := range whitespaceShortcutModes {
 		declarations = append(
 			declarations,
@@ -228,7 +236,7 @@ func Declarations() []Declaration {
 		)
 	}
 
-	for _, selector := range conversation.ContentKindSelectorValues() {
+	for _, selector := range selectors {
 		declarations = append(
 			declarations,
 			boolDeclaration(selector, contentShortcutDescription(selector), true),
@@ -357,6 +365,7 @@ func resolve(stored values) (conversation.ExportOptions, error) {
 	options := conversation.ExportOptions{
 		Format:       conversation.ExportFormat(stored.stringValue("format")),
 		HistoryStart: stored.intValue("history_start"),
+		Roles:        conversation.SplitRoles(stored.stringValue("roles")),
 		LastN:        stored.intValue("last_n"),
 		MaxLines:     stored.intValue("max_lines"),
 		MaxTokens:    stored.stringValue("max_tokens"),

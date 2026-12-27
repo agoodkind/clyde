@@ -171,6 +171,10 @@ func exportBinds() map[string]exportBind {
 			func(in *exportInput, v bool) { in.Options.Compaction.FullHistory = v },
 			func(o conv.ExportOptions) string { return readBool(o.Compaction.FullHistory) },
 		),
+		"roles": stringBind(
+			func(in *exportInput, v string) { in.Options.Roles = conv.SplitRoles(v) },
+			func(o conv.ExportOptions) string { return strings.Join(o.Roles, ", ") },
+		),
 		"last_n": intBind(
 			func(in *exportInput, v int) { in.Options.LastN = v },
 			func(o conv.ExportOptions) string { return readInt(o.LastN) },
@@ -301,6 +305,7 @@ func exportTranscriptOp() Operation[exportInput, exportPayload] {
 		Short:      "Export a conversation transcript.",
 		Long:       "Export one conversation transcript in the chosen format. Terminal export reads local artifacts and does not require the daemon. MCP export uses the daemon. Name the content kinds with --only or the per-type shortcut flags; export selects nothing by default. By default, export includes compaction segment 0, which is the latest compaction summary through the latest message. Use --include-compactions all or --full-history to export every segment. On the terminal, with no destination and no --copy, export writes the default artifact file; pass --output PATH to write a file, or --stdout or --output - to write the export body to stdout. The global --copy flag copies the body to the clipboard and, on its own, replaces the default file write, so --copy alone copies without writing a file; combine --copy with --output to also write a file. Clipboard copy matches the selected format, is macOS only for now, and errors on other platforms. MCP returns inline exports up to 32768 bytes, including when output is omitted or set to -. For larger inline exports, the server writes the complete body to a private temporary file and returns its absolute path and byte count. An explicit absolute output path receives the complete body, and the result returns only the path and byte count.",
 		Examples: []string{
+			"clyde conversation export claude:1a2b3c --only chat --roles user --last-n 10 --full-history --stdout",
 			"clyde conversation export claude:1a2b3c --only chat,thinking,tool_calls --output transcript.md",
 			"clyde conversation export claude:1a2b3c --only chat --include-compactions 0 --stdout",
 			"clyde conversation export claude:1a2b3c --only chat --include-compactions 0..2 --last-n 20 --stdout",
@@ -396,6 +401,7 @@ func newExportInput() exportInput {
 		Options: conv.ExportOptions{
 			Format:       conv.ExportFormatMarkdown,
 			HistoryStart: 0,
+			Roles:        nil,
 			LastN:        0,
 			MaxLines:     0,
 			MaxTokens:    "",
@@ -658,6 +664,7 @@ func exportTailOp() Operation[exportTailInput, exportTailPayload] {
 				Options: conv.ExportOptions{
 					Format:       conv.ExportFormatMarkdown,
 					HistoryStart: 0,
+					Roles:        nil,
 					LastN:        in.LastN,
 					MaxLines:     0,
 					MaxTokens:    "",

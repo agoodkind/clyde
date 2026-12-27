@@ -187,6 +187,7 @@ func (s *controlServer) StreamExportTranscript(
 	options := conversation.ExportOptions{
 		Format:       conversation.ExportFormat(req.GetFormat()),
 		HistoryStart: int(req.GetHistoryStart()),
+		Roles:        req.GetRoles(),
 		LastN:        int(req.GetLastN()),
 		MaxLines:     int(req.GetMaxLines()),
 		MaxTokens:    req.GetMaxTokens(),
@@ -225,7 +226,7 @@ func (s *controlServer) StreamExportTranscript(
 
 	result.Summary = &summary
 
-	return streamExportChunks(stream, s.index, result)
+	return streamExportChunks(stream, s.index, result, len(options.Roles) > 0)
 }
 
 // Names of the environment variables holding the provider count-API keys, plus
@@ -724,6 +725,7 @@ func newExportChunk(body []byte) *clydev1.ExportChunk {
 		OriginalBytes:  0,
 		OriginalTokens: 0,
 		Summary:        nil,
+		RolesFiltered:  false,
 	}
 }
 
@@ -748,6 +750,7 @@ func streamExportChunks(
 	stream grpc.ServerStreamingServer[clydev1.ExportChunk],
 	index *conversation.Index,
 	result ExportResult,
+	rolesFiltered bool,
 ) error {
 	body := result.Body
 	chunks := []*clydev1.ExportChunk{}
@@ -757,11 +760,12 @@ func streamExportChunks(
 		chunks = append(chunks, newExportChunk(body[offset:end]))
 	}
 
-	if result.Tokens != nil || result.Truncated || result.Summary != nil {
+	if result.Tokens != nil || result.Truncated || result.Summary != nil || rolesFiltered {
 		if len(chunks) == 0 {
 			chunks = append(chunks, newExportChunk(nil))
 		}
 
+		chunks[0].RolesFiltered = rolesFiltered
 		last := chunks[len(chunks)-1]
 		setExportChunkStats(last, result)
 		if result.Summary != nil {

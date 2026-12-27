@@ -17,12 +17,6 @@ type listConversationsOutput struct {
 	Conversations []conv.Record `json:"conversations"`
 }
 
-type getConversationOutput struct {
-	ConversationID string `json:"conversation_id"`
-	LastN          int    `json:"last_n,omitempty"`
-	Text           string `json:"text"`
-}
-
 type getContextOutput struct {
 	ConversationID string `json:"conversation_id"`
 	Timestamp      string `json:"timestamp,omitempty"`
@@ -145,7 +139,6 @@ type installHooksFileOutput struct {
 }
 
 func (listConversationsOutput) isClispecStructuredPayload()   {}
-func (getConversationOutput) isClispecStructuredPayload()     {}
 func (getContextOutput) isClispecStructuredPayload()          {}
 func (conversationInfoOutput) isClispecStructuredPayload()    {}
 func (searchConversationsOutput) isClispecStructuredPayload() {}

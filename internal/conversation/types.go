@@ -201,7 +201,9 @@ type CompactionExportOptions struct {
 type ExportOptions struct {
 	Format       ExportFormat
 	HistoryStart int
-	LastN        int
+	// Roles restricts visible messages before LastN counts them.
+	Roles []string
+	LastN int
 	// MaxLines keeps only the last N rendered lines. Zero leaves the output
 	// uncapped. It runs after whitespace compression so the cap counts real
 	// content lines.

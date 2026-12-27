@@ -240,26 +240,38 @@ func TestStreamExportTranscriptReportsSummary(t *testing.T) {
 	for _, scenario := range []struct {
 		name             string
 		includeChat      bool
+		roles            []string
 		selectedMessages int
 	}{
 		{name: "empty body", includeChat: false, selectedMessages: 0},
 		{name: "chat export", includeChat: true, selectedMessages: 1},
+		{
+			name:             "only assistant",
+			includeChat:      true,
+			roles:            []string{"assistant"},
+			selectedMessages: 0,
+		},
+		{name: "only user", includeChat: true, roles: []string{"user"}, selectedMessages: 1},
 	} {
 		t.Run(
 			scenario.name,
 			func(t *testing.T) {
 				stream := newRecordingExportStream()
-				req := &clydev1.ExportTranscriptRequest{
-					ConversationId: conversationID,
-					Format:         string(conversation.ExportFormatPlainText),
-					IncludeChat:    scenario.includeChat,
+				options := conversation.ExportOptions{
+					Format: conversation.ExportFormatPlainText,
+					Roles:  scenario.roles,
 				}
+				if scenario.includeChat {
+					options.Content = conversation.NewContentKindSet(conversation.ContentKindChat)
+				}
+
+				req := exportTranscriptRequest(conversationID, options)
 				if err := server.StreamExportTranscript(req, stream); err != nil {
 					t.Fatalf("export through the daemon: %v", err)
 				}
 
 				client := &replayExportClient{frames: stream.frames}
-				result, err := reassembleExportChunks(context.Background(), client)
+				result, err := reassembleExportChunks(t.Context(), client, len(scenario.roles) > 0)
 				if err != nil {
 					t.Fatalf("receive daemon export: %v", err)
 				}
@@ -271,12 +283,26 @@ func TestStreamExportTranscriptReportsSummary(t *testing.T) {
 					t.Fatalf("daemon export summary = %+v", summary)
 				}
 
-				if strings.Contains(string(result.Body), marker) != scenario.includeChat ||
-					(len(result.Body) == 0) == scenario.includeChat {
+				wantChat := scenario.selectedMessages > 0
+				if strings.Contains(string(result.Body), marker) != wantChat ||
+					(len(result.Body) == 0) == wantChat {
 					t.Fatalf("unexpected daemon export body: %q", result.Body)
 				}
 			},
 		)
+	}
+}
+
+func TestRoleFilteredExportRejectsOlderDaemon(t *testing.T) {
+	client := &replayExportClient{
+		frames: []*clydev1.ExportChunk{
+			{Body: []byte("unfiltered transcript")},
+		},
+	}
+	result, err := reassembleExportChunks(t.Context(), client, true)
+	if err == nil || !strings.Contains(err.Error(), "update the Clyde daemon") ||
+		len(result.Body) != 0 {
+		t.Fatalf("older daemon returned %d bytes and error %v", len(result.Body), err)
 	}
 }
 
@@ -298,7 +324,7 @@ func TestStreamExportChunksRoundTrips(t *testing.T) {
 				t.Parallel()
 				server := newRecordingExportStream()
 				exported := ExportResult{Body: body, Tokens: nil, Truncated: false}
-				if err := streamExportChunks(server, nil, exported); err != nil {
+				if err := streamExportChunks(server, nil, exported, false); err != nil {
 					t.Fatalf("streamExportChunks: %v", err)
 				}
 
@@ -308,7 +334,7 @@ func TestStreamExportChunksRoundTrips(t *testing.T) {
 					frames:                server.frames,
 					cursor:                0,
 				}
-				got, err := reassembleExportChunks(context.Background(), client)
+				got, err := reassembleExportChunks(context.Background(), client, false)
 				if err != nil {
 					t.Fatalf("reassembleExportChunks: %v", err)
 				}
@@ -330,12 +356,12 @@ func TestStreamExportChunksRoundTripsExactTokens(t *testing.T) {
 	for _, body := range [][]byte{{}, repeatByte(0x06, controlStreamChunkBytes*2+5)} {
 		server := newRecordingExportStream()
 		exported := ExportResult{Body: body, Tokens: tokens, Truncated: true, Original: original}
-		if err := streamExportChunks(server, nil, exported); err != nil {
+		if err := streamExportChunks(server, nil, exported, true); err != nil {
 			t.Fatalf("streamExportChunks: %v", err)
 		}
 
 		client := &replayExportClient{ServerStreamingClient: nil, frames: server.frames, cursor: 0}
-		got, err := reassembleExportChunks(context.Background(), client)
+		got, err := reassembleExportChunks(context.Background(), client, true)
 		if err != nil {
 			t.Fatalf("reassembleExportChunks: %v", err)
 		}

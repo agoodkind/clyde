@@ -628,7 +628,7 @@ func ExportTranscript(
 		return empty, daemonRPCError(rpcCtx, "export transcript", err)
 	}
 
-	result, err := reassembleExportChunks(rpcCtx, stream)
+	result, err := reassembleExportChunks(rpcCtx, stream, len(options.Roles) > 0)
 	if err != nil {
 		return empty, daemonRPCError(rpcCtx, "export transcript", err)
 	}
@@ -671,16 +671,27 @@ func reassembleConversationChunks(
 	}
 }
 
+var errExportRolesUnsupported = errors.New("update the Clyde daemon to export by role")
+
 // reassembleExportChunks reads an ExportChunk stream to completion and returns
 // the concatenated body bytes.
 func reassembleExportChunks(
 	ctx context.Context,
 	stream grpc.ServerStreamingClient[clydev1.ExportChunk],
+	requireRoleFilter bool,
 ) (ExportResult, error) {
 	result := ExportResult{Body: nil, Tokens: nil, Truncated: false, Original: nil, Summary: nil}
 
 	for {
 		chunk, err := stream.Recv()
+		// Older daemons ignore the roles field. Reject their first reply before
+		// collecting any unfiltered text, including an empty export.
+		if requireRoleFilter && (err == nil || errors.Is(err, io.EOF)) &&
+			!chunk.GetRolesFiltered() {
+			return result, errExportRolesUnsupported
+		}
+
+		requireRoleFilter = false
 		if errors.Is(err, io.EOF) {
 			return result, nil
 		}
@@ -757,6 +768,7 @@ func exportTranscriptRequest(
 		Format:                 string(options.Format),
 		Whitespace:             string(options.Whitespace),
 		HistoryStart:           int64(options.HistoryStart),
+		Roles:                  options.Roles,
 		LastN:                  int64(options.LastN),
 		MaxLines:               int64(options.MaxLines),
 		MaxTokens:              options.MaxTokens,
