@@ -177,6 +177,20 @@ func (c *Client) checkMessagesWireParity(
 	CheckWireParity(ctx, req.Model, headers, body, flavor, stripFlags)
 }
 
+func (c *Client) retryMessages(
+	ctx context.Context,
+	req Request,
+	body []byte,
+	flavor WireFlavor,
+	resp *http.Response,
+	httpReq *http.Request,
+	postStarted time.Time,
+) (*http.Response, time.Time) {
+	resp, postStarted = c.retryWithOtherLogin(ctx, req, body, flavor, resp, postStarted)
+
+	return c.retryWithoutRejectedBeta(ctx, req, body, flavor, resp, httpReq, postStarted)
+}
+
 func (c *Client) retryWithoutRejectedBeta(
 	ctx context.Context,
 	req Request,

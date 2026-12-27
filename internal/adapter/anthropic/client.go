@@ -568,10 +568,7 @@ func (c *Client) do(ctx context.Context, req Request) (*http.Response, error) {
 		return nil, postFailedError(ctx, req.Model, len(body), postStarted, err)
 	}
 
-	resp, postStarted = c.retryWithOtherLogin(ctx, req, body, flavor, resp, postStarted)
-	resp, postStarted = c.retryWithoutRejectedBeta(
-		ctx, req, body, flavor, resp, httpReq, postStarted,
-	)
+	resp, postStarted = c.retryMessages(ctx, req, body, flavor, resp, httpReq, postStarted)
 
 	base := responseEvent{
 		Subcomponent:  "anthropic",
