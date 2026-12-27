@@ -12,11 +12,11 @@ import (
 
 // RecordStreamedJSON records a decoded upload.
 //
-// Scan for credentials beyond the stored prefix before redacting a reply.
+// When body redaction applies, scan beyond the stored prefix for credentials.
 //
 // Capture layout:
 //   - Request: original or redacted JSON up to the storage limit.
-//   - Response: redacted content with request credentials removed.
+//   - Response: original or redacted content.
 func (s *Store) RecordStreamedJSON(
 	corr correlation.Context,
 	exchange Exchange,
@@ -34,9 +34,21 @@ func (s *Store) RecordStreamedJSON(
 	headers.Del("Content-Length")
 	exchange.RequestHeaders, _ = RedactHTTP(headers, nil)
 	prefix := NewCappedBuffer(s.cfg.MaxBodyBytes)
-	scan := scanJSONCapture(io.TeeReader(file, prefix), headers)
-	exchange.RequestBody = scan.body(prefix, headers, raw)
-	exchange.ResponseHeaders, exchange.ResponseBody = RedactHTTPWithSensitiveValuesStatus(
+	var scan captureScan
+	if s.cfg.RedactionDisabled {
+		if _, err := io.Copy(prefix, file); err != nil {
+			slog.Warn("capture.request_read_failed", "request_id", corr.RequestID, "err", err)
+
+			return
+		}
+
+		exchange.RequestBody = prefix.Bytes()
+	} else {
+		scan = scanJSONCapture(io.TeeReader(file, prefix), headers)
+		exchange.RequestBody = scan.body(prefix, headers, raw)
+	}
+
+	exchange.ResponseHeaders, exchange.ResponseBody = s.RedactHTTPWithSensitiveValuesStatus(
 		exchange.ResponseHeaders,
 		exchange.ResponseBody,
 		scan.values,

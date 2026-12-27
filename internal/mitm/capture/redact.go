@@ -61,6 +61,46 @@ func RedactHTTP(headers http.Header, body []byte) (http.Header, []byte) {
 	return redactHTTP(headers, body, nil, true)
 }
 
+// RedactHTTP prepares a copy of an adapter request for SQLite.
+//
+// The store always removes credential headers. The local capture setting
+// controls whether the store also scans the body.
+//
+// Results:
+//   - Headers without authentication or account fields.
+//   - The body copy for storage.
+func (s *Store) RedactHTTP(headers http.Header, body []byte) (http.Header, []byte) {
+	return s.RedactHTTPWithSensitiveValuesStatus(headers, body, nil, true)
+}
+
+// RedactHTTPWithSensitiveValuesStatus prepares an adapter response for SQLite.
+//
+// With body redaction enabled, incomplete credential collection causes
+// the store to replace the whole body with a marker.
+//
+// Results:
+//   - Headers without authentication or account fields.
+//   - The body copy for storage.
+func (s *Store) RedactHTTPWithSensitiveValuesStatus(
+	headers http.Header,
+	body []byte,
+	additionalValues []string,
+	additionalValuesComplete bool,
+) (http.Header, []byte) {
+	if s != nil && s.cfg.RedactionDisabled {
+		clean, _ := RedactHTTP(headers, nil)
+
+		return clean, bytes.Clone(body)
+	}
+
+	return RedactHTTPWithSensitiveValuesStatus(
+		headers,
+		body,
+		additionalValues,
+		additionalValuesComplete,
+	)
+}
+
 // SensitiveHTTPHeaderValuesWithStatus also reports whether every distinct
 // credential value fit within the collection bound.
 func SensitiveHTTPHeaderValuesWithStatus(headers http.Header) ([]string, bool) {

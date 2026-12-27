@@ -27,7 +27,7 @@ func TestOneOffReportsReadableExchangesAcrossHours(t *testing.T) {
 		clock.set(testCaptureHour.Add(time.Hour))
 	}
 
-	store, err := OpenOneOff(t.Context(), dir, DefaultMaxBodyBytes, nil, committed)
+	store, err := OpenOneOff(t.Context(), Config{Dir: dir}, nil, committed)
 	if err != nil {
 		t.Fatal(err)
 	}

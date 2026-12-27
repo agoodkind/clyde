@@ -9,11 +9,14 @@ Capture settings:
 | Setting | Default | Behavior |
 |---|---|---|
 | `record_until` | Empty | Enables full exchange recording until this RFC3339 timestamp. An empty or expired value disables recording. |
+| `redact` | `true` | Set this to `false` to save adapter request and response bodies without masking sensitive text. Adapter capture still removes credential headers. |
 | `retention_max_age` | `168h` | Zero disables age retention. |
 | `retention_max_bytes` | `5000000000` | Limits the combined database, WAL, and SHM file sizes. Zero disables size retention. |
 | `retention_interval` | `1s` | Controls the maintenance interval. |
 
 The recording deadline applies to MITM HTTP and websocket exchanges, adapter egress, and optional adapter ingress. The store checks the deadline when an exchange completes. An exchange that completes after expiration does not persist. Reloading preserves the absolute deadline. Disabled recording does not disable proxying, injection hooks, baseline learning, or retention of existing captures.
+
+The redaction setting applies to new adapter captures in the daemon and one-off listeners. It does not change proxy traffic or existing records. Raw bodies can include private messages, tool output, and credentials. Recording deadlines and size limits still apply.
 
 At least one retention limit must stay enabled. Limits cannot be negative, and the maintenance interval must be positive. Capture retention preserves drift shapes and current baselines.
 

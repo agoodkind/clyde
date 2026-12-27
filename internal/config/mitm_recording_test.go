@@ -86,3 +86,44 @@ func TestCaptureRecordingLoad(t *testing.T) {
 		)
 	}
 }
+
+func TestCaptureStoreRedactionLoad(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		settings string
+		want     bool
+	}{
+		{name: "default", settings: "", want: true},
+		{name: "explicit true", settings: "redact = true\n", want: true},
+		{name: "explicit false", settings: "redact = false\n", want: false},
+	} {
+		t.Run(
+			tc.name,
+			func(t *testing.T) {
+				directory := t.TempDir()
+				t.Setenv("XDG_CONFIG_HOME", directory)
+				configDirectory := filepath.Join(directory, "clyde")
+				if err := os.MkdirAll(configDirectory, 0o700); err != nil {
+					t.Fatal(err)
+				}
+
+				if err := os.WriteFile(
+					filepath.Join(configDirectory, "config.toml"),
+					[]byte("[mitm.capture_store]\n"+tc.settings),
+					0o600,
+				); err != nil {
+					t.Fatal(err)
+				}
+
+				cfg, err := config.LoadGlobalOrDefault()
+				if err != nil {
+					t.Fatal(err)
+				}
+
+				if got := cfg.MITM.CaptureStore.RedactionEnabled(); got != tc.want {
+					t.Fatalf("RedactionEnabled() = %t, want %t", got, tc.want)
+				}
+			},
+		)
+	}
+}

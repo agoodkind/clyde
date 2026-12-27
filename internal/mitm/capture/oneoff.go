@@ -40,21 +40,16 @@ func (r Record) summary(id int64) Summary {
 //	<dir>/capture.db
 func OpenOneOff(
 	ctx context.Context,
-	dir string,
-	maxBodyBytes int,
+	cfg Config,
 	log *slog.Logger,
 	committed func(Summary),
 ) (*Store, error) {
-	var cfg Config
-	cfg.Dir = dir
-	cfg.MaxBodyBytes = maxBodyBytes
-
 	store, err := Open(ctx, cfg, log)
 	if err != nil {
 		return nil, err
 	}
 
-	store.fixedPath = filepath.Join(dir, "capture.db")
+	store.fixedPath = filepath.Join(cfg.Dir, "capture.db")
 	store.committed = committed
 
 	return store, nil

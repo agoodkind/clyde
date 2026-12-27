@@ -59,7 +59,7 @@ func captureCodeAssist(
 	captureHeaders := request.Header.Clone()
 	contentEncoding := strings.TrimSpace(captureHeaders.Get(outboundContentEncoding))
 	captureHeaders.Del(outboundContentEncoding)
-	requestHeaders, cleanRequestBody := capture.RedactHTTP(captureHeaders, requestBody)
+	requestHeaders, cleanRequestBody := store.RedactHTTP(captureHeaders, requestBody)
 	if contentEncoding != "" {
 		requestHeaders.Set(outboundContentEncoding, contentEncoding)
 	}
@@ -74,7 +74,7 @@ func captureCodeAssist(
 				return
 			}
 
-			responseHeaders, responseBody := capture.RedactHTTPWithSensitiveValuesStatus(
+			responseHeaders, responseBody := store.RedactHTTPWithSensitiveValuesStatus(
 				response.Header,
 				sink.Bytes(),
 				requestValues,

@@ -873,3 +873,31 @@ func TestRedactHTTPNormalizesSensitiveAssignmentNames(t *testing.T) {
 		)
 	}
 }
+
+func TestStoreRedactionToggle(t *testing.T) {
+	headers := http.Header{"Authorization": {"Bearer fixture"}}
+	body := []byte(`{"text":"id-token: write"}`)
+
+	for _, disabled := range []bool{false, true} {
+		store := &Store{cfg: Config{RedactionDisabled: disabled}}
+		want := redactedValue
+		if disabled {
+			want = string(body)
+		}
+
+		requestHeaders, requestBody := store.RedactHTTP(headers, body)
+		responseHeaders, responseBody := store.RedactHTTPWithSensitiveValuesStatus(
+			headers,
+			body,
+			nil,
+			false,
+		)
+		if requestHeaders.Get("Authorization") != "" || responseHeaders.Get("Authorization") != "" {
+			t.Fatal("capture retained a credential header")
+		}
+
+		if string(requestBody) != want || string(responseBody) != want {
+			t.Fatalf("unexpected body redaction with RedactionDisabled=%t", disabled)
+		}
+	}
+}
