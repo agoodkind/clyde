@@ -239,16 +239,3 @@ func usageFromACP(raw *acpTurnUsage) adapteropenai.Usage {
 
 	return usage
 }
-
-func finishReasonFromACP(stopReason string, toolCallCount int) string {
-	if toolCallCount > 0 {
-		return "tool_calls"
-	}
-
-	switch strings.ToLower(strings.TrimSpace(stopReason)) {
-	case "max_tokens":
-		return "length"
-	default:
-		return "stop"
-	}
-}

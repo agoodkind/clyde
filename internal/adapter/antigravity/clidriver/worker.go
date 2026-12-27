@@ -70,6 +70,20 @@ func (w *agyWorker) Close() error {
 	return err
 }
 
+func (d *Driver) workerFactory(context.Context) (clitransport.WorkerFactory[*agyWorker], error) {
+	return clitransport.WorkerFactory[*agyWorker]{
+		Identity: "",
+		Start: func(ctx context.Context) (*agyWorker, error) {
+			worker, err := d.spawn(ctx)
+			if err != nil {
+				return nil, cliUnavailableError("start agy acp worker", err)
+			}
+
+			return worker, nil
+		},
+	}, nil
+}
+
 func (d *Driver) spawn(ctx context.Context) (*agyWorker, error) {
 	var worker agyWorker
 	var err error

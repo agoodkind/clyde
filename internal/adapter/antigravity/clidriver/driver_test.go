@@ -34,7 +34,7 @@ func TestDriverEndsSessionAtToolCallAndReplaysCallerHistory(t *testing.T) {
 	cancelled := make(chan string, 2)
 	driver, err := NewDriver(DriverDeps{
 		SpawnClient: func(context.Context) (*ACPClient, error) {
-			return recordPrompts(t, prompts, cancelled), nil
+			return recordPrompts(t, prompts, cancelled, "end_turn"), nil
 		},
 	})
 	if err != nil {

@@ -86,7 +86,7 @@ func TestAccountUsageByListener(t *testing.T) {
 		t.Fatal("an unauthorized, ambiguous or unsupported request queried an account")
 	}
 
-	srv.providerRegistry = provider.NewRegistry()
+	srv.providerRegistry = provider.NewRegistry[dispatchContract]()
 	srv.providerRegistry.Register(backend)
 	srv.cfg.CursorIngressPort = 11435
 

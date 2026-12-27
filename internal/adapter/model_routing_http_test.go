@@ -141,7 +141,7 @@ func TestWildcardUnknownCapabilitiesReachAnthropicProviderPath(t *testing.T) {
 
 	// Remove the live provider after construction so a request that clears
 	// preflight terminates at the stable provider-selection boundary.
-	srv.providerRegistry = adapterprovider.NewRegistry()
+	srv.providerRegistry = adapterprovider.NewRegistry[dispatchContract]()
 
 	tests := []struct {
 		name string
@@ -224,7 +224,7 @@ func TestHTTPListenersPassTypedModelRoutingSurfaces(t *testing.T) {
 
 	// Provider absence makes the selected provider visible through the stable
 	// provider-specific error without starting any external provider traffic.
-	srv.providerRegistry = adapterprovider.NewRegistry()
+	srv.providerRegistry = adapterprovider.NewRegistry[dispatchContract]()
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() {

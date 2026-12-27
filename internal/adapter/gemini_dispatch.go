@@ -2,17 +2,12 @@ package adapter
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"net/http"
-	"strconv"
 
-	"goodkind.io/clyde/internal/adapter/content"
 	"goodkind.io/clyde/internal/adapter/files"
 	adapterprovider "goodkind.io/clyde/internal/adapter/provider"
-	adapterrender "goodkind.io/clyde/internal/adapter/render"
 	adapterresolver "goodkind.io/clyde/internal/adapter/resolver"
-	"goodkind.io/clyde/internal/clock"
 	"goodkind.io/clyde/internal/clydeingress"
 	"goodkind.io/gklog/correlation"
 )
@@ -47,7 +42,7 @@ func (s *Server) dispatchAntigravityProvider(
 	ctx, lifecycle := s.beginProviderRequestLifecycle(
 		replayCtx,
 		&resolved,
-		s.dispatchFor(backend.ID()).path,
+		s.providerPath(backend.ID()),
 		reqID,
 		resolved.Model,
 		resolved.OpenAI.Stream,
@@ -67,14 +62,15 @@ func (s *Server) dispatchAntigravityProvider(
 		return
 	}
 
-	s.writeAntigravityCompletion(
+	if failure := s.writeCollectedChat(
 		ctx,
 		responseWriter,
-		httpRequest,
 		resolved,
 		result,
 		collector.events,
-	)
+	); failure != nil {
+		s.respondAdapterError(responseWriter, httpRequest, failure)
+	}
 }
 
 func (s *Server) dispatchAntigravityStream(
@@ -210,70 +206,4 @@ func (s *Server) trackedHTTPExecution(
 
 		return result, nil
 	}
-}
-
-func (s *Server) writeAntigravityCompletion(
-	ctx context.Context,
-	responseWriter http.ResponseWriter,
-	httpRequest *http.Request,
-	resolved adapterresolver.ResolvedRequest,
-	result adapterprovider.Result,
-	events []adapterrender.Event,
-) {
-	collected := adapterrender.CollectMessageWithNativePatchRepresentation(events, "")
-	var message ChatMessage
-	message.Role = string(content.RoleAssistant)
-	message.Content = json.RawMessage(strconv.Quote(collected.Text))
-	message.ToolCalls = collected.ToolCalls
-	message.Reasoning = collected.Reasoning
-	message.ReasoningContent = collected.Reasoning
-	message.Refusal = collected.Refusal
-	message.Annotations = adapterrender.ChatAnnotations(events)
-	response := ChatResponse{
-		ID:                resolved.RequestID,
-		Object:            "chat.completion",
-		Created:           clock.Now().Unix(),
-		Model:             resolvedRequestAlias(&resolved),
-		SystemFingerprint: result.SystemFingerprint,
-		Choices: []ChatChoice{
-			{
-				Index:        0,
-				Message:      message,
-				FinishReason: normalizedProviderFinishReason(result),
-				Logprobs:     nil,
-			},
-		},
-		Usage: &result.Usage,
-	}
-	if currentReply(ctx) != nil {
-		if err := s.saveCollectedReply(
-			ctx,
-			resolved.Provider.String(),
-			&response,
-			events,
-			nil,
-			s.streamReasoningRenderMode(ctx, resolved.SyntheticThinkingStyle),
-		); err != nil {
-			s.respondAdapterError(
-				responseWriter,
-				httpRequest,
-				adapterErrInternal("save Antigravity reply", err),
-			)
-
-			return
-		}
-	}
-
-	body, err := marshalChat(ctx, response)
-	if err != nil {
-		s.respondAdapterError(
-			responseWriter,
-			httpRequest,
-			adapterErrInternal("marshal Antigravity completion", err),
-		)
-
-		return
-	}
-
-	writeJSON(responseWriter, body)
 }

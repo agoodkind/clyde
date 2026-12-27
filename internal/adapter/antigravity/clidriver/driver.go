@@ -24,7 +24,10 @@ import (
 
 const parallelToolCoalesceWindow = 25 * time.Millisecond
 
-var errDriverPanic = errors.New("antigravity cli driver panic")
+var (
+	errDriverPanic        = errors.New("antigravity cli driver panic")
+	errPredictionCanceled = errors.New("agy canceled the prediction")
+)
 
 // DriverDeps configures an Antigravity agy acp CLI driver.
 type DriverDeps struct {
@@ -57,15 +60,21 @@ type activeSession struct {
 	bridge    *clitransport.ToolBridge
 }
 
+// Worker identifies the process that opened this session.
+//
+// A replacement worker cannot use an existing session ID.
+//
+//   - The driver opens a new session after a worker restart.
+func (session *activeSession) Worker() *agyWorker { return session.worker }
+
 // Driver executes Antigravity requests through a supervised agy acp worker.
 type Driver struct {
+	*clitransport.Runner[*agyWorker, *activeSession]
+
 	cfg         config.AdapterAntigravity
 	supervisor  *clitransport.Supervisor
 	log         *slog.Logger
 	spawnClient func(ctx context.Context) (*ACPClient, error)
-
-	conversations clitransport.Conversations[*activeSession]
-	workers       *clitransport.Pool[*agyWorker]
 }
 
 var (
@@ -101,18 +110,24 @@ func NewDriver(deps DriverDeps) (*Driver, error) {
 		sup = clitransport.NewSupervisor(group, log)
 	}
 
-	return &Driver{
-		cfg:           deps.Config,
-		supervisor:    sup,
-		log:           log,
-		spawnClient:   deps.SpawnClient,
-		conversations: clitransport.Conversations[*activeSession]{},
-		workers: clitransport.NewPool[*agyWorker](
-			deps.Config.CLI.ResolvedMaxWorkers(),
-		).RecycleWhen(
-			func(w *agyWorker) bool { return w.opened.Load() >= rotationLimit },
-		),
-	}, nil
+	cfg := deps.Config.CLI
+	pool := clitransport.NewPool[*agyWorker](cfg.ResolvedMaxWorkers()).RecycleWhen(
+		func(w *agyWorker) bool { return w.opened.Load() >= rotationLimit },
+	)
+	driver := &Driver{
+		Runner:      nil,
+		cfg:         deps.Config,
+		supervisor:  sup,
+		log:         log,
+		spawnClient: deps.SpawnClient,
+	}
+	driver.Runner = clitransport.NewRunner[*agyWorker, *activeSession](
+		pool,
+		cfg.ResolvedTurnTimeout(),
+		driver.workerFactory,
+	)
+
+	return driver, nil
 }
 
 // ID returns resolver.ProviderAntigravity.
@@ -131,23 +146,6 @@ func (d *Driver) Capabilities() compat.CLICapabilities {
 	return caps
 }
 
-// Close terminates the supervised agy workers.
-//
-// The daemon invokes Close before it drains the worker group.
-//
-// Results:
-//   - error: worker termination errors.
-func (d *Driver) Close(ctx context.Context) error {
-	d.conversations.Close(ctx)
-	if err := d.workers.Close(); err != nil {
-		d.log.WarnContext(ctx, "antigravity.cli.close_failed", "err", err)
-
-		return fmt.Errorf("close agy workers: %w", err)
-	}
-
-	return nil
-}
-
 // Execute runs one OpenAI or Cursor turn through agy acp and emits normalized
 // stream events onto writer.
 //
@@ -162,20 +160,14 @@ func (d *Driver) Execute(
 	req resolver.ResolvedRequest,
 	writer provider.EventWriter,
 ) (provider.Result, error) {
-	ctx, cancel := context.WithTimeout(ctx, d.cfg.CLI.ResolvedTurnTimeout())
-	defer cancel()
-	predict := func(ctx context.Context, prior *activeSession, output provider.EventWriter) (
-		*activeSession,
-		provider.Result,
-		error,
-	) {
-		worker, release, err := d.workers.Acquire(ctx, "", req.ConversationKey(), d.spawn)
-		if err != nil {
-			return nil, provider.Result{}, cliUnavailableError("start agy acp worker", err)
-		}
-		defer release()
-		session := prior
-		if session == nil || session.worker != worker {
+	predict := func(
+		ctx context.Context,
+		worker *agyWorker,
+		session *activeSession,
+		output provider.EventWriter,
+	) (*activeSession, provider.Result, error) {
+		if session == nil {
+			var err error
 			session, err = d.newSession(ctx, worker, req)
 			if err != nil {
 				return nil, provider.Result{}, cliUnavailableError(
@@ -201,7 +193,7 @@ func (d *Driver) Execute(
 		return session, result, err
 	}
 
-	result, err := clitransport.Predict(ctx, &d.conversations, req, writer, predict)
+	result, err := d.Run(ctx, req, writer, predict)
 	if err != nil {
 		d.log.WarnContext(
 			ctx,
@@ -497,7 +489,15 @@ func finishPromptOutcome(
 	}
 
 	result.Usage = usageFromACP(usageRaw)
-	result.FinishReason = finishReasonFromACP(outcome.result.StopReason, 0)
+	switch outcome.result.StopReason {
+	case acpStopCancelled:
+		return result, cliUnavailableError("execute agy acp prompt", errPredictionCanceled)
+	case acpStopMaxTokens:
+		result.FinishReason = "length"
+	default:
+		result.FinishReason = "stop"
+	}
+
 	result.ReasoningSignaled = reasoning != ""
 	result.ReasoningVisible = reasoning != ""
 	result.ReasoningSummary = reasoning

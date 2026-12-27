@@ -62,7 +62,13 @@ func testAppServer(t *testing.T, script []cliExchange) (*CLIDriver, <-chan bool)
 		account: "configured-account",
 	}
 	w.rpc = clitransport.NewRPCClient(stdin, stdout, "", cliMaxMessage, w.receive, cliEventRoute)
-	_, release, err := driver.workers.Acquire(
+	pool := clitransport.NewPool[*cliWorker](1)
+	driver.Runner = clitransport.NewRunner[*cliWorker, *cliThread](
+		pool,
+		driver.backend.cfg.CLI.ResolvedTurnTimeout(),
+		driver.workerFactory,
+	)
+	_, release, err := pool.Acquire(
 		t.Context(),
 		w.account,
 		cliPrompt().ConversationKey(),

@@ -18,10 +18,10 @@ import (
 // CLIDriver uses the selected Codex login and the installed app-server.
 // Only an exact continuation can reuse an isolated worker thread.
 type CLIDriver struct {
-	backend       *Provider
-	supervisor    *clitransport.Supervisor
-	workers       *clitransport.Pool[*cliWorker]
-	conversations clitransport.Conversations[*cliThread]
+	*clitransport.Runner[*cliWorker, *cliThread]
+
+	backend    *Provider
+	supervisor *clitransport.Supervisor
 }
 
 var _ clitransport.Driver = (*CLIDriver)(nil)
@@ -53,7 +53,12 @@ func NewCLIDriver(
 	var driver CLIDriver
 	driver.backend = newProviderBase(deps)
 	driver.supervisor = supervisor
-	driver.workers = clitransport.NewPool[*cliWorker](deps.Config.Codex.CLI.ResolvedMaxWorkers())
+	cfg := deps.Config.Codex.CLI
+	driver.Runner = clitransport.NewRunner[*cliWorker, *cliThread](
+		clitransport.NewPool[*cliWorker](cfg.ResolvedMaxWorkers()),
+		cfg.ResolvedTurnTimeout(),
+		driver.workerFactory,
+	)
 
 	return &driver, nil
 }
@@ -136,34 +141,15 @@ func (d *CLIDriver) Execute(
 		return zero, err
 	}
 
-	ctx, cancel := context.WithTimeout(ctx, d.backend.cfg.CLI.ResolvedTurnTimeout())
-	defer cancel()
-	predict := func(ctx context.Context, prior *cliThread, output provider.EventWriter) (
-		*cliThread,
-		provider.Result,
-		error,
-	) {
-		login, err := d.backend.cliLogin(ctx)
-		if err != nil {
-			return nil, zero, err
-		}
-
-		worker, release, err := d.workers.Acquire(
-			ctx,
-			login.accountID,
-			req.ConversationKey(),
-			func(ctx context.Context) (*cliWorker, error) { return d.spawn(ctx, login) },
-		)
-		if err != nil {
-			d.backend.log.WarnContext(ctx, "adapter.codex.cli.worker_failed", "err", err)
-
-			return nil, zero, fmt.Errorf("acquire Codex worker: %w", err)
-		}
-		defer release()
-
+	predict := func(
+		ctx context.Context,
+		worker *cliWorker,
+		thread *cliThread,
+		output provider.EventWriter,
+	) (*cliThread, provider.Result, error) {
 		replay := input.requiresReplay()
-		thread := prior
-		if replay || thread == nil || thread.worker != worker {
+		if replay || thread == nil {
+			var err error
 			thread, err = worker.newThread(ctx, input)
 			if err != nil {
 				return thread, zero, err
@@ -178,7 +164,7 @@ func (d *CLIDriver) Execute(
 
 		return thread, result, err
 	}
-	result, err := clitransport.Predict(ctx, &d.conversations, req, writer, predict)
+	result, err := d.Run(ctx, req, writer, predict)
 	if err != nil {
 		d.backend.log.WarnContext(
 			ctx,
@@ -193,22 +179,18 @@ func (d *CLIDriver) Execute(
 	return result, nil
 }
 
-// Close terminates the supervised app servers.
-//
-// The daemon stops the processes before draining the worker group.
-//
-// Results:
-//   - error: any failure to close a worker or remove its temporary home.
-func (d *CLIDriver) Close(ctx context.Context) error {
-	d.backend.log.DebugContext(ctx, "adapter.codex.cli.closing")
-	d.conversations.Close(ctx)
-	if err := d.workers.Close(); err != nil {
-		d.backend.log.WarnContext(ctx, "adapter.codex.cli.close_failed", "err", err)
-
-		return fmt.Errorf("close Codex workers: %w", err)
+func (d *CLIDriver) workerFactory(
+	ctx context.Context,
+) (clitransport.WorkerFactory[*cliWorker], error) {
+	login, err := d.backend.cliLogin(ctx)
+	if err != nil {
+		return clitransport.WorkerFactory[*cliWorker]{}, err
 	}
 
-	return nil
+	return clitransport.WorkerFactory[*cliWorker]{
+		Identity: login.accountID,
+		Start:    func(ctx context.Context) (*cliWorker, error) { return d.spawn(ctx, login) },
+	}, nil
 }
 
 var (

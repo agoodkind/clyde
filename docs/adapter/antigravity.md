@@ -256,6 +256,10 @@ MCP server advertises the client's tools. When the model requests a tool,
 Clyde returns the call and closes the session and server. Only the client
 can execute the requested tool.
 
+If Antigravity cancels a prediction after sending partial text, Clyde reports
+an error and closes that session. The next request uses the client’s full
+history.
+
 ## Wire baseline
 
 Clyde's MITM proxy intercepts native Code Assist requests to

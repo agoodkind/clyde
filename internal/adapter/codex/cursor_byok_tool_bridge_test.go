@@ -199,7 +199,7 @@ func testCursorPatchRepresentation(
 	t.Helper()
 	resolved := &adapterresolver.ResolvedRequest{}
 	resolved.Cursor.NormalizedModel = model
-	representation := nativePatchRepresentationForCursorRoute(resolved)
+	representation := resolved.Cursor.NativePatchRepresentation()
 	renderer := adapterrender.NewEventRendererWithOptions(
 		correlationID,
 		model,
@@ -207,12 +207,13 @@ func testCursorPatchRepresentation(
 		nil,
 		adapterrender.EventRendererOptions{NativePatchRepresentation: representation},
 	)
-	chunks := renderer.HandleEvent(adapterrender.ToolCallDelta{
+	event := adapterrender.ToolCallDelta{
 		ToolCalls: []adapteropenai.ToolCall{
 			{Index: 0, Function: adapteropenai.ToolCallFunction{Name: "ApplyPatch"}},
 		},
 		NativePatchInput: &adapterrender.NativePatchInput{Input: patch, Final: true},
-	})
+	}
+	chunks := renderer.HandleEvent(event)
 	if len(chunks) != 1 || len(chunks[0].Choices) != 1 ||
 		len(chunks[0].Choices[0].Delta.ToolCalls) != 1 {
 		t.Fatalf("model %q chunks=%#v", model, chunks)
@@ -221,6 +222,21 @@ func testCursorPatchRepresentation(
 	got := chunks[0].Choices[0].Delta.ToolCalls[0].Function.Arguments
 	if got != want {
 		t.Fatalf("model %q patch arguments=%q want %q", model, got, want)
+	}
+
+	collected := adapterrender.CollectMessageWithNativePatchRepresentation(
+		[]adapterrender.Event{event},
+		representation,
+	)
+	var usage adapteropenai.Usage
+	response, err := collected.ChatCompletion(correlationID, model, "", "tool_calls", usage)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	calls := response.Choices[0].Message.ToolCalls
+	if len(calls) != 1 || calls[0].Function.Arguments != want {
+		t.Fatalf("model %q buffered patch calls=%+v, want %q", model, calls, want)
 	}
 }
 

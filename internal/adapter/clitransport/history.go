@@ -7,6 +7,7 @@ import (
 	"hash"
 	"io"
 	"log/slog"
+	"strings"
 
 	"goodkind.io/clyde/internal/adapter/openai"
 	"goodkind.io/clyde/internal/adapter/provider"
@@ -38,23 +39,46 @@ func (s historyStamp) matches(req resolver.ResolvedRequest) bool {
 	}
 
 	prior := messages[count-2]
-	if prior.Role != "assistant" || prior.FunctionCall != nil || len(prior.ToolCalls) > 0 {
+	if prior.Role != "assistant" {
 		return false
 	}
 
-	if prior.Refusal != "" || prior.Name != "" || prior.ToolCallID != "" ||
-		len(prior.Annotations) > 0 || prior.Reasoning != "" || prior.ReasoningContent != "" {
-		return false
-	}
-
-	var reply string
-	if json.Unmarshal(prior.Content, &reply) != nil || sha256.Sum256([]byte(reply)) != s.answer {
+	reply, plain := historyText(prior)
+	if !plain || sha256.Sum256([]byte(reply)) != s.answer {
 		return false
 	}
 
 	digest, ok := historyDigest(req, messages[:count-2])
 
 	return ok && s.input == digest
+}
+
+// A replay may repeat the visible text in different segments. Every
+// segment must contain only that text, in the original order.
+func historyText(message openai.ChatMessage) (string, bool) {
+	text, plain := message.PlainContentText()
+	if !plain || message.ReplayParts == nil {
+		return text, plain
+	}
+
+	remaining := text
+
+	for _, part := range message.ReplayParts {
+		var expected render.SyntheticPart
+		expected.Kind = render.SyntheticKindText
+		expected.Body = part.Body
+		if part != expected {
+			return "", false
+		}
+
+		var matches bool
+		remaining, matches = strings.CutPrefix(remaining, part.Body)
+		if !matches {
+			return "", false
+		}
+	}
+
+	return text, remaining == ""
 }
 
 type generationSettings struct {
@@ -106,7 +130,18 @@ func historyDigest(
 	}
 
 	for i := range messages {
-		if encoder.Encode(&messages[i]) != nil || encoder.Encode(messages[i].ReplayParts) != nil {
+		message := messages[i]
+		if text, plain := historyText(message); plain {
+			content, err := json.Marshal(text)
+			if err != nil {
+				return digest, false
+			}
+
+			message.Content = content
+			message.ReplayParts = nil
+		}
+
+		if encoder.Encode(&message) != nil || encoder.Encode(message.ReplayParts) != nil {
 			return digest, false
 		}
 	}

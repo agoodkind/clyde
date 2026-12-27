@@ -1,20 +1,11 @@
 package render
 
 import (
-	"encoding/json"
 	"sort"
 	"strings"
 
 	adapteropenai "goodkind.io/clyde/internal/adapter/openai"
 )
-
-// CollectedMessage is part of Clyde's typed adapter surface.
-type CollectedMessage struct {
-	Text      string
-	Reasoning string
-	Refusal   string
-	ToolCalls []adapteropenai.ToolCall
-}
 
 type collectedToolCall struct {
 	id               string
@@ -33,22 +24,25 @@ type collectedReasoningState struct {
 }
 
 // CollectMessage is part of Clyde's typed adapter surface.
-func CollectMessage(events []Event) CollectedMessage {
+func CollectMessage(events []Event) adapteropenai.CollectedMessage {
 	return collectMessage(events, NativePatchRepresentationRaw)
 }
 
 // CollectMessageWithNativePatchRepresentation collects a non-streaming
-// response while applying the Cursor route's selected native patch contract.
+// response using the selected patch format.
 // Ordinary function arguments keep their existing accumulation behavior.
 func CollectMessageWithNativePatchRepresentation(
 	events []Event,
 	representation NativePatchRepresentation,
-) CollectedMessage {
+) adapteropenai.CollectedMessage {
 	return collectMessage(events, representation)
 }
 
-func collectMessage(events []Event, representation NativePatchRepresentation) CollectedMessage {
-	var out CollectedMessage
+func collectMessage(
+	events []Event,
+	representation NativePatchRepresentation,
+) adapteropenai.CollectedMessage {
+	var out adapteropenai.CollectedMessage
 	var text strings.Builder
 	var reasoning strings.Builder
 	toolCalls := make(map[int]*collectedToolCall)
@@ -73,6 +67,7 @@ func collectMessage(events []Event, representation NativePatchRepresentation) Co
 	}
 
 	out.Text = text.String()
+	out.Annotations = ChatAnnotations(events)
 	out.Reasoning = reasoning.String()
 	out.ToolCalls = finalizeCollectedToolCalls(toolCalls, representation)
 
@@ -206,10 +201,5 @@ func renderCollectedNativePatch(input string, representation NativePatchRepresen
 		return input
 	}
 
-	encoded, err := json.Marshal(input)
-	if err != nil {
-		return ""
-	}
-
-	return `{"input":` + string(encoded) + `}`
+	return adapteropenai.MarshalCustomToolInput(input)
 }

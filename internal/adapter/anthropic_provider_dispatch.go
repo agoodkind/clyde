@@ -82,7 +82,7 @@ func (s *Server) dispatchAnthropicProviderCollect(
 	ctx, lifecycle := s.beginProviderRequestLifecycle(
 		ctx,
 		&resolvedReq,
-		s.dispatchFor(backend.ID()).path,
+		s.providerPath(backend.ID()),
 		reqID,
 		resolvedReq.Model,
 		false,
@@ -178,7 +178,7 @@ func (s *Server) dispatchAnthropicProviderStream(
 	ctx, lifecycle := s.beginProviderRequestLifecycle(
 		ctx,
 		&resolvedReq,
-		s.dispatchFor(backend.ID()).path,
+		s.providerPath(backend.ID()),
 		reqID,
 		resolvedReq.Model,
 		true,
@@ -492,19 +492,22 @@ func (s *Server) executeAnthropicPreparedCollect(
 		return adapterprovider.Result{}, fmt.Errorf("run anthropic collect execution: %w", err)
 	}
 
-	resp := anthropicbackend.MergeCollectedEvents(
+	message := anthropicbackend.MergeCollectedEvents(
+		result.Events,
+		prepared.JSONCoercion,
+		result.AnthropicStopReason,
+	)
+	resp, mergeErr := message.ChatCompletion(
 		prepared.RequestID,
 		preparedRequestAlias(prepared),
 		systemFingerprint,
-		result.Events,
-		result.Usage,
 		result.FinishReason,
-		anthropicbackend.JSONCoercion{
-			Coerce:   prepared.JSONCoercion.Coerce,
-			Validate: prepared.JSONCoercion.Validate,
-		},
-		result.AnthropicStopReason,
+		result.Usage,
 	)
+	if mergeErr != nil {
+		return adapterprovider.Result{}, adapterErrInternal("build chat completion", mergeErr)
+	}
+
 	providerResult := anthropicProviderResultFromResponse(&resp)
 	providerResult.UpstreamResponseID = result.UpstreamResponseID
 	providerResult.UsageNoticeWindows = usageWindows()

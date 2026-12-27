@@ -231,7 +231,7 @@ func (p *Provider) ExecutePrepared(
 	}
 
 	directCfg := DirectConfig{
-		NativePatchRepresentation: "",
+		NativePatchRepresentation: prepared.Resolved.Cursor.NativePatchRepresentation(),
 		HTTPClient:                p.httpClient,
 		BaseURL:                   codexBaseURL(p.cfg.BaseURL),
 		WebsocketEnabled:          p.cfg.WebsocketEnabled,

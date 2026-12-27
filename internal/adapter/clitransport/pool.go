@@ -17,6 +17,7 @@ var errPoolClosed = errors.New("worker pool closed")
 
 // Worker owns one CLI connection and its child process.
 type Worker interface {
+	comparable
 	Done() <-chan struct{}
 	Close() error
 }

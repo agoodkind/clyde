@@ -108,7 +108,7 @@ func (s *Server) executeAnthropicNativePrepared(
 		execCtx, lifecycle := s.beginProviderRequestLifecycle(
 			ctx,
 			&prepared.Resolved,
-			s.dispatchFor(prepared.Resolved.Provider).path,
+			s.providerPath(prepared.Resolved.Provider),
 			reqID,
 			prepared.Model,
 			true,
@@ -133,7 +133,7 @@ func (s *Server) executeAnthropicNativePrepared(
 	execCtx, lifecycle := s.beginProviderRequestLifecycle(
 		ctx,
 		&prepared.Resolved,
-		s.dispatchFor(prepared.Resolved.Provider).path,
+		s.providerPath(prepared.Resolved.Provider),
 		reqID,
 		prepared.Model,
 		false,

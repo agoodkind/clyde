@@ -24,7 +24,7 @@ func (s stubProvider) Execute(
 }
 
 func TestRegistryLookupMissingReturnsTypedError(t *testing.T) {
-	r := NewRegistry()
+	r := NewRegistry[Dispatch]()
 	if _, err := r.Lookup(adapterresolver.ProviderCodex); !errors.Is(
 		err,
 		ErrProviderNotRegistered,
@@ -34,7 +34,7 @@ func TestRegistryLookupMissingReturnsTypedError(t *testing.T) {
 }
 
 func TestRegistryRegisterAndLookup(t *testing.T) {
-	r := NewRegistry()
+	r := NewRegistry[Dispatch]()
 	want := stubProvider{id: adapterresolver.ProviderCodex}
 	r.Register(want)
 	got, err := r.Lookup(adapterresolver.ProviderCodex)
@@ -48,7 +48,7 @@ func TestRegistryRegisterAndLookup(t *testing.T) {
 }
 
 func TestRegistryRegisterRejectsInvalidProvider(t *testing.T) {
-	r := NewRegistry()
+	r := NewRegistry[Dispatch]()
 	r.Register(nil)
 	r.Register(stubProvider{id: adapterresolver.ProviderUnknown})
 	r.Register(stubProvider{id: adapterresolver.ProviderID("not-a-real-backend")})
@@ -58,7 +58,7 @@ func TestRegistryRegisterRejectsInvalidProvider(t *testing.T) {
 }
 
 func TestRegistryIDs(t *testing.T) {
-	r := NewRegistry()
+	r := NewRegistry[Dispatch]()
 	r.Register(stubProvider{id: adapterresolver.ProviderCodex})
 	r.Register(stubProvider{id: adapterresolver.ProviderAnthropic})
 	ids := r.IDs()

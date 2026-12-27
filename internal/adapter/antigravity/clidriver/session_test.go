@@ -24,6 +24,7 @@ func recordPrompts(
 	t *testing.T,
 	prompts chan<- recordedPrompt,
 	cancelled chan<- string,
+	firstStop string,
 ) *ACPClient {
 	t.Helper()
 	input, stdin := io.Pipe()
@@ -120,7 +121,8 @@ func recordPrompts(
 					return
 				}
 
-				result = `{"stopReason":"end_turn","usage":{"totalTokens":16}}`
+				result = `{"stopReason":"` + firstStop + `","usage":{"totalTokens":16}}`
+				firstStop = "end_turn"
 			default:
 				t.Errorf("unexpected RPC %s", envelope.Method)
 
@@ -170,18 +172,21 @@ func requestRead(t *testing.T, server acpMCPServer) {
 func TestDriverReusesOnlyMatchingConversationHistory(t *testing.T) {
 	t.Parallel()
 
-	for _, reply := range []string{"actual", "answer"} {
-		t.Run(reply, func(t *testing.T) { checkContinuation(t, reply) })
-	}
+	t.Run("matching", func(t *testing.T) { checkContinuation(t, "actual", "end_turn") })
+	t.Run("edited", func(t *testing.T) { checkContinuation(t, "answer", "end_turn") })
+	t.Run(
+		"cancelled after text",
+		func(t *testing.T) { checkContinuation(t, "actual", "cancelled") },
+	)
 }
 
-func checkContinuation(t *testing.T, reply string) {
+func checkContinuation(t *testing.T, reply, firstStop string) {
 	t.Helper()
 	t.Parallel()
 	prompts := make(chan recordedPrompt, 2)
 	driver, err := NewDriver(DriverDeps{
 		SpawnClient: func(context.Context) (*ACPClient, error) {
-			return recordPrompts(t, prompts, nil), nil
+			return recordPrompts(t, prompts, nil, firstStop), nil
 		},
 	})
 	if err != nil {
@@ -195,7 +200,17 @@ func checkContinuation(t *testing.T, reply string) {
 	req.OpenAI.Messages = []adapteropenai.ChatMessage{
 		{Role: "user", Content: json.RawMessage(`"first"`)},
 	}
-	if _, err := driver.Execute(t.Context(), req, nil); err != nil {
+	writer := &sliceEventWriter{}
+	result, err := driver.Execute(t.Context(), req, writer)
+	if firstStop == "cancelled" {
+		if len(writer.events) == 0 {
+			t.Fatal("expected partial output before cancellation")
+		}
+
+		if err == nil || result.FinishReason == "stop" {
+			t.Errorf("cancelled turn returned finish %q, error %v", result.FinishReason, err)
+		}
+	} else if err != nil {
 		t.Fatal(err)
 	}
 
@@ -213,7 +228,7 @@ func checkContinuation(t *testing.T, reply string) {
 	}
 
 	second := <-prompts
-	if reply == "actual" {
+	if firstStop == "end_turn" && reply == "actual" {
 		if second.turn.SessionID != first.turn.SessionID || len(second.closed) != 0 ||
 			len(second.turn.Prompt) != 1 ||
 			second.turn.Prompt[0].Text != "second" {
@@ -235,7 +250,7 @@ func checkContinuation(t *testing.T, reply string) {
 
 	blocks := second.turn.Prompt
 	if len(blocks) != 3 || blocks[0].Text != "User: first" ||
-		blocks[1].Text != "Assistant: answer" ||
+		blocks[1].Text != "Assistant: "+reply ||
 		blocks[2].Text != "User: second" {
 		t.Fatalf("second request history %+v", blocks)
 	}
