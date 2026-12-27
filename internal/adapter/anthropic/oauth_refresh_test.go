@@ -968,7 +968,10 @@ func TestAuthManagerDeletingProfileFileInvalidatesUnsavedRefresh(t *testing.T) {
 		AccountUUID: "acct-delete",
 	}
 	mgr, profilePath, parentDir := newReadOnlyProfileRefreshFixture(
-		t, server, func() time.Time { return fixedNow }, initialDoc,
+		t,
+		server,
+		func() time.Time { return fixedNow },
+		initialDoc,
 	)
 
 	tok, err := mgr.Token(t.Context())

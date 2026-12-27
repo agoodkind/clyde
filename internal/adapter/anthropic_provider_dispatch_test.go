@@ -704,29 +704,31 @@ func TestAnthropicMessageStartIDRecordedInLineage(t *testing.T) {
 
 	var capturedBodies [][]byte
 	turn := 0
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		body, _ := io.ReadAll(r.Body)
-		capturedBodies = append(capturedBodies, body)
-		turn++
+	upstream := httptest.NewServer(
+		http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			body, _ := io.ReadAll(r.Body)
+			capturedBodies = append(capturedBodies, body)
+			turn++
 
-		msgID := fmt.Sprintf("msg_turn_%d", turn)
-		w.Header().Set("Content-Type", "text/event-stream")
-		_, _ = io.WriteString(
-			w,
-			"event: message_start\n"+
-				`data: {"type":"message_start","message":{"id":"`+msgID+`","type":"message","role":"assistant","content":[],"usage":{"input_tokens":5,"output_tokens":0,"cache_creation_input_tokens":0,"cache_read_input_tokens":0}}}`+"\n\n"+
-				"event: content_block_start\n"+
-				`data: {"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}`+"\n\n"+
-				"event: content_block_delta\n"+
-				`data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"hi"}}`+"\n\n"+
-				"event: content_block_stop\n"+
-				`data: {"type":"content_block_stop","index":0}`+"\n\n"+
-				"event: message_delta\n"+
-				`data: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":2}}`+"\n\n"+
-				"event: message_stop\n"+
-				`data: {"type":"message_stop"}`+"\n\n",
-		)
-	}))
+			msgID := fmt.Sprintf("msg_turn_%d", turn)
+			w.Header().Set("Content-Type", "text/event-stream")
+			_, _ = io.WriteString(
+				w,
+				"event: message_start\n"+
+					`data: {"type":"message_start","message":{"id":"`+msgID+`","type":"message","role":"assistant","content":[],"usage":{"input_tokens":5,"output_tokens":0,"cache_creation_input_tokens":0,"cache_read_input_tokens":0}}}`+"\n\n"+
+					"event: content_block_start\n"+
+					`data: {"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}`+"\n\n"+
+					"event: content_block_delta\n"+
+					`data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"hi"}}`+"\n\n"+
+					"event: content_block_stop\n"+
+					`data: {"type":"content_block_stop","index":0}`+"\n\n"+
+					"event: message_delta\n"+
+					`data: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":2}}`+"\n\n"+
+					"event: message_stop\n"+
+					`data: {"type":"message_stop"}`+"\n\n",
+			)
+		}),
+	)
 	t.Cleanup(upstream.Close)
 
 	cfg := baseConfig()

@@ -155,7 +155,10 @@ func TestRunStreamAndCollectExecutionPropagateUpstreamResponseID(t *testing.T) {
 			return anthropic.Usage{}, "", err
 		}
 
-		if err := sink(anthropic.StreamTextDelta{BlockIndex: 0, Text: "ok"}); err != nil {
+		if err := sink(anthropic.StreamTextDelta{
+			BlockIndex: 0,
+			Text:       "ok",
+		}); err != nil {
 			return anthropic.Usage{}, "", err
 		}
 
