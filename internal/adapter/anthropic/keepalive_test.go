@@ -96,7 +96,11 @@ func sampleKeepAliveRequest() Request {
 			},
 		},
 		ToolChoice: &ToolChoice{Type: "auto"},
-		OnHeaders:  func(http.Header) {},
+		RequestHeaders: &RequestMetadataHeaders{
+			ClientRequestID: "req-1",
+			PromptID:        "prompt-1",
+		},
+		OnHeaders: func(http.Header) {},
 	}
 }
 
@@ -132,6 +136,10 @@ func TestBuildCacheWarmRequestStripsToolsAndSetsMaxTokensOne(t *testing.T) {
 
 	if warm.ToolChoice != nil {
 		t.Fatalf("warm.ToolChoice = %v, want nil", warm.ToolChoice)
+	}
+
+	if warm.RequestHeaders != nil {
+		t.Fatalf("warm.RequestHeaders = %+v, want nil", warm.RequestHeaders)
 	}
 
 	if warm.OnHeaders != nil {
@@ -172,7 +180,7 @@ func TestBuildCacheWarmRequestStripsToolsAndSetsMaxTokensOne(t *testing.T) {
 	}
 
 	if len(orig.Tools) != 1 || orig.ToolChoice == nil || orig.OnHeaders == nil ||
-		orig.OutputConfig == nil {
+		orig.OutputConfig == nil || orig.RequestHeaders == nil {
 		t.Fatalf("orig request fields mutated")
 	}
 }
@@ -676,5 +684,197 @@ func TestKeepAliveDistinctProfileChatLoginKeysDoNotCollide(t *testing.T) {
 		if !seen[want] {
 			t.Fatalf("missing warm ping for %q; got %v", want, seen)
 		}
+	}
+}
+
+type switchableAccountOAuth struct {
+	mu        sync.Mutex
+	token     string
+	accountID string
+}
+
+func (s *switchableAccountOAuth) Token(_ context.Context) (string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	return s.token, nil
+}
+
+func (s *switchableAccountOAuth) ForceRefresh(ctx context.Context) (string, error) {
+	return s.Token(ctx)
+}
+
+func (s *switchableAccountOAuth) AccountID(_ context.Context) (string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	return s.accountID, nil
+}
+
+func (s *switchableAccountOAuth) setAccountID(id string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.accountID = id
+}
+
+func TestKeepAliveLeaveChatScopesCancellationToListenerProfile(t *testing.T) {
+	t.Parallel()
+
+	dispatcher, err := authprofile.NewDispatcher(authprofile.DispatcherOptions{
+		Loaders: map[authprofile.ProviderKey]authprofile.ProfileLoader{
+			authprofile.ProviderKey("anthropic"): func(
+				profile authprofile.ProfileID,
+			) (authprofile.TokenSource, error) {
+				return authprofile.TokenSourceFunc(func(_ context.Context) (string, error) {
+					return "token-" + profile.String(), nil
+				}), nil
+			},
+		},
+		PortLogins: map[int]map[authprofile.ProviderKey][]authprofile.ProfileID{
+			11435: {authprofile.ProviderKey("anthropic"): {"work"}},
+			11436: {authprofile.ProviderKey("anthropic"): {"personal"}},
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewDispatcher: %v", err)
+	}
+
+	client := newKeepAliveTestClient(
+		t,
+		func(_ *http.Request) (*http.Response, error) {
+			return keepAliveOKResponse(), nil
+		},
+	)
+	client.oauth = dispatcher.ProviderAuth(authprofile.ProviderKey("anthropic"))
+
+	group := livetrack.NewGroup(livetrack.GroupOptions{})
+	provider := NewProvider(
+		adapterprovider.Deps{},
+		ProviderOptions{
+			Client:         client,
+			KeepAliveGroup: group,
+			KeepAliveConfig: config.AnthropicPromptCacheKeepAliveConfig{
+				Enabled:     true,
+				Interval:    config.Duration(time.Hour),
+				MaxPings:    2,
+				StopOnClose: true,
+			},
+		},
+	)
+	t.Cleanup(func() {
+		group.Quiesce(context.Background(), "test-cleanup", livetrack.Budget{Cap: time.Second})
+	})
+
+	req := sampleKeepAliveRequest()
+	provider.ScheduleKeepAlive(
+		authprofile.WithIngressPort(t.Context(), 11435),
+		KeepAliveEntry{
+			Profile: authprofile.ProfileID("work"),
+			Chat:    "shared-chat",
+			LastReq: req,
+		},
+	)
+	provider.ScheduleKeepAlive(
+		authprofile.WithIngressPort(t.Context(), 11436),
+		KeepAliveEntry{
+			Profile: authprofile.ProfileID("personal"),
+			Chat:    "shared-chat",
+			LastReq: req,
+		},
+	)
+
+	// Leaving the chat on port 11435 (profile "work") must only cancel "work".
+	provider.LeaveChat(authprofile.WithIngressPort(t.Context(), 11435), "shared-chat")
+
+	provider.keepAlives.mu.Lock()
+	_, workActive := provider.keepAlives.active[keepAliveKey{
+		profile: authprofile.ProfileID("work"),
+		chat:    "shared-chat",
+		login:   "",
+	}]
+	_, personalActive := provider.keepAlives.active[keepAliveKey{
+		profile: authprofile.ProfileID("personal"),
+		chat:    "shared-chat",
+		login:   "",
+	}]
+	provider.keepAlives.mu.Unlock()
+
+	if workActive {
+		t.Fatal("work keepalive still active after LeaveChat on port 11435")
+	}
+
+	if !personalActive {
+		t.Fatal("personal keepalive was canceled by LeaveChat on port 11435")
+	}
+}
+
+func TestKeepAliveWarmCacheSkipsWhenAccountChanged(t *testing.T) {
+	t.Parallel()
+
+	var sent atomic.Int32
+	oauth := &switchableAccountOAuth{
+		token:     "test-token",
+		accountID: "acct-original",
+	}
+	client := newKeepAliveTestClient(
+		t,
+		func(_ *http.Request) (*http.Response, error) {
+			sent.Add(1)
+
+			return keepAliveOKResponse(), nil
+		},
+	)
+	client.oauth = oauth
+
+	group := livetrack.NewGroup(livetrack.GroupOptions{})
+	provider := NewProvider(
+		adapterprovider.Deps{},
+		ProviderOptions{
+			Client:         client,
+			KeepAliveGroup: group,
+			KeepAliveConfig: config.AnthropicPromptCacheKeepAliveConfig{
+				Enabled:  true,
+				Interval: config.Duration(25 * time.Millisecond),
+				MaxPings: 2,
+			},
+		},
+	)
+	t.Cleanup(func() {
+		group.Quiesce(context.Background(), "test-cleanup", livetrack.Budget{Cap: time.Second})
+	})
+
+	provider.ScheduleKeepAlive(
+		t.Context(),
+		KeepAliveEntry{
+			Profile: authprofile.DefaultProfile,
+			Chat:    "chat-account-switch",
+			LastReq: sampleKeepAliveRequest(),
+		},
+	)
+
+	// Switch the active account before the first keepalive timer fires.
+	oauth.setAccountID("acct-switched")
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		provider.keepAlives.mu.Lock()
+		activeCount := len(provider.keepAlives.active)
+		provider.keepAlives.mu.Unlock()
+		if activeCount == 0 {
+			break
+		}
+
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	provider.keepAlives.mu.Lock()
+	remaining := len(provider.keepAlives.active)
+	provider.keepAlives.mu.Unlock()
+	if remaining != 0 {
+		t.Fatalf("active keepalive count = %d, want 0 after account change", remaining)
+	}
+
+	if got := sent.Load(); got != 0 {
+		t.Fatalf("sent warm pings = %d, want 0 after account change", got)
 	}
 }

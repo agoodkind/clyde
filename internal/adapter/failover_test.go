@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"goodkind.io/clyde/internal/adapter/anthropic"
 	adapterprovider "goodkind.io/clyde/internal/adapter/provider"
 	adapterresolver "goodkind.io/clyde/internal/adapter/resolver"
 	"goodkind.io/clyde/internal/authprofile"
@@ -854,6 +855,85 @@ func TestAnthropicFailoverOn401And429SwitchesProfile(t *testing.T) {
 			mu.Unlock()
 
 			wantTokens := []string{"tok-primary", "tok-backup", "tok-backup"}
+			if strings.Join(gotTokens, ",") != strings.Join(wantTokens, ",") {
+				t.Fatalf("upstream token sequence = %v, want %v", gotTokens, wantTokens)
+			}
+		},
+	)
+
+	t.Run(
+		"AuthRefreshError records auth cooldown and switches to backup",
+		func(t *testing.T) {
+			t.Parallel()
+
+			var mu sync.Mutex
+			var seenTokens []string
+
+			upstream := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				token := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+				mu.Lock()
+				seenTokens = append(seenTokens, token)
+				mu.Unlock()
+
+				w.Header().Set("Content-Type", "text/event-stream")
+				_, _ = io.WriteString(w, anthropicSuccessSSE("ok-from-"+token))
+			})
+
+			srv, dispatcher := newAnthropicFailoverServer(
+				t,
+				config.AdapterIngressOpenAI,
+				[]authprofile.ProfileID{"primary", "backup"},
+				time.Now,
+				func(p authprofile.ProfileID) (string, error) {
+					if p == "primary" {
+						return "", &anthropic.AuthRefreshError{
+							Permanent: true,
+							Status:    http.StatusBadRequest,
+							Code:      "invalid_grant",
+							Body:      "refresh token revoked",
+							Cause:     nil,
+						}
+					}
+
+					return "tok-" + p.String(), nil
+				},
+				upstream,
+			)
+
+			rec := servePoolRequest(
+				t,
+				srv,
+				"/v1/chat/completions",
+				config.AdapterIngressOpenAI,
+				`{"model":"clyde-haiku-4.5-medium","messages":[{"role":"user","content":"hi"}]}`,
+			)
+			if rec.Code != http.StatusOK ||
+				!strings.Contains(rec.Body.String(), "ok-from-tok-backup") {
+				t.Fatalf(
+					"AuthRefreshError failover = (%d, %s), want 200 from tok-backup",
+					rec.Code,
+					rec.Body.String(),
+				)
+			}
+
+			_, reason, cooled := dispatcher.Cooldowns().IsCooledDown(
+				"anthropic",
+				"primary",
+				"claude-haiku-4-5-20251001",
+			)
+			if !cooled || reason != authprofile.CooldownReasonAuth {
+				t.Fatalf(
+					"primary cooldown = (cooled=%v, reason=%q), want (true, auth)",
+					cooled,
+					reason,
+				)
+			}
+
+			mu.Lock()
+			gotTokens := append([]string(nil), seenTokens...)
+			mu.Unlock()
+
+			wantTokens := []string{"tok-backup"}
 			if strings.Join(gotTokens, ",") != strings.Join(wantTokens, ",") {
 				t.Fatalf("upstream token sequence = %v, want %v", gotTokens, wantTokens)
 			}

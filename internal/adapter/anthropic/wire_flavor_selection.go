@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
-	"strconv"
 	"strings"
 )
 
@@ -171,8 +170,16 @@ func flavorBeats(
 	score int,
 	current *flavorSelection,
 ) bool {
-	if cmp := compareSemver(flavorCLIVersion(flavor), flavorCLIVersion(current.flavor)); cmp != 0 {
-		return cmp > 0
+	leftSemver, leftOK := parseSemverTuple(flavorCLIVersion(flavor))
+	rightSemver, rightOK := parseSemverTuple(flavorCLIVersion(current.flavor))
+	if leftOK != rightOK {
+		return leftOK
+	}
+
+	if leftOK {
+		if cmp := compareSemverTuple(leftSemver, rightSemver); cmp != 0 {
+			return cmp > 0
+		}
 	}
 
 	if score != current.score {
@@ -192,91 +199,6 @@ func flavorCLIVersion(flavor WireFlavor) string {
 	}
 
 	return VersionFromUserAgent(flavor.UserAgent)
-}
-
-type parsedSemver struct {
-	major int
-	minor int
-	patch int
-	valid bool
-}
-
-func parseSemver(raw string) parsedSemver {
-	invalid := parsedSemver{major: 0, minor: 0, patch: 0, valid: false}
-
-	trimmed := strings.TrimPrefix(strings.TrimSpace(raw), "v")
-	if trimmed == "" {
-		return invalid
-	}
-
-	if cut := strings.IndexAny(trimmed, "-+"); cut >= 0 {
-		trimmed = trimmed[:cut]
-	}
-
-	parts := strings.Split(trimmed, ".")
-	if len(parts) == 0 || len(parts) > 3 {
-		return invalid
-	}
-
-	var nums [3]int
-
-	for index, part := range parts {
-		value, err := strconv.Atoi(part)
-		if err != nil || value < 0 {
-			return invalid
-		}
-
-		nums[index] = value
-	}
-
-	return parsedSemver{
-		major: nums[0],
-		minor: nums[1],
-		patch: nums[2],
-		valid: true,
-	}
-}
-
-func compareSemver(left, right string) int {
-	leftSemver := parseSemver(left)
-	rightSemver := parseSemver(right)
-	if leftSemver.valid != rightSemver.valid {
-		if leftSemver.valid {
-			return 1
-		}
-
-		return -1
-	}
-
-	if !leftSemver.valid {
-		return 0
-	}
-
-	if leftSemver.major != rightSemver.major {
-		if leftSemver.major > rightSemver.major {
-			return 1
-		}
-
-		return -1
-	}
-
-	if leftSemver.minor != rightSemver.minor {
-		if leftSemver.minor > rightSemver.minor {
-			return 1
-		}
-
-		return -1
-	}
-
-	if leftSemver.patch != rightSemver.patch {
-		if leftSemver.patch > rightSemver.patch {
-			return 1
-		}
-
-		return -1
-	}
-
-	return 0
 }
 
 func featureVectorMatchScore(learned, request WireFlavorFeatureVector) int {

@@ -386,15 +386,14 @@ func constantHeaderValueFromShape(shape mitm.FlavorShape, name string) string {
 
 var wireFlavorReplayHeaders = map[string]bool{
 	"anthropic-dangerous-direct-browser-access": true,
-	"anthropic-dispatch-id":                     true,
-	"x-app":                                     true,
-	"x-stainless-arch":                          true,
-	"x-stainless-lang":                          true,
-	"x-stainless-os":                            true,
-	string(stainlessHeaderPackageVersion):       true,
-	string(stainlessHeaderRuntime):              true,
-	string(stainlessHeaderRuntimeVersion):       true,
-	string(stainlessHeaderTimeout):              true,
+	"x-app":                               true,
+	"x-stainless-arch":                    true,
+	"x-stainless-lang":                    true,
+	"x-stainless-os":                      true,
+	string(stainlessHeaderPackageVersion): true,
+	string(stainlessHeaderRuntime):        true,
+	string(stainlessHeaderRuntimeVersion): true,
+	string(stainlessHeaderTimeout):        true,
 }
 
 var wireFlavorHandledHeaders = map[string]bool{

@@ -2,7 +2,16 @@ package anthropic
 
 import (
 	"encoding/json"
+	"strings"
 )
+
+// StreamMessageStart carries the upstream message identifier emitted on
+// Anthropic's message_start SSE event (for example "msg_...").
+type StreamMessageStart struct {
+	MessageID string
+}
+
+func (StreamMessageStart) isStreamEvent() {}
 
 // The decoder stores nil for a cache count that message_start omits or sets
 // to null.
@@ -15,6 +24,7 @@ type streamMessageUsage struct {
 
 // streamMessage is the message object inside a message_start event.
 type streamMessage struct {
+	ID    string             `json:"id"`
 	Usage streamMessageUsage `json:"usage"`
 }
 
@@ -132,8 +142,7 @@ func dispatchSSE(
 	case anthropicSSEEventPing:
 		return nil
 	case anthropicSSEEventMessageStart:
-		handleSSEMessageStart(data, usage)
-		return nil
+		return handleSSEMessageStart(data, sink, usage)
 	case anthropicSSEEventContentBlockStart:
 		return handleSSEContentBlockStart(data, sink, blockTypes)
 	case anthropicSSEEventContentBlockDelta:
@@ -178,12 +187,16 @@ const (
 	anthropicSSEDeltaSignature anthropicSSEDeltaType = "signature_delta"
 )
 
-func handleSSEMessageStart(data string, usage *Usage) {
+func handleSSEMessageStart(data string, sink EventSink, usage *Usage) error {
 	var ev streamMessageStartEvent
-	if err := json.Unmarshal([]byte(data), &ev); err != nil {
-		return
+	if err := json.Unmarshal([]byte(data), &ev); err == nil {
+		return applySSEMessageStart(ev, sink, usage)
 	}
 
+	return nil
+}
+
+func applySSEMessageStart(ev streamMessageStartEvent, sink EventSink, usage *Usage) error {
 	usage.InputTokens = ev.Message.Usage.InputTokens
 	usage.OutputTokens = ev.Message.Usage.OutputTokens
 	creation := ev.Message.Usage.CacheCreationInputTokens
@@ -197,6 +210,12 @@ func handleSSEMessageStart(data string, usage *Usage) {
 	}
 
 	usage.CacheCountsReported = creation != nil && read != nil
+
+	if id := strings.TrimSpace(ev.Message.ID); id != "" && sink != nil {
+		return sink(StreamMessageStart{MessageID: id})
+	}
+
+	return nil
 }
 
 func handleSSEContentBlockStart(data string, sink EventSink, blockTypes map[int]string) error {

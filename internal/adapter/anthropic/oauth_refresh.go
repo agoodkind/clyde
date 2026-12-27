@@ -443,17 +443,6 @@ func readProfileDocumentFromFile(
 
 	raw, readErr := os.ReadFile(path)
 	if readErr != nil {
-		log.WarnContext(
-			ctx,
-			"adapter.claude.auth.refresh_read_failed",
-			"concern",
-			"adapter.providers.anthropic.oauth",
-			"path",
-			path,
-			"err",
-			readErr.Error(),
-		)
-
 		return nil, profileFileStat{mtime: 0, size: 0}, fmt.Errorf(
 			"read profile credentials %s: %w",
 			path,
@@ -608,6 +597,10 @@ func (m *AuthManager) exchangeRefreshTokenLocked(
 		m.now(),
 	)
 	if refreshErr != nil {
+		if IsPermanentRefreshFailure(refreshErr) {
+			m.unsaved = nil
+		}
+
 		m.logRefreshFailure(ctx, refreshErr)
 
 		return nil, refreshErr
@@ -785,11 +778,25 @@ func (m *AuthManager) unsavedProfileFileUnchanged() bool {
 
 	info, err := os.Stat(m.credentialsFile)
 	if err != nil {
-		return true
+		return false
 	}
 
-	return info.ModTime().UnixNano() == m.unsaved.fileStat.mtime &&
-		info.Size() == m.unsaved.fileStat.size
+	if info.ModTime().UnixNano() != m.unsaved.fileStat.mtime ||
+		info.Size() != m.unsaved.fileStat.size {
+		return false
+	}
+
+	raw, readErr := os.ReadFile(m.credentialsFile)
+	if readErr != nil {
+		return false
+	}
+
+	var doc oauthcredentials.Document
+	if unmarshalErr := json.Unmarshal(raw, &doc); unmarshalErr != nil {
+		return false
+	}
+
+	return oauthcredentials.Fingerprint(doc.ClaudeAIOauth) == m.unsaved.diskFingerprint
 }
 
 func (m *AuthManager) acquireNamedProfileRefreshLock(ctx context.Context) (func(), error) {

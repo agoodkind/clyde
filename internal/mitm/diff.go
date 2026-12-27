@@ -184,8 +184,8 @@ func DiffSnapshots(reference, candidate Snapshot) DiffReport {
 // upstream client reference snapshot. When an adapter flavor shares a slug
 // with reference, those two flavors are compared directly. When an adapter
 // flavor does not match any reference slug, it is compared against the best
-// reference flavor (preferring a matching model feature vector, then an
-// interactive flavor, then highest RecordCount) so adapter drift always
+// reference flavor (preferring a matching model feature vector, then a flavor
+// with a rich request shape, then highest RecordCount) so adapter drift always
 // surfaces concrete field, header, and beta differences.
 func DiffAdapterSnapshot(reference, adapter Snapshot) DiffReport {
 	upstream := reference.Upstream.Name
@@ -234,12 +234,16 @@ func DiffAdapterSnapshot(reference, adapter Snapshot) DiffReport {
 	)
 
 	for _, cand := range adapterFlavors {
-		ref, ok := refBySlug[cand.Slug]
-		if !ok {
+		ref, exactMatch := refBySlug[cand.Slug]
+		if !exactMatch {
 			ref = bestReferenceFlavor(reference.Flavors, cand)
 		}
 
 		fr := diffFlavor(ref, cand)
+		if !exactMatch {
+			fr.Slug = cand.Slug
+		}
+
 		if fr.HasDiverged() {
 			report.FlavorReports = append(report.FlavorReports, fr)
 		}
@@ -266,10 +270,10 @@ func referenceFlavorBetter(a, b, cand FlavorShape) bool {
 		return aModelMatch
 	}
 
-	aInteractive := isInteractiveFlavor(a)
-	bInteractive := isInteractiveFlavor(b)
-	if aInteractive != bInteractive {
-		return aInteractive
+	aRich := hasRichRequestShape(a)
+	bRich := hasRichRequestShape(b)
+	if aRich != bRich {
+		return aRich
 	}
 
 	if a.RecordCount != b.RecordCount {
@@ -302,11 +306,7 @@ func sharesModelFeatureVector(a, b []RequestFeatures) bool {
 	return false
 }
 
-func isInteractiveFlavor(flavor FlavorShape) bool {
-	if strings.Contains(strings.ToLower(flavor.Slug), "interactive") {
-		return true
-	}
-
+func hasRichRequestShape(flavor FlavorShape) bool {
 	keys := flavorBodyKeys(flavor)
 
 	return keys["tools"] || keys["system"]

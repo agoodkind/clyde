@@ -59,6 +59,7 @@ type StreamTranslator struct {
 	pendingInputTokens int
 	lastStopReason     string
 	lastOutputTokens   int
+	upstreamResponseID string
 	visibleText        strings.Builder
 	// thinkingTextSeen records whether the current thinking block has
 	// carried at least one non-empty thinking_delta. Opus 4.8 with the
@@ -84,6 +85,7 @@ func NewStreamTranslator(ctx context.Context, reqID, modelAlias string) *StreamT
 		pendingInputTokens: 0,
 		lastStopReason:     "",
 		lastOutputTokens:   0,
+		upstreamResponseID: "",
 		visibleText:        strings.Builder{},
 		thinkingTextSeen:   false,
 		renderer: adapterrender.NewEventRendererWithContext(
@@ -180,12 +182,23 @@ func resolveStreamEventName(eventName string, dataJSON []byte) string {
 	return evName
 }
 
-// handleMessageStart records the upstream's reported input-token count.
+// UpstreamResponseID returns the upstream message ID observed on
+// Anthropic's message_start event, or empty when none was received.
+func (t *StreamTranslator) UpstreamResponseID() string {
+	if t == nil {
+		return ""
+	}
+
+	return t.upstreamResponseID
+}
+
+// handleMessageStart records the upstream message ID and input-token count.
 func (t *StreamTranslator) handleMessageStart(
 	dataJSON []byte,
 ) ([]Event, bool, string, *OpenAIUsage, error) {
 	var ev struct {
 		Message struct {
+			ID    string        `json:"id"`
 			Usage *AnthSSEUsage `json:"usage"`
 		} `json:"message"`
 	}
@@ -199,6 +212,10 @@ func (t *StreamTranslator) handleMessageStart(
 		)
 
 		return nil, false, "", nil, fmt.Errorf("unmarshal anthropic message_start event: %w", err)
+	}
+
+	if id := strings.TrimSpace(ev.Message.ID); id != "" {
+		t.upstreamResponseID = id
 	}
 
 	if ev.Message.Usage != nil {

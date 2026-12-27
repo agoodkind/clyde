@@ -20,6 +20,15 @@ type StreamClient interface {
 	) (anthropic.Usage, string, error)
 }
 
+// TranslatorResult summarizes the terminal metadata observed while
+// translating an Anthropic stream.
+type TranslatorResult struct {
+	Usage              anthropic.Usage
+	StopReason         string
+	FinishReason       string
+	UpstreamResponseID string
+}
+
 // RunTranslatorEvents is part of Clyde's typed adapter surface.
 func RunTranslatorEvents(
 	client StreamClient,
@@ -28,9 +37,104 @@ func RunTranslatorEvents(
 	resolved *adapterresolver.ResolvedRequest,
 	reqID string,
 	emit func(adapterrender.Event) error,
-) (anthropic.Usage, string, string, error) {
+) (TranslatorResult, error) {
 	tr := NewStreamTranslator(ctx, reqID, requestAlias(resolved))
-	msgStartPayload, err := json.Marshal(
+	msgStartPayload, err := marshalInitialMessageStart()
+	if err != nil {
+		slog.WarnContext(
+			ctx,
+			"adapter.anthropic.translator.marshal_message_start_failed",
+			"concern",
+			"adapter.providers.anthropic.request",
+			"err",
+			err,
+		)
+
+		return TranslatorResult{}, fmt.Errorf("marshal anthropic message_start: %w", err)
+	}
+
+	if _, err := emitTranslatorEvents(tr, "message_start", msgStartPayload, emit); err != nil {
+		return TranslatorResult{}, err
+	}
+
+	var streamStopReason string
+	anthUsage, _, err := client.StreamEvents(
+		ctx,
+		anthReq,
+		func(ev anthropic.StreamEvent) error {
+			if stopEv, ok := ev.(anthropic.StreamStop); ok {
+				streamStopReason = stopEv.StopReason
+				return nil
+			}
+
+			evName, payload, ok := StreamEventToTranslatorSSE(ev)
+			if !ok {
+				return nil
+			}
+
+			_, err := emitTranslatorEvents(tr, evName, payload, emit)
+
+			return err
+		},
+	)
+	res := TranslatorResult{
+		Usage:              anthUsage,
+		StopReason:         streamStopReason,
+		FinishReason:       "",
+		UpstreamResponseID: tr.UpstreamResponseID(),
+	}
+	if err != nil {
+		slog.WarnContext(
+			ctx,
+			"adapter.anthropic.translator.stream_events_failed",
+			"concern",
+			"adapter.providers.anthropic.request",
+			"err",
+			err,
+		)
+
+		return res, fmt.Errorf("stream anthropic translator events: %w", err)
+	}
+
+	mdPayload, err := marshalFinalMessageDelta(streamStopReason, anthUsage.OutputTokens)
+	if err != nil {
+		slog.WarnContext(
+			ctx,
+			"adapter.anthropic.translator.marshal_message_delta_failed",
+			"concern",
+			"adapter.providers.anthropic.request",
+			"err",
+			err,
+		)
+
+		return res, fmt.Errorf("marshal anthropic message_delta: %w", err)
+	}
+
+	if _, err := emitTranslatorEvents(tr, "message_delta", mdPayload, emit); err != nil {
+		return res, err
+	}
+
+	finishReason, err := emitTranslatorEvents(tr, "message_stop", []byte("{}"), emit)
+	if err != nil {
+		res.Usage = anthropic.Usage{
+			InputTokens:              0,
+			OutputTokens:             0,
+			CacheCreationInputTokens: 0,
+			CacheReadInputTokens:     0,
+			CacheCountsReported:      false,
+			ThinkingTokens:           nil,
+		}
+
+		return res, err
+	}
+
+	res.FinishReason = finishReason
+
+	return res, nil
+}
+
+func marshalInitialMessageStart() ([]byte, error) {
+	payload, err := json.Marshal(
 		struct {
 			Message struct {
 				Usage struct {
@@ -56,59 +160,22 @@ func RunTranslatorEvents(
 		},
 	)
 	if err != nil {
-		slog.WarnContext(
-			ctx,
-			"adapter.anthropic.translator.marshal_message_start_failed",
+		slog.Warn(
+			"adapter.anthropic.marshal_initial_message_start_failed",
 			"concern",
-			"adapter.providers.anthropic.request",
+			"adapter.providers.anthropic.stream",
 			"err",
 			err,
 		)
 
-		return anthropic.Usage{}, "", "", fmt.Errorf("marshal anthropic message_start: %w", err)
+		return nil, fmt.Errorf("marshal initial message_start: %w", err)
 	}
 
-	if _, err := emitTranslatorEvents(tr, "message_start", msgStartPayload, emit); err != nil {
-		return anthropic.Usage{}, "", "", err
-	}
+	return payload, nil
+}
 
-	var streamStopReason string
-	anthUsage, _, err := client.StreamEvents(
-		ctx,
-		anthReq,
-		func(ev anthropic.StreamEvent) error {
-			if stopEv, ok := ev.(anthropic.StreamStop); ok {
-				streamStopReason = stopEv.StopReason
-				return nil
-			}
-
-			evName, payload, ok := StreamEventToTranslatorSSE(ev)
-			if !ok {
-				return nil
-			}
-
-			_, err := emitTranslatorEvents(tr, evName, payload, emit)
-
-			return err
-		},
-	)
-	if err != nil {
-		slog.WarnContext(
-			ctx,
-			"adapter.anthropic.translator.stream_events_failed",
-			"concern",
-			"adapter.providers.anthropic.request",
-			"err",
-			err,
-		)
-
-		return anthUsage, streamStopReason, "", fmt.Errorf(
-			"stream anthropic translator events: %w",
-			err,
-		)
-	}
-
-	mdPayload, err := json.Marshal(
+func marshalFinalMessageDelta(stopReason string, outputTokens int) ([]byte, error) {
+	payload, err := json.Marshal(
 		struct {
 			Delta struct {
 				StopReason string `json:"stop_reason"`
@@ -120,41 +187,28 @@ func RunTranslatorEvents(
 			Delta: struct {
 				StopReason string `json:"stop_reason"`
 			}{
-				StopReason: streamStopReason,
+				StopReason: stopReason,
 			},
 			Usage: struct {
 				OutputTokens int `json:"output_tokens"`
 			}{
-				OutputTokens: anthUsage.OutputTokens,
+				OutputTokens: outputTokens,
 			},
 		},
 	)
 	if err != nil {
-		slog.WarnContext(
-			ctx,
-			"adapter.anthropic.translator.marshal_message_delta_failed",
+		slog.Warn(
+			"adapter.anthropic.marshal_final_message_delta_failed",
 			"concern",
-			"adapter.providers.anthropic.request",
+			"adapter.providers.anthropic.stream",
 			"err",
 			err,
 		)
 
-		return anthUsage, streamStopReason, "", fmt.Errorf(
-			"marshal anthropic message_delta: %w",
-			err,
-		)
+		return nil, fmt.Errorf("marshal final message_delta: %w", err)
 	}
 
-	if _, err := emitTranslatorEvents(tr, "message_delta", mdPayload, emit); err != nil {
-		return anthUsage, streamStopReason, "", err
-	}
-
-	finishReason, err := emitTranslatorEvents(tr, "message_stop", []byte("{}"), emit)
-	if err != nil {
-		return anthropic.Usage{}, streamStopReason, "", err
-	}
-
-	return anthUsage, streamStopReason, finishReason, nil
+	return payload, nil
 }
 
 func emitTranslatorEvents(

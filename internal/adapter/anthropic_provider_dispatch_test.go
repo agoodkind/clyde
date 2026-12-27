@@ -14,6 +14,7 @@ import (
 
 	"goodkind.io/clyde/internal/adapter/anthropic"
 	adapteropenai "goodkind.io/clyde/internal/adapter/openai"
+	adapterprovider "goodkind.io/clyde/internal/adapter/provider"
 	adapterresolver "goodkind.io/clyde/internal/adapter/resolver"
 	"goodkind.io/clyde/internal/config"
 )
@@ -539,6 +540,12 @@ func TestAnthropicIngressProviderErrorPreservesNativeRateLimitShape(t *testing.T
 func TestAnthropicLineageTrackerAndBuildWire(t *testing.T) {
 	t.Parallel()
 
+	providerReg := adapterprovider.NewRegistry()
+	providerReg.RegisterRoute(
+		anthropic.NewProvider(adapterprovider.Deps{}, anthropic.ProviderOptions{}),
+		providerDispatch{},
+	)
+
 	server := &Server{
 		anthr: anthropic.New(
 			nil,
@@ -550,7 +557,8 @@ func TestAnthropicLineageTrackerAndBuildWire(t *testing.T) {
 				CCEntrypoint:       "sdk-cli",
 			},
 		),
-		log: slog.New(slog.NewTextHandler(io.Discard, nil)),
+		providerRegistry: providerReg,
+		log:              slog.New(slog.NewTextHandler(io.Discard, nil)),
 	}
 
 	resolved := adapterresolver.ResolvedRequest{
@@ -647,9 +655,9 @@ func TestAnthropicLineageTrackerAndBuildWire(t *testing.T) {
 func TestAnthropicLineageTrackerBounds(t *testing.T) {
 	t.Parallel()
 
-	var tracker anthropicLineageTracker
+	tracker := anthropic.NewLineageTracker()
 
-	for i := range anthropicLineageMaxMessageIDs + 5 {
+	for i := range anthropic.LineageMaxMessageIDs + 5 {
 		tracker.Record("conv-cap", fmt.Sprintf("msg_%02d", i))
 	}
 
@@ -658,15 +666,15 @@ func TestAnthropicLineageTrackerBounds(t *testing.T) {
 		t.Fatal("expected conv-cap to be tracked")
 	}
 
-	if len(snap.PreviousMessageIDs) != anthropicLineageMaxMessageIDs {
+	if len(snap.PreviousMessageIDs) != anthropic.LineageMaxMessageIDs {
 		t.Fatalf(
 			"len(PreviousMessageIDs) = %d, want %d",
 			len(snap.PreviousMessageIDs),
-			anthropicLineageMaxMessageIDs,
+			anthropic.LineageMaxMessageIDs,
 		)
 	}
 
-	if snap.PreviousMessageID != fmt.Sprintf("msg_%02d", anthropicLineageMaxMessageIDs+4) {
+	if snap.PreviousMessageID != fmt.Sprintf("msg_%02d", anthropic.LineageMaxMessageIDs+4) {
 		t.Fatalf("PreviousMessageID = %q, want latest", snap.PreviousMessageID)
 	}
 
@@ -674,9 +682,9 @@ func TestAnthropicLineageTrackerBounds(t *testing.T) {
 		t.Fatalf("oldest retained message ID = %q, want msg_05", snap.PreviousMessageIDs[0])
 	}
 
-	var convTracker anthropicLineageTracker
+	convTracker := anthropic.NewLineageTracker()
 
-	for i := range anthropicLineageMaxConversations + 3 {
+	for i := range anthropic.LineageMaxConversations + 3 {
 		convTracker.Record(fmt.Sprintf("conv_%04d", i), "msg_1")
 	}
 
@@ -685,8 +693,95 @@ func TestAnthropicLineageTrackerBounds(t *testing.T) {
 	}
 
 	if _, exists := convTracker.Lookup(
-		fmt.Sprintf("conv_%04d", anthropicLineageMaxConversations+2),
+		fmt.Sprintf("conv_%04d", anthropic.LineageMaxConversations+2),
 	); !exists {
 		t.Fatal("expected newest conversation to be retained")
+	}
+}
+
+func TestAnthropicMessageStartIDRecordedInLineage(t *testing.T) {
+	t.Parallel()
+
+	var capturedBodies [][]byte
+	turn := 0
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		capturedBodies = append(capturedBodies, body)
+		turn++
+
+		msgID := fmt.Sprintf("msg_turn_%d", turn)
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = io.WriteString(
+			w,
+			"event: message_start\n"+
+				`data: {"type":"message_start","message":{"id":"`+msgID+`","type":"message","role":"assistant","content":[],"usage":{"input_tokens":5,"output_tokens":0,"cache_creation_input_tokens":0,"cache_read_input_tokens":0}}}`+"\n\n"+
+				"event: content_block_start\n"+
+				`data: {"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}`+"\n\n"+
+				"event: content_block_delta\n"+
+				`data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"hi"}}`+"\n\n"+
+				"event: content_block_stop\n"+
+				`data: {"type":"content_block_stop","index":0}`+"\n\n"+
+				"event: message_delta\n"+
+				`data: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":2}}`+"\n\n"+
+				"event: message_stop\n"+
+				`data: {"type":"message_stop"}`+"\n\n",
+		)
+	}))
+	t.Cleanup(upstream.Close)
+
+	cfg := baseConfig()
+	cfg.Anthropic.Enabled = true
+	cfg.Anthropic.OAuth.MessagesURL = upstream.URL + "/v1/messages"
+
+	srv, err := New(
+		t.Context(),
+		cfg,
+		config.LoggingConfig{},
+		Deps{
+			GetAuth: func(adapterresolver.ProviderID) adapterprovider.AuthLookup {
+				return routingTestAuth{}
+			},
+			CaptureStore: seedClaudeReplayBaseline(t),
+			ReplyStore:   testReplyStore(t),
+		},
+		slog.New(slog.NewTextHandler(io.Discard, nil)),
+	)
+	if err != nil {
+		t.Fatalf("New server: %v", err)
+	}
+
+	reqBody := `{"model":"clyde-haiku-4.5-medium","metadata":{"cursorConversationId":"conv-lineage-e2e"},"messages":[{"role":"user","content":"turn 1"}]}`
+
+	for i := range 2 {
+		req := httptest.NewRequest(
+			http.MethodPost,
+			"/v1/chat/completions",
+			strings.NewReader(reqBody),
+		)
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		srv.mux.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("turn %d status = %d, body = %s", i+1, rec.Code, rec.Body.String())
+		}
+	}
+
+	if len(capturedBodies) != 2 {
+		t.Fatalf("captured %d upstream requests, want 2", len(capturedBodies))
+	}
+
+	var secondReq anthropic.Request
+	if err := json.Unmarshal(capturedBodies[1], &secondReq); err != nil {
+		t.Fatalf("unmarshal second upstream request: %v", err)
+	}
+
+	if secondReq.Thread == nil || secondReq.Thread.PreviousMessageID != "msg_turn_1" {
+		t.Fatalf("second Thread = %+v, want previous_message_id=msg_turn_1", secondReq.Thread)
+	}
+
+	if secondReq.DataFlow == nil ||
+		len(secondReq.DataFlow.PreviousMessageIDs) != 1 ||
+		secondReq.DataFlow.PreviousMessageIDs[0] != "msg_turn_1" {
+		t.Fatalf("second DataFlow = %+v, want [msg_turn_1]", secondReq.DataFlow)
 	}
 }

@@ -105,10 +105,9 @@ type Server struct {
 	// ingress is this Server's own ingress contract. It owns a
 	// per-Server ChatIdentityResolver so branch/fork state is isolated
 	// per Server rather than shared through the package-level registry.
-	ingress          ingresscontract.IngressContract
-	portPolicies     map[int]listenerPolicy
-	compactionV2     *adaptercodex.RawResponsesCompactionV2Registry
-	anthropicLineage anthropicLineageTracker
+	ingress      ingresscontract.IngressContract
+	portPolicies map[int]listenerPolicy
+	compactionV2 *adaptercodex.RawResponsesCompactionV2Registry
 }
 
 // New constructs a Server from the given adapter config. The deps
@@ -203,7 +202,6 @@ func New(
 		ingress:              newServerIngress(),
 		portPolicies:         buildListenerPolicies(cfg.Listeners),
 		compactionV2:         adaptercodex.NewRawResponsesCompactionV2Registry(nil),
-		anthropicLineage:     anthropicLineageTracker{mu: sync.Mutex{}, entries: nil, order: nil},
 	}
 	s.setConfigRegistry(registry)
 	policies, err := resolveAdapterLogPolicies(ctx, log, logging)
