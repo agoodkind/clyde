@@ -166,17 +166,33 @@ func (c *Client) recordRejectedBetaFlags(flags []string) {
 	c.rejectedBetasMu.Unlock()
 }
 
+func (c *Client) checkMessagesWireParity(
+	ctx context.Context,
+	req Request,
+	headers http.Header,
+	body []byte,
+	flavor WireFlavor,
+) {
+	stripFlags := c.effectiveStripWireFlagsForRequest(flavor.AnthropicBeta, len(req.Safeguards) > 0)
+	CheckWireParity(ctx, req.Model, headers, body, flavor, stripFlags)
+}
+
 func (c *Client) retryWithoutRejectedBeta(
 	ctx context.Context,
 	req Request,
 	body []byte,
 	flavor WireFlavor,
 	resp *http.Response,
-	sentBeta string,
+	httpReq *http.Request,
 	postStarted time.Time,
 ) (*http.Response, time.Time) {
 	if resp == nil || resp.StatusCode != http.StatusBadRequest {
 		return resp, postStarted
+	}
+
+	sentBeta := ""
+	if httpReq != nil {
+		sentBeta = httpReq.Header.Get("Anthropic-Beta")
 	}
 
 	errBody := readDecodedBody(resp)

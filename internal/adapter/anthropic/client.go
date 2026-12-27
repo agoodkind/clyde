@@ -541,14 +541,7 @@ func (c *Client) do(ctx context.Context, req Request) (*http.Response, error) {
 		return nil, err
 	}
 
-	CheckWireParity(
-		ctx,
-		req.Model,
-		httpReq.Header,
-		body,
-		flavor,
-		c.effectiveStripWireFlagsForRequest(flavor.AnthropicBeta, len(req.Safeguards) > 0),
-	)
+	c.checkMessagesWireParity(ctx, req, httpReq.Header, body, flavor)
 
 	postStarted := clock.Now()
 	ex := egressExchange{
@@ -577,13 +570,7 @@ func (c *Client) do(ctx context.Context, req Request) (*http.Response, error) {
 
 	resp, postStarted = c.retryWithOtherLogin(ctx, req, body, flavor, resp, postStarted)
 	resp, postStarted = c.retryWithoutRejectedBeta(
-		ctx,
-		req,
-		body,
-		flavor,
-		resp,
-		httpReq.Header.Get("Anthropic-Beta"),
-		postStarted,
+		ctx, req, body, flavor, resp, httpReq, postStarted,
 	)
 
 	base := responseEvent{
