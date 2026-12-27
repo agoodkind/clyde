@@ -2,6 +2,7 @@ package antigravity
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"log/slog"
 	"strings"
@@ -9,6 +10,7 @@ import (
 	"goodkind.io/clyde/internal/adapter/openai"
 	"goodkind.io/clyde/internal/adapter/render"
 	"goodkind.io/clyde/internal/adapter/resolver"
+	"goodkind.io/clyde/internal/slogger"
 )
 
 // InvalidRequestError identifies input that cannot be represented by Gemini.
@@ -72,12 +74,13 @@ func BuildGenerateContent(
 	request resolver.ResolvedRequest,
 	includeThoughts bool,
 ) (GenerateContentRequest, error) {
-	body, _, err := buildGenerateContent(request, includeThoughts)
+	body, _, err := buildGenerateContent(context.Background(), request, includeThoughts)
 
 	return body, err
 }
 
 func buildGenerateContent(
+	ctx context.Context,
 	request resolver.ResolvedRequest,
 	includeThoughts bool,
 ) (GenerateContentRequest, string, error) {
@@ -121,6 +124,8 @@ func buildGenerateContent(
 			result.Contents = append(result.Contents, item)
 		}
 	}
+
+	result.Contents = dropTrailingModelTurns(ctx, request, result.Contents)
 
 	ensureFunctionCallSignatures(result.Contents)
 
@@ -398,6 +403,90 @@ func inlineDataPart(image *inlineData) part {
 		FunctionResponse: nil,
 		ThoughtSignature: "",
 	}
+}
+
+// dropTrailingModelTurns removes trailing model turns that do not contain a
+// functionCall when at least one non-model turn precedes them. Clients such as
+// Codex and Cursor can resume an interrupted streamed turn by sending a
+// completed reasoning item or visible assistant text prefix as the final input
+// item, which Gemini rejects with HTTP 400 ("Requests ending with a model turn
+// are not supported.").
+func dropTrailingModelTurns(
+	ctx context.Context,
+	request resolver.ResolvedRequest,
+	contents []content,
+) []content {
+	droppedTurns := 0
+	partCount := 0
+	textBytes := 0
+
+	for len(contents) >= 2 {
+		last := contents[len(contents)-1]
+		if last.Role != roleModel || contentHasFunctionCall(last) {
+			break
+		}
+
+		if !hasNonModelTurn(contents[:len(contents)-1]) {
+			break
+		}
+
+		droppedTurns++
+		partCount += len(last.Parts)
+
+		for _, item := range last.Parts {
+			if item.Text != nil {
+				textBytes += len(*item.Text)
+			}
+		}
+
+		contents = contents[:len(contents)-1]
+	}
+
+	if droppedTurns > 0 {
+		const trailingDropLogAttrCount = 7
+
+		corrAttrs := request.Correlation.Attrs()
+		attrs := make([]slog.Attr, 0, trailingDropLogAttrCount+len(corrAttrs))
+		attrs = append(
+			attrs,
+			slog.String("component", "adapter"),
+			slog.String("concern", slogger.ConcernAdapterProviderAntigravity),
+			slog.String("model", request.Model),
+			slog.String("request_id", request.RequestID),
+			slog.Int("dropped_turns", droppedTurns),
+			slog.Int("part_count", partCount),
+			slog.Int("text_bytes", textBytes),
+		)
+		attrs = append(attrs, corrAttrs...)
+		slog.Default().LogAttrs(
+			ctx,
+			slog.LevelInfo,
+			"adapter.antigravity.trailing_model_turn.dropped",
+			attrs...,
+		)
+	}
+
+	return contents
+}
+
+func contentHasFunctionCall(entry content) bool {
+	for _, item := range entry.Parts {
+		if item.FunctionCall != nil {
+			return true
+		}
+	}
+
+	return false
+}
+
+func hasNonModelTurn(contents []content) bool {
+	for _, entry := range contents {
+		if entry.Role != roleModel {
+			return true
+		}
+	}
+
+	return false
 }
 
 // ensureFunctionCallSignatures populates Google's documented validator-bypass

@@ -26,6 +26,10 @@ type registryMember[M Meta] struct {
 func (m registryMember[M]) component() string { return m.reg.component }
 
 func (m registryMember[M]) activeCount(grace time.Duration) int {
+	if m.memSpec.SkipIdleGrace {
+		return m.reg.Count()
+	}
+
 	return m.reg.ActiveCount(grace)
 }
 

@@ -235,7 +235,7 @@ func (p *Provider) Execute(
 	var result provider.Result
 	order := p.keepAlives.turnOrder()
 
-	body, syntheticWebSearch, err := buildGenerateContent(request, p.includeThoughts)
+	body, syntheticWebSearch, err := buildGenerateContent(ctx, request, p.includeThoughts)
 	if err != nil {
 		return result, err
 	}

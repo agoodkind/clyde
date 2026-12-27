@@ -446,6 +446,7 @@ func attachConversationSemanticRuntime(
 			Phase:         livetrack.PhaseStorage,
 			QuietRelevant: false,
 			CancelNoWait:  false,
+			SkipIdleGrace: false,
 		},
 		livetrack.Options[conversationSemanticConnectionMeta]{
 			Component:     "daemon",

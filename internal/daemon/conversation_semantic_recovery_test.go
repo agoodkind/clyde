@@ -192,6 +192,7 @@ func newTestSemanticRuntime(
 			Phase:         livetrack.PhaseWorkers,
 			QuietRelevant: false,
 			CancelNoWait:  false,
+			SkipIdleGrace: false,
 		},
 		livetrack.Options[conversationSemanticConnectionMeta]{
 			Component:     "daemon",

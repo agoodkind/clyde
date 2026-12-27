@@ -326,3 +326,82 @@ func TestBuildGenerateContentToolResultImageFallback(t *testing.T) {
 		)
 	}
 }
+
+func TestBuildGenerateContentDropsTrailingModelTurns(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name     string
+		input    string
+		expected string
+	}{
+		{
+			name:     "trailing reasoning after tool result",
+			input:    `{"messages":[{"role":"user","content":"inspect"},{"role":"assistant","tool_calls":[{"type":"function","id":"call_1","function":{"name":"read","arguments":"{}"}}]},{"role":"tool","tool_call_id":"call_1","content":"ok"},{"role":"assistant","reasoning":"interrupted thought"}]}`,
+			expected: `{"contents":[{"role":"user","parts":[{"text":"inspect"}]},{"role":"model","parts":[{"functionCall":{"id":"call_1","name":"read","args":{}},"thoughtSignature":"skip_thought_signature_validator"}]},{"role":"user","parts":[{"functionResponse":{"id":"call_1","name":"read","response":{"output":"ok"}}}]}]}`,
+		},
+		{
+			name:     "trailing assistant text after user",
+			input:    `{"messages":[{"role":"user","content":"hello"},{"role":"assistant","content":"partial prefix"}]}`,
+			expected: `{"contents":[{"role":"user","parts":[{"text":"hello"}]}]}`,
+		},
+		{
+			name:     "consecutive trailing reasoning and text after tool result",
+			input:    `{"messages":[{"role":"user","content":"inspect"},{"role":"assistant","tool_calls":[{"type":"function","id":"call_1","function":{"name":"read","arguments":"{}"}}]},{"role":"tool","tool_call_id":"call_1","content":"ok"},{"role":"assistant","reasoning":"thought"},{"role":"assistant","content":"partial"}]}`,
+			expected: `{"contents":[{"role":"user","parts":[{"text":"inspect"}]},{"role":"model","parts":[{"functionCall":{"id":"call_1","name":"read","args":{}},"thoughtSignature":"skip_thought_signature_validator"}]},{"role":"user","parts":[{"functionResponse":{"id":"call_1","name":"read","response":{"output":"ok"}}}]}]}`,
+		},
+		{
+			name:     "trailing assistant tool call preserved",
+			input:    `{"messages":[{"role":"user","content":"inspect"},{"role":"assistant","tool_calls":[{"type":"function","id":"call_1","function":{"name":"read","arguments":"{}"}}]}]}`,
+			expected: `{"contents":[{"role":"user","parts":[{"text":"inspect"}]},{"role":"model","parts":[{"functionCall":{"id":"call_1","name":"read","args":{}},"thoughtSignature":"skip_thought_signature_validator"}]}]}`,
+		},
+		{
+			name:     "single assistant turn preserved",
+			input:    `{"messages":[{"role":"assistant","content":"solo"}]}`,
+			expected: `{"contents":[{"role":"model","parts":[{"text":"solo"}]}]}`,
+		},
+		{
+			name:     "multi-turn model-only preserved",
+			input:    `{"messages":[{"role":"assistant","reasoning":"thought"},{"role":"assistant","content":"solo"}]}`,
+			expected: `{"contents":[{"role":"model","parts":[{"text":"thought"}]},{"role":"model","parts":[{"text":"solo"}]}]}`,
+		},
+		{
+			name:     "trailing text after tool call model turn dropped",
+			input:    `{"messages":[{"role":"user","content":"inspect"},{"role":"assistant","tool_calls":[{"type":"function","id":"call_1","function":{"name":"read","arguments":"{}"}}]},{"role":"assistant","content":"partial"}]}`,
+			expected: `{"contents":[{"role":"user","parts":[{"text":"inspect"}]},{"role":"model","parts":[{"functionCall":{"id":"call_1","name":"read","args":{}},"thoughtSignature":"skip_thought_signature_validator"}]}]}`,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(
+			tc.name,
+			func(t *testing.T) {
+				t.Parallel()
+				var input openai.ChatRequest
+				if err := json.Unmarshal([]byte(tc.input), &input); err != nil {
+					t.Fatal(err)
+				}
+
+				built, err := antigravity.BuildGenerateContent(
+					resolver.ResolvedRequest{
+						Model:  "gemini-4-neon-medium",
+						OpenAI: input,
+					},
+					false,
+				)
+				if err != nil {
+					t.Fatalf("BuildGenerateContent: %v", err)
+				}
+
+				wire, err := json.Marshal(built)
+				if err != nil {
+					t.Fatalf("marshal: %v", err)
+				}
+
+				if string(wire) != tc.expected {
+					t.Fatalf("got  %s\nwant %s", string(wire), tc.expected)
+				}
+			},
+		)
+	}
+}

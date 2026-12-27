@@ -121,7 +121,12 @@ func TestAwaitQuietReturnsWhenActive(t *testing.T) {
 	g := NewGroup(GroupOptions{Log: groupTestLogger()})
 	ingress := Attach[testMeta](
 		g,
-		MemberSpec{Phase: PhaseIngress, QuietRelevant: true, CancelNoWait: false},
+		MemberSpec{
+			Phase:         PhaseIngress,
+			QuietRelevant: true,
+			CancelNoWait:  false,
+			SkipIdleGrace: false,
+		},
 		Options[testMeta]{
 			Component: "ingress",
 			Concern:   "test.ingress",
@@ -130,7 +135,12 @@ func TestAwaitQuietReturnsWhenActive(t *testing.T) {
 	)
 	worker := Attach[testMeta](
 		g,
-		MemberSpec{Phase: PhaseWorkers, QuietRelevant: false, CancelNoWait: false},
+		MemberSpec{
+			Phase:         PhaseWorkers,
+			QuietRelevant: false,
+			CancelNoWait:  false,
+			SkipIdleGrace: false,
+		},
 		Options[testMeta]{Component: "worker", Concern: "test.worker", PollEvery: time.Millisecond},
 	)
 	if _, err := worker.Register(
@@ -170,7 +180,12 @@ func TestAwaitQuietImmediateWhenEmpty(t *testing.T) {
 	g := NewGroup(GroupOptions{Log: groupTestLogger()})
 	_ = Attach[testMeta](
 		g,
-		MemberSpec{Phase: PhaseIngress, QuietRelevant: true, CancelNoWait: false},
+		MemberSpec{
+			Phase:         PhaseIngress,
+			QuietRelevant: true,
+			CancelNoWait:  false,
+			SkipIdleGrace: false,
+		},
 		Options[testMeta]{
 			Component: "ingress",
 			Concern:   "test.ingress",
@@ -195,15 +210,122 @@ func TestMemberCountTracksAttach(t *testing.T) {
 
 	_ = Attach[testMeta](
 		g,
-		MemberSpec{Phase: PhaseIngress, QuietRelevant: true, CancelNoWait: false},
+		MemberSpec{
+			Phase:         PhaseIngress,
+			QuietRelevant: true,
+			CancelNoWait:  false,
+			SkipIdleGrace: false,
+		},
 		Options[testMeta]{Component: "a", Concern: "test.a"},
 	)
 	_ = Attach[testMeta](
 		g,
-		MemberSpec{Phase: PhaseStorage, QuietRelevant: false, CancelNoWait: false},
+		MemberSpec{
+			Phase:         PhaseStorage,
+			QuietRelevant: false,
+			CancelNoWait:  false,
+			SkipIdleGrace: false,
+		},
 		Options[testMeta]{Component: "b", Concern: "test.b"},
 	)
 	if g.MemberCount() != 2 {
 		t.Fatalf("member count after 2 Attach = %d, want 2", g.MemberCount())
+	}
+}
+
+// TestGroupQuiesceSkipIdleGraceWaitsForActiveSession asserts that a member
+// with SkipIdleGrace waits for an active session to release naturally during
+// Quiesce even when the session age exceeds Budget.IdleGrace.
+func TestGroupQuiesceSkipIdleGraceWaitsForActiveSession(t *testing.T) {
+	t.Parallel()
+	clock := newFakeClock()
+	g := NewGroup(GroupOptions{Log: groupTestLogger()})
+	reg := Attach[testMeta](
+		g,
+		MemberSpec{
+			Phase:         PhaseIngress,
+			QuietRelevant: true,
+			CancelNoWait:  false,
+			SkipIdleGrace: true,
+		},
+		Options[testMeta]{
+			Component: "ingress",
+			Concern:   "test.ingress",
+			PollEvery: time.Millisecond,
+			Now:       clock.now,
+		},
+	)
+	closer := &noopCloser{count: atomic.Int32{}, err: nil, delay: 0}
+	sess, err := reg.Register(context.Background(), "req", testMeta{Tag: "req"}, closer)
+	if err != nil {
+		t.Fatalf("register: %v", err)
+	}
+
+	clock.advance(10 * time.Second)
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		g.Quiesce(
+			context.Background(),
+			"reload",
+			Budget{Cap: time.Second, IdleGrace: 5 * time.Second},
+		)
+	}()
+
+	time.Sleep(25 * time.Millisecond)
+	if got := closer.count.Load(); got != 0 {
+		t.Fatalf("closer called %d times before session released, want 0", got)
+	}
+
+	reg.Release(context.Background(), sess, "completed")
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("Quiesce did not return after session release")
+	}
+
+	if got := closer.count.Load(); got != 0 {
+		t.Fatalf("closer called %d times after natural release, want 0", got)
+	}
+}
+
+// TestGroupAwaitQuietSkipIdleGraceCountsStaleSession asserts that AwaitQuiet
+// treats an open session on a SkipIdleGrace member as active even when its
+// IdleSince duration exceeds grace.
+func TestGroupAwaitQuietSkipIdleGraceCountsStaleSession(t *testing.T) {
+	t.Parallel()
+	clock := newFakeClock()
+	g := NewGroup(GroupOptions{Log: groupTestLogger()})
+	reg := Attach[testMeta](
+		g,
+		MemberSpec{
+			Phase:         PhaseIngress,
+			QuietRelevant: true,
+			CancelNoWait:  false,
+			SkipIdleGrace: true,
+		},
+		Options[testMeta]{
+			Component: "ingress",
+			Concern:   "test.ingress",
+			PollEvery: time.Millisecond,
+			Now:       clock.now,
+		},
+	)
+	if _, err := reg.Register(
+		context.Background(),
+		"req",
+		testMeta{Tag: "req"},
+		&noopCloser{count: atomic.Int32{}, err: nil, delay: 0},
+	); err != nil {
+		t.Fatalf("register: %v", err)
+	}
+
+	clock.advance(10 * time.Second)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Millisecond)
+	defer cancel()
+	if quiet := g.AwaitQuiet(ctx, 5*time.Second); quiet {
+		t.Fatal("AwaitQuiet returned quiet while SkipIdleGrace session was still open")
 	}
 }

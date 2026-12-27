@@ -201,6 +201,84 @@ func TestIngressRegistryForceCloseOnDeadline(t *testing.T) {
 	}
 }
 
+// TestIngressReloadDrainDoesNotForceCloseInFlightRequestPastIdleGrace verifies
+// that an in-flight adapter ingress request that has been open longer than
+// Budget.IdleGrace is not force-closed by the reload drain fast-path and
+// finishes cleanly within Budget.Cap.
+func TestIngressReloadDrainDoesNotForceCloseInFlightRequestPastIdleGrace(t *testing.T) {
+	t.Parallel()
+	srv, group := newTestServer(t)
+
+	inFlight := make(chan struct{})
+	release := make(chan struct{})
+
+	handler := srv.handle(
+		adapterRouteOpenAI,
+		func(ctx context.Context, hctx *handlerCtx) error {
+			close(inFlight)
+			select {
+			case <-release:
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+
+			writeJSON(hctx.Writer, json.RawMessage(`{"ok":"true"}`))
+
+			return nil
+		},
+	)
+
+	rec := httptest.NewRecorder()
+	reqDone := make(chan struct{})
+	go func() {
+		defer close(reqDone)
+		req := httptest.NewRequest(http.MethodGet, "/v1/models", nil)
+		handler(rec, req)
+	}()
+
+	select {
+	case <-inFlight:
+	case <-time.After(2 * time.Second):
+		t.Fatal("handler did not start")
+	}
+
+	// Wait past IdleGrace before starting reload Quiesce.
+	time.Sleep(20 * time.Millisecond)
+
+	quiesceDone := make(chan struct{})
+	go func() {
+		defer close(quiesceDone)
+		group.Quiesce(
+			context.Background(),
+			"reload",
+			livetrack.Budget{Cap: 500 * time.Millisecond, IdleGrace: 5 * time.Millisecond},
+		)
+	}()
+
+	time.Sleep(25 * time.Millisecond)
+	if count := srv.requests.Count(); count != 1 {
+		t.Fatalf("in-flight count during reload drain = %d, want 1", count)
+	}
+
+	close(release)
+
+	select {
+	case <-reqDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("request did not complete")
+	}
+
+	select {
+	case <-quiesceDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("Quiesce did not complete")
+	}
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200; body = %s", rec.Code, rec.Body.String())
+	}
+}
+
 // TestIngressRegistryConnContextInjectsCloser verifies that when a
 // real TCP listener is used, the ConnContext hook injects the net.Conn
 // into the request context so the ingress session can be backed by an
