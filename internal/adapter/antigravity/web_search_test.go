@@ -28,7 +28,7 @@ func TestBuildGenerateContentWebSearchOnly(t *testing.T) {
 		},
 	}
 
-	body, synthetic, err := buildGenerateContent(req, true)
+	body, synthetic, err := buildGenerateContent(t.Context(), req, true)
 	if err != nil {
 		t.Fatalf("buildGenerateContent: %v", err)
 	}
@@ -67,7 +67,7 @@ func TestBuildGenerateContentWebSearchWithFunctions(t *testing.T) {
 		},
 	}
 
-	body, synthetic, err := buildGenerateContent(req, true)
+	body, synthetic, err := buildGenerateContent(t.Context(), req, true)
 	if err != nil {
 		t.Fatalf("buildGenerateContent: %v", err)
 	}
@@ -100,7 +100,7 @@ func TestBuildGenerateContentWebSearchWithFunctions(t *testing.T) {
 			},
 		},
 	)
-	_, synthetic, err = buildGenerateContent(req, true)
+	_, synthetic, err = buildGenerateContent(t.Context(), req, true)
 	if err != nil {
 		t.Fatalf("buildGenerateContent collision: %v", err)
 	}
