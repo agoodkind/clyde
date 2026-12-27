@@ -2,6 +2,8 @@ package anthropic
 
 import (
 	"context"
+	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -281,5 +283,224 @@ func TestOutboundBetaStripsSafeguardsBetaWithoutSafeguardsBody(t *testing.T) {
 		"evaluate-safeguards-2026-11-21-grffcm",
 	) {
 		t.Fatalf("expected evaluate-safeguards beta preserved when Safeguards is set, got %q", got)
+	}
+}
+
+func TestParseRejectedOptionalBodyField(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name string
+		body string
+		want string
+	}{
+		{
+			name: "thread extra inputs",
+			body: `{"type":"error","error":{"type":"invalid_request_error","message":"thread: Extra inputs are not permitted"}}`,
+			want: "thread",
+		},
+		{
+			name: "data_flow extra inputs",
+			body: `{"error":{"message":"data_flow: Extra inputs are not permitted"}}`,
+			want: "data_flow",
+		},
+		{
+			name: "thread invalid tag",
+			body: `{"error":{"message":"thread: Input tag 'main' found using 'type' does not match any of the expected tags: 'create', 'continue'"}}`,
+			want: "thread",
+		},
+		{
+			name: "user messages field never matched",
+			body: `{"error":{"message":"messages: Extra inputs are not permitted"}}`,
+			want: "",
+		},
+		{
+			name: "tools field never matched",
+			body: `{"error":{"message":"tools: Extra inputs are not permitted"}}`,
+			want: "",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(
+			tc.name,
+			func(t *testing.T) {
+				t.Parallel()
+
+				if got := parseRejectedOptionalBodyField([]byte(tc.body)); got != tc.want {
+					t.Fatalf("parseRejectedOptionalBodyField() = %q, want %q", got, tc.want)
+				}
+			},
+		)
+	}
+}
+
+func TestApplyWireHealingOmitsThreadWithoutMessageThreadsBeta(t *testing.T) {
+	t.Parallel()
+
+	cli := &Client{}
+	reqWithoutBeta := Request{
+		Model:  "claude-haiku-5-5",
+		Thread: &Thread{Type: ThreadTypeCreate},
+	}
+	cli.applyWireHealingToRequest(
+		context.Background(),
+		&reqWithoutBeta,
+		WireFlavor{
+			Slug:          "flavor-no-threads",
+			AnthropicBeta: "oauth-2025-04-20,context-management-2025-06-27",
+		},
+	)
+	if reqWithoutBeta.Thread != nil {
+		t.Fatalf(
+			"expected Thread omitted when message-threads beta absent, got %+v",
+			reqWithoutBeta.Thread,
+		)
+	}
+
+	reqWithBeta := Request{
+		Model:  "claude-haiku-5-5",
+		Thread: &Thread{Type: ThreadTypeCreate},
+	}
+	cli.applyWireHealingToRequest(
+		context.Background(),
+		&reqWithBeta,
+		WireFlavor{
+			Slug:          "flavor-with-threads",
+			AnthropicBeta: "oauth-2025-04-20,message-threads-2026-12-01",
+		},
+	)
+	if reqWithBeta.Thread == nil {
+		t.Fatalf("expected Thread preserved when message-threads beta present")
+	}
+}
+
+func TestSelectInteractiveFlavorPrefersNonSideQueryForMainChat(t *testing.T) {
+	t.Parallel()
+
+	flavors := map[string]WireFlavor{
+		"claude-code-interactive-side": {
+			Slug:          "claude-code-interactive-side",
+			CLIVersion:    "2.1.358",
+			AnthropicBeta: "oauth-2025-04-20,claude-code-side-query-2026-09-29",
+			FeatureVectors: []WireFlavorFeatureVector{
+				{ModelID: "claude-opus-5-6", RequestClass: "main"},
+			},
+		},
+		"claude-code-interactive-main": {
+			Slug:          "claude-code-interactive-main",
+			CLIVersion:    "2.1.337",
+			AnthropicBeta: "oauth-2025-04-20,message-threads-2026-08-12",
+			FeatureVectors: []WireFlavorFeatureVector{
+				{ModelID: "claude-opus-5-6", RequestClass: "main"},
+			},
+		},
+	}
+
+	selection, err := selectInteractiveFlavor(
+		flavors,
+		WireFlavorFeatureVector{ModelID: "claude-haiku-5-5", RequestClass: "main"},
+		nil,
+	)
+	if err != nil {
+		t.Fatalf("selectInteractiveFlavor: %v", err)
+	}
+
+	if selection.slug != "claude-code-interactive-main" {
+		t.Fatalf("selection.slug = %q, want claude-code-interactive-main", selection.slug)
+	}
+}
+
+func TestClientHealsRejectedBodyFieldAndPersistsAcrossRestart(t *testing.T) {
+	t.Parallel()
+
+	var seenBodies []string
+	srv := httptest.NewServer(
+		http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			raw, _ := io.ReadAll(r.Body)
+			seenBodies = append(seenBodies, string(raw))
+
+			var payload map[string]json.RawMessage
+			_ = json.Unmarshal(raw, &payload)
+			if _, hasDataFlow := payload["data_flow"]; hasDataFlow {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = w.Write(
+					[]byte(
+						`{"type":"error","error":{"type":"invalid_request_error","message":"data_flow: Extra inputs are not permitted"}}`,
+					),
+				)
+
+				return
+			}
+
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write(
+				[]byte(
+					`{"id":"msg_healed","type":"message","role":"assistant","content":[],"model":"claude-haiku-5-5","stop_reason":"end_turn","usage":{"input_tokens":1,"output_tokens":1}}`,
+				),
+			)
+		}),
+	)
+	defer srv.Close()
+
+	store := seedTestWireBaseline(t)
+	cfg := Config{
+		MessagesURL:           srv.URL + "/v1/messages",
+		OAuthAnthropicVersion: "2023-06-01",
+		CaptureStore:          store,
+	}
+
+	complete := true
+	makeReq := func() Request {
+		return Request{
+			Model:     "claude-haiku-5-5",
+			MaxTokens: 32,
+			Messages: []Message{
+				{Role: "user", Content: []ContentBlock{{Type: "text", Text: "hi"}}},
+			},
+			DataFlow:      &DataFlow{Complete: &complete},
+			FeatureVector: testWireFlavorFeatureVector("claude-haiku-5-5"),
+		}
+	}
+
+	client1 := New(srv.Client(), &staticToken{}, cfg)
+	resp1, err := client1.do(context.Background(), makeReq())
+	if err != nil {
+		t.Fatalf("client1.do() error = %v", err)
+	}
+
+	_ = resp1.Body.Close()
+
+	if len(seenBodies) != 2 {
+		t.Fatalf(
+			"expected 2 attempts on first client (400 then healed retry), got %d",
+			len(seenBodies),
+		)
+	}
+
+	if strings.Contains(seenBodies[1], `"data_flow"`) {
+		t.Fatalf("healed retry still contained data_flow: %s", seenBodies[1])
+	}
+
+	// Simulate a daemon restart with a fresh Client sharing state.db.
+	client2 := New(srv.Client(), &staticToken{}, cfg)
+	resp2, err := client2.do(context.Background(), makeReq())
+	if err != nil {
+		t.Fatalf("client2.do() error = %v", err)
+	}
+
+	_ = resp2.Body.Close()
+
+	if len(seenBodies) != 3 {
+		t.Fatalf(
+			"expected fresh client after restart to succeed in 1 attempt, got total %d",
+			len(seenBodies),
+		)
+	}
+
+	if strings.Contains(seenBodies[2], `"data_flow"`) {
+		t.Fatalf("post-restart request still contained data_flow: %s", seenBodies[2])
 	}
 }

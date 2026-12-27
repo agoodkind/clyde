@@ -1,5 +1,7 @@
 package anthropic
 
+import "time"
+
 // WireHeader is one outbound HTTP header. Name is canonical-cased.
 // Value is the literal value observed in the captured reference for
 // "constant"-classified headers. For "enum" and "free" headers the
@@ -53,4 +55,7 @@ type WireFlavor struct {
 	// baseline did not capture a `cch` token, in which case the egress
 	// keeps the placeholder value.
 	BillingAttestation string
+	// BaselineUpdatedAt records the baselines.updated_at timestamp of the
+	// MITM snapshot this flavor was projected from.
+	BaselineUpdatedAt time.Time
 }

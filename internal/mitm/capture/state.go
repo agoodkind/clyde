@@ -16,7 +16,8 @@ import (
 const (
 	stateTablesSchemaVersion       = 1
 	stateLegacyImportSchemaVersion = 2
-	stateSchemaVersion             = stateLegacyImportSchemaVersion
+	stateWireHealSchemaVersion     = 3
+	stateSchemaVersion             = stateWireHealSchemaVersion
 	stateFileName                  = "state.db"
 )
 
@@ -25,6 +26,9 @@ var stateSchemaSQL string
 
 //go:embed sql/state_migration_2.sql
 var stateMigration2SQL string
+
+//go:embed sql/state_migration_3.sql
+var stateMigration3SQL string
 
 //go:embed sql/state_attach_legacy.sql
 var stateAttachLegacySQL string
@@ -52,11 +56,18 @@ const (
 	legacyCopySkipEmpty   legacyCopySkip = "legacy_file_empty"
 )
 
-var stateTableNames = []string{"drift_shapes", "baselines", "baseline_diffs", "drift_checks"}
+var stateTableNames = []string{
+	"drift_shapes",
+	"baselines",
+	"baseline_diffs",
+	"drift_checks",
+	"wire_heal_rules",
+}
 
 var stateMigrations = []stateMigration{
 	{version: stateTablesSchemaVersion, query: stateSchemaSQL},
 	{version: stateLegacyImportSchemaVersion, query: stateMigration2SQL},
+	{version: stateWireHealSchemaVersion, query: stateMigration3SQL},
 }
 
 // StatePath returns the state database path inside a capture directory.

@@ -67,6 +67,7 @@ func New(httpClient *http.Client, source OAuthSource, cfg Config) *Client {
 		modelLines:      atomic.Pointer[map[string]string]{},
 		rejectedBetasMu: sync.RWMutex{},
 		rejectedBetas:   nil,
+		omittedFields:   nil,
 	}
 }
 
@@ -242,7 +243,7 @@ func (c *Client) CountTokens(ctx context.Context, body []byte) (int, int, error)
 	}
 
 	model := extractCountTokensModel(body)
-	headers := c.resolveCountTokensHeaders(ctx, model)
+	headers, flavor := c.resolveCountTokensHeaders(ctx, model)
 
 	token, err := c.oauth.Token(ctx)
 	if err != nil {
@@ -275,17 +276,21 @@ func (c *Client) CountTokens(ctx context.Context, body []byte) (int, int, error)
 			if filtered, removed := wireflags.Suppress(headers.anthropicBeta, rejected); len(
 				removed,
 			) > 0 {
-				c.recordRejectedBetaFlags(removed)
+				c.recordRejectedBetaFlags(ctx, model, flavor, removed, err.Error())
 				log.WarnContext(
 					ctx,
-					"anthropic.count_tokens.rejected_beta_retry",
+					"anthropic.wire.self_healed",
 					"concern",
 					"adapter.providers.anthropic.request",
 					"subcomponent",
 					"anthropic",
 					"model",
 					model,
-					"rejected_betas",
+					"flavor_slug",
+					flavor.Slug,
+					"kind",
+					string(capture.WireHealStripBeta),
+					"targets",
 					removed,
 				)
 				headers.anthropicBeta = filtered
@@ -343,33 +348,42 @@ func extractCountTokensModel(body []byte) string {
 	return strings.TrimSpace(envelope.Model)
 }
 
-func (c *Client) resolveCountTokensHeaders(ctx context.Context, model string) countTokensHeaders {
+func (c *Client) resolveCountTokensHeaders(
+	ctx context.Context,
+	model string,
+) (countTokensHeaders, WireFlavor) {
 	headers := countTokensHeaders{
 		anthropicVersion: strings.TrimSpace(c.cfg.OAuthAnthropicVersion),
 		anthropicBeta:    strings.TrimSpace(c.cfg.BetaHeader),
 		userAgent:        strings.TrimSpace(c.cfg.UserAgent),
 	}
 
-	headers = c.applyFlavorCountTokensHeaders(ctx, model, headers)
+	headers, flavor := c.applyFlavorCountTokensHeaders(ctx, model, headers)
 
 	if headers.anthropicBeta != "" {
+		effectiveFlavor := flavor
+		if strings.TrimSpace(effectiveFlavor.AnthropicBeta) == "" {
+			effectiveFlavor.AnthropicBeta = headers.anthropicBeta
+		}
+
 		filtered, _ := wireflags.Suppress(
 			headers.anthropicBeta,
-			c.effectiveStripWireFlagsForRequest(headers.anthropicBeta, false),
+			c.effectiveStripWireFlagsForRequest(ctx, model, effectiveFlavor, false),
 		)
 		headers.anthropicBeta = filtered
 	}
 
-	return headers
+	return headers, flavor
 }
 
 func (c *Client) applyFlavorCountTokensHeaders(
 	ctx context.Context,
 	model string,
 	headers countTokensHeaders,
-) countTokensHeaders {
+) (countTokensHeaders, WireFlavor) {
+	var zero WireFlavor
 	if model == "" {
-		return headers
+		return headers, zero
 	}
 
 	flavor, err := c.activeFlavor(
@@ -386,7 +400,7 @@ func (c *Client) applyFlavorCountTokensHeaders(
 		},
 	)
 	if err != nil {
-		return headers
+		return headers, zero
 	}
 
 	if version := strings.TrimSpace(flavor.AnthropicVersion); version != "" {
@@ -399,7 +413,7 @@ func (c *Client) applyFlavorCountTokensHeaders(
 
 	headers.userAgent = preferNewerUserAgent(flavor.UserAgent, headers.userAgent)
 
-	return headers
+	return headers, flavor
 }
 
 func (c *Client) doCountTokensRequest(
@@ -513,7 +527,7 @@ func (c *Client) do(ctx context.Context, req Request) (*http.Response, error) {
 		req.MaxTokens = MaxOutputTokens
 	}
 
-	flavor, body, err := c.prepareRequestBody(ctx, req)
+	flavor, body, err := c.prepareRequestBody(ctx, &req)
 	if err != nil {
 		return nil, err
 	}
@@ -732,9 +746,12 @@ func (c *Client) handle429Response(
 // returns the typed sentinel unchanged so the dispatch layer can map it
 // to an HTTP 503 rather than sending a wrong-shaped request with no
 // identity.
-func (c *Client) prepareRequestBody(ctx context.Context, req Request) (WireFlavor, []byte, error) {
+func (c *Client) prepareRequestBody(
+	ctx context.Context,
+	req *Request,
+) (WireFlavor, []byte, error) {
 	log := anthropicRequestLog.Logger()
-	flavor, err := c.activeFlavor(ctx, featureVectorForRequest(req))
+	flavor, err := c.activeFlavor(ctx, featureVectorForRequest(*req))
 	if err != nil {
 		log.WarnContext(
 			ctx,
@@ -753,6 +770,7 @@ func (c *Client) prepareRequestBody(ctx context.Context, req Request) (WireFlavo
 	}
 
 	applyBillingAttestation(req.SystemBlocks, flavor.BillingAttestation)
+	c.applyWireHealingToRequest(ctx, req, flavor)
 
 	body, err := json.Marshal(req)
 	if err != nil {

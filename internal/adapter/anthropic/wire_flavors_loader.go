@@ -11,6 +11,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"time"
 
 	"goodkind.io/clyde/internal/mitm"
 )
@@ -131,7 +132,12 @@ func (l *WireFlavorsLoader) Load(
 		return l.cached, nil
 	}
 
-	flavors, err := loadWireFlavorsFromStore(ctx, store)
+	var updatedAtTime time.Time
+	if updatedAt > 0 {
+		updatedAtTime = time.Unix(0, updatedAt)
+	}
+
+	flavors, err := loadWireFlavorsFromStore(ctx, store, updatedAtTime)
 	if err != nil {
 		return nil, err
 	}
@@ -150,6 +156,7 @@ func (l *WireFlavorsLoader) Load(
 func loadWireFlavorsFromStore(
 	ctx context.Context,
 	store anthropicBaselineStore,
+	updatedAt time.Time,
 ) (map[string]WireFlavor, error) {
 	raw, ok, err := store.CurrentBaseline(ctx, anthropicWireUpstream)
 	if err != nil {
@@ -215,6 +222,7 @@ func loadWireFlavorsFromStore(
 			continue
 		}
 
+		flavor.BaselineUpdatedAt = updatedAt
 		out[flavor.Slug] = flavor
 
 		for _, name := range unreplayedHeaderNames(shape) {
@@ -267,6 +275,7 @@ func projectFlavorShape(shape mitm.FlavorShape) WireFlavor {
 		BodyFieldsRequired: requiredBodyFieldsFromShape(shape),
 		FeatureVectors:     featureVectorsFromShape(shape),
 		BillingAttestation: strings.TrimSpace(shape.BillingAttestation),
+		BaselineUpdatedAt:  time.Time{},
 	}
 }
 
