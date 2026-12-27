@@ -45,6 +45,7 @@ type WireFlavor struct {
 	AnthropicBeta      string
 	BetaFlags          []string
 	StaticHeaders      []WireHeader
+	Paths              []string
 	BodyFields         []string
 	BodyFieldsRequired []string
 	FeatureVectors     []WireFlavorFeatureVector
