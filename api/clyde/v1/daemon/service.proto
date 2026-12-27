@@ -240,6 +240,8 @@ message ExportChunk {
   int64 original_tokens = 8;
   // The final chunk includes the summary, even when the body is empty.
   ExportSummary summary = 9;
+  // The first chunk confirms that the daemon applied the requested role filter.
+  bool roles_filtered = 10;
 }
 
 message ExportSummary {
@@ -562,6 +564,8 @@ message ExportTranscriptRequest {
   // additional context and hook feedback the harness spliced into the prompt
   // body.
   bool include_injected = 19;
+  // Select these message roles before applying last_n. An empty list includes all roles.
+  repeated string roles = 20;
 }
 
 message ConversationLineage {

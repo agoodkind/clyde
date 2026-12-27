@@ -45,7 +45,8 @@ func resolveRequestOp() Operation[resolveRequestInput, resolveRequestPayload] {
 		Long: "Map one provider request id to its conversation and report which path answered. " +
 			"Clyde's own index answers when the id belongs to a conversation's most recent turn; otherwise Clyde runs a bounded, indexed lookup against the provider's live store. " +
 			"An id neither path resolves reports not found with the reason, never a nearby conversation. " +
-			"The same request id also works as the conversation selector on every other conversation operation, so reading the transcript is `clyde conversation search REQUEST_ID`.",
+			"The same request id also works as the conversation selector on every other conversation operation, " +
+			"so reading the transcript is `clyde conversation export REQUEST_ID --only chat --full-history --stdout`.",
 		Examples: []string{
 			"clyde conversation resolve-request " + exampleRequestID,
 			"clyde conversation resolve-request " + exampleRequestID + " --full-scan",
@@ -154,7 +155,11 @@ func formatRequestResolution(resolution conv.RequestResolution) string {
 	fmt.Fprintf(&out, "workspace_root: %s\n", shortPath(record.WorkspaceRoot))
 	fmt.Fprintf(&out, "artifact_path: %s\n", record.ArtifactPath)
 	fmt.Fprintf(&out, "updated_at: %s\n", formatTime(record.UpdatedAt))
-	fmt.Fprintf(&out, "\nRead the transcript with: clyde conversation search %s\n", record.ID)
+	fmt.Fprintf(
+		&out,
+		"\nRead the transcript with: clyde conversation export %s --only chat --full-history --stdout\n",
+		record.ID,
+	)
 
 	return out.String()
 }

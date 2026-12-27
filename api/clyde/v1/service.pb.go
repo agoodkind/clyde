@@ -2102,7 +2102,9 @@ type ExportChunk struct {
 	OriginalBytes  int64                  `protobuf:"varint,7,opt,name=original_bytes,json=originalBytes,proto3" json:"original_bytes,omitempty"`
 	OriginalTokens int64                  `protobuf:"varint,8,opt,name=original_tokens,json=originalTokens,proto3" json:"original_tokens,omitempty"`
 	// The final chunk includes the summary, even when the body is empty.
-	Summary       *ExportSummary `protobuf:"bytes,9,opt,name=summary,proto3" json:"summary,omitempty"`
+	Summary *ExportSummary `protobuf:"bytes,9,opt,name=summary,proto3" json:"summary,omitempty"`
+	// The first chunk confirms that the daemon applied the requested role filter.
+	RolesFiltered bool `protobuf:"varint,10,opt,name=roles_filtered,json=rolesFiltered,proto3" json:"roles_filtered,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -2198,6 +2200,13 @@ func (x *ExportChunk) GetSummary() *ExportSummary {
 		return x.Summary
 	}
 	return nil
+}
+
+func (x *ExportChunk) GetRolesFiltered() bool {
+	if x != nil {
+		return x.RolesFiltered
+	}
+	return false
 }
 
 type ExportSummary struct {
@@ -3830,8 +3839,10 @@ type ExportTranscriptRequest struct {
 	// additional context and hook feedback the harness spliced into the prompt
 	// body.
 	IncludeInjected bool `protobuf:"varint,19,opt,name=include_injected,json=includeInjected,proto3" json:"include_injected,omitempty"`
-	unknownFields   protoimpl.UnknownFields
-	sizeCache       protoimpl.SizeCache
+	// Select these message roles before applying last_n. An empty list includes all roles.
+	Roles         []string `protobuf:"bytes,20,rep,name=roles,proto3" json:"roles,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *ExportTranscriptRequest) Reset() {
@@ -3995,6 +4006,13 @@ func (x *ExportTranscriptRequest) GetIncludeInjected() bool {
 		return x.IncludeInjected
 	}
 	return false
+}
+
+func (x *ExportTranscriptRequest) GetRoles() []string {
+	if x != nil {
+		return x.Roles
+	}
+	return nil
 }
 
 type ConversationLineage struct {
@@ -4854,7 +4872,7 @@ const file_clyde_v1_daemon_service_proto_rawDesc = "" +
 	"\x1aGetConversationInfoRequest\x12'\n" +
 	"\x0fconversation_id\x18\x01 \x01(\tR\x0econversationId\"'\n" +
 	"\x11ConversationChunk\x12\x12\n" +
-	"\x04text\x18\x01 \x01(\fR\x04text\"\xd1\x02\n" +
+	"\x04text\x18\x01 \x01(\fR\x04text\"\xf8\x02\n" +
 	"\vExportChunk\x12\x12\n" +
 	"\x04body\x18\x01 \x01(\fR\x04body\x12!\n" +
 	"\fexact_tokens\x18\x02 \x01(\x03R\vexactTokens\x12\x1c\n" +
@@ -4864,7 +4882,9 @@ const file_clyde_v1_daemon_service_proto_rawDesc = "" +
 	"\x0eoriginal_chars\x18\x06 \x01(\x03R\roriginalChars\x12%\n" +
 	"\x0eoriginal_bytes\x18\a \x01(\x03R\roriginalBytes\x12'\n" +
 	"\x0foriginal_tokens\x18\b \x01(\x03R\x0eoriginalTokens\x121\n" +
-	"\asummary\x18\t \x01(\v2\x17.clyde.v1.ExportSummaryR\asummary\"\xcc\x02\n" +
+	"\asummary\x18\t \x01(\v2\x17.clyde.v1.ExportSummaryR\asummary\x12%\n" +
+	"\x0eroles_filtered\x18\n" +
+	" \x01(\bR\rrolesFiltered\"\xcc\x02\n" +
 	"\rExportSummary\x129\n" +
 	"\x04info\x18\x01 \x01(\v2%.clyde.v1.GetConversationInfoResponseR\x04info\x12+\n" +
 	"\x11selected_messages\x18\x02 \x01(\x03R\x10selectedMessages\x12.\n" +
@@ -5015,7 +5035,7 @@ const file_clyde_v1_daemon_service_proto_rawDesc = "" +
 	"\ttruncated\x18\b \x01(\bR\ttruncated\x12\x18\n" +
 	"\arestart\x18\t \x01(\bR\arestart\x12\x1a\n" +
 	"\bwarnings\x18\n" +
-	" \x03(\tR\bwarnings\"\x9f\x06\n" +
+	" \x03(\tR\bwarnings\"\xb5\x06\n" +
 	"\x17ExportTranscriptRequest\x12'\n" +
 	"\x0fconversation_id\x18\x01 \x01(\tR\x0econversationId\x12\x16\n" +
 	"\x06format\x18\x02 \x01(\tR\x06format\x12\x1e\n" +
@@ -5040,7 +5060,8 @@ const file_clyde_v1_daemon_service_proto_rawDesc = "" +
 	"max_tokens\x18\x11 \x01(\tR\tmaxTokens\x12\x1f\n" +
 	"\vtoken_model\x18\x12 \x01(\tR\n" +
 	"tokenModel\x12)\n" +
-	"\x10include_injected\x18\x13 \x01(\bR\x0fincludeInjected\"\xc0\x01\n" +
+	"\x10include_injected\x18\x13 \x01(\bR\x0fincludeInjected\x12\x14\n" +
+	"\x05roles\x18\x14 \x03(\tR\x05roles\"\xc0\x01\n" +
 	"\x13ConversationLineage\x12\x12\n" +
 	"\x04kind\x18\x01 \x01(\tR\x04kind\x12;\n" +
 	"\x0fparent_provider\x18\x02 \x01(\x0e2\x12.clyde.v1.ProviderR\x0eparentProvider\x12(\n" +

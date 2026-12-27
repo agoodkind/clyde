@@ -1,21 +1,23 @@
 package clispec
 
 import (
+	"strings"
 	"testing"
 )
 
-// TestSplitRolesDropsEmptyEntries proves the comma-separated roles flag parses
-// into a clean role set.
-func TestSplitRolesDropsEmptyEntries(t *testing.T) {
+func TestPrepareSearchDirectsTranscriptRequestsToExport(t *testing.T) {
 	t.Parallel()
 
-	roles := splitRoles(" user, ,assistant,")
-	if len(roles) != 2 || roles[0] != "user" || roles[1] != "assistant" {
-		t.Fatalf("roles = %v, want [user assistant]", roles)
-	}
+	input := newSearchInput()
+	input.ConversationID = "claude:abc"
+	input.Query = "  "
+	input.Roles = "user"
+	input.Limit = 200
 
-	if splitRoles("  ") != nil {
-		t.Fatal("blank roles input did not return nil")
+	_, err := prepareSearch(input)
+	if err == nil || !strings.Contains(err.Error(), "clyde conversation export") ||
+		!strings.Contains(err.Error(), "clyde_export_transcript") {
+		t.Fatalf("search by ID without a query or window should suggest export, got %v", err)
 	}
 }
 
@@ -47,14 +49,14 @@ func TestPrepareSearchUsesConversationIDPositional(t *testing.T) {
 		ConversationID: "claude:abc",
 		Limit:          20,
 		Window:         5,
-		Around:         -1,
+		Around:         0,
 	})
 	if err != nil {
 		t.Fatalf("prepare read: %v", err)
 	}
 
-	if readPayload.Mode != searchModeReadConversation {
-		t.Fatalf("mode = %v, want read conversation", readPayload.Mode)
+	if readPayload.Mode != searchModeReadWindow {
+		t.Fatalf("mode = %v, want context window", readPayload.Mode)
 	}
 }
 
@@ -119,7 +121,7 @@ func TestPrepareSearchCarriesCursorOnlyWithQuery(t *testing.T) {
 		Cursor:         "page-two",
 		Limit:          20,
 		Window:         5,
-		Around:         -1,
+		Around:         0,
 	}); err == nil {
 		t.Fatal("prepare read with a cursor succeeded, want an error")
 	}

@@ -8,7 +8,7 @@ Search, read, or browse registered-provider conversations. One operation with
 several modes, chosen from which inputs are set.
 - query: text or semantic query to find in transcript messages.
 - conversation_id: optional conversation id, native id, title, or artifact path
-  to scope or read.
+  to use with query or around.
 - around: message index to center a read window on; requires conversation_id.
 - window: messages before and after for a context window.
 - provider, workspace, roles, after, before, limit, min_score,
@@ -17,8 +17,8 @@ several modes, chosen from which inputs are set.
 Modes:
 - query alone searches the corpus. Query and conversation_id together search
   within one conversation.
-- conversation_id alone reads one conversation. Add around to read a local
-  window.
+- Use conversation_id with around to read a local window.
+- Use `clyde_export_transcript` to read a transcript by ID.
 - neither query nor conversation_id browses conversation metadata.
 
 ### clyde_conversation_info
@@ -42,6 +42,8 @@ Export a conversation transcript.
   or `all`. The default is `0`.
 - full_history (optional): export all compaction segments. This is equivalent
   to `include_compactions: "all"`.
+- roles (optional): keep visible messages from the listed roles, such as
+  `user` or `user,assistant`. Clyde applies this filter before `last_n`.
 - last_n (optional): keep only the last N visible messages after compaction
   segment selection.
 - output (optional): Write the export to an absolute path.

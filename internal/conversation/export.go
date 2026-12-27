@@ -111,8 +111,15 @@ func exportMessages(
 	}
 
 	selection = applyLastNToSegmentSelection(messages, selection, options)
+	selectedMessages := selectedCompactionSegmentMessages(messages, selection)
+	if len(options.Roles) > 0 {
+		// Saved context can repeat earlier turns from other speakers.
+		// Keep the selected message ranges and omit the checkpoint blocks.
+		selection.Segments = nil
+	}
+
 	if !options.Content.Has(ContentKindRawJSONMetadata) {
-		if err := validateExportTranscript(record, messages, selection); err != nil {
+		if err := validateExportTranscript(record, selectedMessages, selection); err != nil {
 			return nil, err
 		}
 	}
@@ -133,7 +140,6 @@ func exportMessages(
 		return nil, fmt.Errorf("sanitize compaction selection: %w", err)
 	}
 
-	selectedMessages := selectedCompactionSegmentMessages(messages, selection)
 	selectedMessages = filterMessages(selectedMessages, options)
 	filterCompactionMessageItems(selectedMessages, options.Content)
 	selectedMessages, err = sanitizeCompactionMessagesForExport(selectedMessages)
@@ -207,9 +213,7 @@ func validateExportTranscript(
 		return fmt.Errorf(unresolvedInjectedTranscriptError, record.ID, summaryUUID)
 	}
 
-	if messageIndex, unresolved := unresolvedLiveTranscriptIndex(
-		selectedCompactionSegmentMessages(messages, selection),
-	); unresolved {
+	if messageIndex, unresolved := unresolvedLiveTranscriptIndex(messages); unresolved {
 		slog.Warn(
 			"conversation.export.unresolved_live_transcript",
 			"concern",
@@ -646,6 +650,12 @@ func filterMessages(messages []transcript.Message, options ExportOptions) []tran
 	out := make([]transcript.Message, 0, len(messages))
 	for i, message := range messages {
 		if options.HistoryStart > 0 && i < options.HistoryStart {
+			continue
+		}
+
+		if len(options.Roles) > 0 && (message.Compaction != nil ||
+			message.Visibility == transcript.MessageVisibilityMetaOnly ||
+			!messageMatchesRowFilters(message, options.Roles, nil, nil)) {
 			continue
 		}
 

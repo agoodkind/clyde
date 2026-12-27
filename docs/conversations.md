@@ -75,7 +75,8 @@ Use `clyde conversation info CONVERSATION_ID` before exporting when you need
 static metadata or compaction segment numbers. The info command prints record
 metadata, message counts, tool counts, compaction count, and the segment stack.
 
-Use `clyde conversation search CONVERSATION_ID` to read a transcript. Add
+Use `clyde conversation export CONVERSATION_ID --only chat --full-history --stdout`
+to read a transcript. Use `clyde conversation search CONVERSATION_ID` with
 `--around MESSAGE_INDEX --window N` to read a context window.
 
 Use `clyde conversation search --query QUERY` to search the indexed corpus. Add
@@ -141,6 +142,10 @@ Use `--full-history` as readable sugar for `--include-compactions all`.
 Unknown or out-of-range selectors fail with the available range, such as
 `conversation has compaction segments 0..2`.
 
+Use `--roles user` to export only user messages. Separate multiple roles with
+commas. Clyde applies this filter before counting messages for `--last-n`
+and omits saved compaction summaries and context when filtering by role.
+
 Use `--last-n N` to keep the last `N` messages that render content under the
 requested content kinds after segment selection. The export counts backward from
 the newest selected message and renders from the first kept message forward.
@@ -148,7 +153,7 @@ Meta-only messages do not count. Compaction metadata messages do not count under
 any content selection, including `system_messages` and `all`. For example,
 `chat` counts chat messages but not messages containing only tool calls or
 thinking. `chat,tools` also counts tool call messages. When a kept segment has a
-starting summary, the export includes that summary. The summary does not count
+starting summary, the export includes it unless a role filter applies. The summary does not count
 toward `last_n`.
 
 Use `--copy` on macOS to send the export body to `pbcopy`. Clipboard copy
@@ -202,7 +207,7 @@ The MCP server uses the same operation registry as the CLI for conversation
 operations. Use `clyde_conversation_info` to inspect metadata and the segment
 stack. Use `clyde_export_transcript` to export transcript content.
 
-`clyde_export_transcript` accepts `include_compactions`, `full_history`, and
+`clyde_export_transcript` accepts `include_compactions`, `full_history`, `roles`, and
 `last_n` with the same segment selection rules as the CLI.
 MCP returns the body inline when `output` is omitted or set to `-` and the body
 is at most 32768 bytes. For larger inline exports, the server writes the complete
@@ -212,6 +217,9 @@ returns only the path and byte count. The `stdout` parameter also selects inline
 output and conflicts with an output file path. A write failure returns an MCP
 tool error with the path. Saved compaction context follows the same content kinds
 as ordinary messages.
+
+If an encoded MCP response exceeds 8 MiB, Clyde returns a short error and
+keeps the connection open.
 
 For a compact summary with a framed pre-compaction transcript, CLI and MCP exports include the summary prose outside the transcript. The selected content kinds control which transcript segments the export includes.
 
