@@ -60,7 +60,12 @@ func (c *Client) applyMessagesHeaders(
 	beta := flavor.AnthropicBeta
 	filtered, removed := wireflags.Suppress(
 		beta,
-		c.effectiveStripWireFlagsForRequest(beta, len(req.Safeguards) > 0),
+		c.effectiveStripWireFlagsForRequest(
+			httpReq.Context(),
+			req.Model,
+			flavor,
+			len(req.Safeguards) > 0,
+		),
 	)
 	if len(removed) > 0 {
 		anthropicRequestLog.Logger().DebugContext(

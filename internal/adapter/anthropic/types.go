@@ -78,6 +78,7 @@ type Client struct {
 	modelLines      atomic.Pointer[map[string]string]
 	rejectedBetasMu sync.RWMutex
 	rejectedBetas   map[string]struct{}
+	omittedFields   map[string]struct{}
 }
 
 // OAuthSource is the minimum surface anthropic.Client needs from an auth

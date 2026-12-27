@@ -11,12 +11,26 @@ import (
 
 	"goodkind.io/clyde/internal/adapter/wireflags"
 	"goodkind.io/clyde/internal/clock"
+	"goodkind.io/clyde/internal/mitm/capture"
 )
 
 const (
-	rejectedBetaPrefix   = "Unexpected value(s)"
-	rejectedBetaSuffix   = "for the `anthropic-beta` header"
-	safeguardsBetaPrefix = "evaluate-safeguards-"
+	rejectedBetaPrefix      = "Unexpected value(s)"
+	rejectedBetaSuffix      = "for the `anthropic-beta` header"
+	safeguardsBetaPrefix    = "evaluate-safeguards-"
+	messageThreadsBetaPrefx = "message-threads-"
+	wireHealProviderName    = "anthropic"
+	maxWireHealRetries      = 2
+	wireHealReasonMaxLen    = 256
+)
+
+type optionalSyntheticBodyField string
+
+const (
+	optionalBodyFieldThread      optionalSyntheticBodyField = "thread"
+	optionalBodyFieldDiagnostics optionalSyntheticBodyField = "diagnostics"
+	optionalBodyFieldDataFlow    optionalSyntheticBodyField = "data_flow"
+	optionalBodyFieldSafeguards  optionalSyntheticBodyField = "safeguards"
 )
 
 type rejectedBetaErrorEnvelope struct {
@@ -37,8 +51,6 @@ func parseRejectedBetaFlags(body []byte) []string {
 		return nil
 	}
 
-	// Unwrap nested JSON error bodies returned by proxy endpoints such as
-	// count_tokens.
 	if nested := extractErrorMessage([]byte(msg)); nested != "" {
 		msg = nested
 	}
@@ -85,6 +97,51 @@ func parseRejectedBetaFlags(body []byte) []string {
 	return out
 }
 
+// parseRejectedOptionalBodyField checks an Anthropic HTTP 400 error body for
+// rejection of an optional synthetic body field (thread, diagnostics,
+// data_flow, or safeguards). User-authored fields such as messages, system, or
+// tools are never matched.
+func parseRejectedOptionalBodyField(body []byte) string {
+	msg := extractErrorMessage(body)
+	if msg == "" {
+		return ""
+	}
+
+	if nested := extractErrorMessage([]byte(msg)); nested != "" {
+		msg = nested
+	}
+
+	field, detail, hasColon := strings.Cut(msg, ":")
+	if !hasColon {
+		return ""
+	}
+
+	normalized := strings.ToLower(strings.TrimSpace(field))
+	if !isOptionalSyntheticBodyField(normalized) {
+		return ""
+	}
+
+	lowerDetail := strings.ToLower(detail)
+	if strings.Contains(lowerDetail, "extra inputs are not permitted") ||
+		strings.Contains(lowerDetail, "does not match any of the expected tags") {
+		return normalized
+	}
+
+	return ""
+}
+
+func isOptionalSyntheticBodyField(field string) bool {
+	switch optionalSyntheticBodyField(field) {
+	case optionalBodyFieldThread,
+		optionalBodyFieldDiagnostics,
+		optionalBodyFieldDataFlow,
+		optionalBodyFieldSafeguards:
+		return true
+	default:
+		return false
+	}
+}
+
 func extractErrorMessage(body []byte) string {
 	trimmed := bytes.TrimSpace(body)
 	if len(trimmed) == 0 {
@@ -99,15 +156,30 @@ func extractErrorMessage(body []byte) string {
 	return string(trimmed)
 }
 
-func (c *Client) effectiveStripWireFlagsForRequest(beta string, hasSafeguards bool) []string {
-	strip := c.effectiveStripWireFlags()
-	if hasSafeguards || strings.TrimSpace(beta) == "" {
+func betaHasPrefix(betaHeader, prefix string) bool {
+	for part := range strings.SplitSeq(betaHeader, ",") {
+		if strings.HasPrefix(strings.ToLower(strings.TrimSpace(part)), prefix) {
+			return true
+		}
+	}
+
+	return false
+}
+
+func (c *Client) effectiveStripWireFlagsForRequest(
+	ctx context.Context,
+	model string,
+	flavor WireFlavor,
+	hasSafeguards bool,
+) []string {
+	strip := c.effectiveStripWireFlags(ctx, model, flavor)
+	if hasSafeguards || strings.TrimSpace(flavor.AnthropicBeta) == "" {
 		return strip
 	}
 
 	var extra []string
 
-	for part := range strings.SplitSeq(beta, ",") {
+	for part := range strings.SplitSeq(flavor.AnthropicBeta, ",") {
 		trimmed := strings.TrimSpace(part)
 		if strings.HasPrefix(strings.ToLower(trimmed), safeguardsBetaPrefix) {
 			extra = append(extra, trimmed)
@@ -125,9 +197,15 @@ func (c *Client) effectiveStripWireFlagsForRequest(beta string, hasSafeguards bo
 	return out
 }
 
-func (c *Client) effectiveStripWireFlags() []string {
+func (c *Client) effectiveStripWireFlags(
+	ctx context.Context,
+	model string,
+	flavor WireFlavor,
+) []string {
+	persisted := c.loadPersistedHealTargets(ctx, model, flavor, capture.WireHealStripBeta)
+
 	c.rejectedBetasMu.RLock()
-	extraCount := len(c.rejectedBetas)
+	extraCount := len(c.rejectedBetas) + len(persisted)
 	if extraCount == 0 {
 		c.rejectedBetasMu.RUnlock()
 
@@ -142,11 +220,51 @@ func (c *Client) effectiveStripWireFlags() []string {
 	}
 
 	c.rejectedBetasMu.RUnlock()
+	out = append(out, persisted...)
 
 	return out
 }
 
-func (c *Client) recordRejectedBetaFlags(flags []string) {
+func (c *Client) loadPersistedHealTargets(
+	ctx context.Context,
+	model string,
+	flavor WireFlavor,
+	kind capture.WireHealKind,
+) []string {
+	if c == nil || c.cfg.CaptureStore == nil {
+		return nil
+	}
+
+	rules, err := c.cfg.CaptureStore.ActiveWireHealRules(
+		ctx,
+		wireHealProviderName,
+		anthropicWireUpstream,
+		model,
+		flavor.Slug,
+		flavor.BaselineUpdatedAt,
+	)
+	if err != nil || len(rules) == 0 {
+		return nil
+	}
+
+	var out []string
+
+	for _, rule := range rules {
+		if rule.Kind == kind && strings.TrimSpace(rule.Target) != "" {
+			out = append(out, rule.Target)
+		}
+	}
+
+	return out
+}
+
+func (c *Client) recordRejectedBetaFlags(
+	ctx context.Context,
+	model string,
+	flavor WireFlavor,
+	flags []string,
+	reason string,
+) {
 	if len(flags) == 0 {
 		return
 	}
@@ -164,6 +282,166 @@ func (c *Client) recordRejectedBetaFlags(flags []string) {
 	}
 
 	c.rejectedBetasMu.Unlock()
+
+	for _, flag := range flags {
+		c.persistWireHealRule(ctx, model, flavor, capture.WireHealStripBeta, flag, reason)
+	}
+}
+
+func (c *Client) recordOmittedBodyField(
+	ctx context.Context,
+	model string,
+	flavor WireFlavor,
+	field string,
+	reason string,
+) {
+	normalized := strings.ToLower(strings.TrimSpace(field))
+	if !isOptionalSyntheticBodyField(normalized) {
+		return
+	}
+
+	key := wireHealFieldMemoryKey(model, flavor.Slug, normalized)
+	c.rejectedBetasMu.Lock()
+	if c.omittedFields == nil {
+		c.omittedFields = make(map[string]struct{})
+	}
+
+	c.omittedFields[key] = struct{}{}
+	c.rejectedBetasMu.Unlock()
+
+	c.persistWireHealRule(ctx, model, flavor, capture.WireHealOmitBodyField, normalized, reason)
+}
+
+func wireHealFieldMemoryKey(model, flavorSlug, field string) string {
+	return strings.TrimSpace(model) + "|" + strings.TrimSpace(flavorSlug) + "|" + field
+}
+
+func (c *Client) persistWireHealRule(
+	ctx context.Context,
+	model string,
+	flavor WireFlavor,
+	kind capture.WireHealKind,
+	target string,
+	reason string,
+) {
+	if c == nil || c.cfg.CaptureStore == nil || !c.cfg.CaptureStore.WriterReady() {
+		return
+	}
+
+	var baselineTS int64
+	if !flavor.BaselineUpdatedAt.IsZero() {
+		baselineTS = flavor.BaselineUpdatedAt.UnixNano()
+	}
+
+	_ = c.cfg.CaptureStore.PutWireHealRule(
+		ctx,
+		capture.WireHealRule{
+			Provider:          wireHealProviderName,
+			Upstream:          anthropicWireUpstream,
+			Model:             model,
+			FlavorSlug:        flavor.Slug,
+			Kind:              kind,
+			Target:            target,
+			Reason:            truncate(reason, wireHealReasonMaxLen),
+			BaselineUpdatedAt: baselineTS,
+			FirstSeen:         0,
+			LastSeen:          0,
+			HitCount:          0,
+		},
+	)
+}
+
+// applyWireHealingToRequest couples optional synthetic body fields to the
+// resolved flavor's effective beta header and applies persisted or in-memory
+// omit_body_field heal rules.
+func (c *Client) applyWireHealingToRequest(
+	ctx context.Context,
+	req *Request,
+	flavor WireFlavor,
+) {
+	if req == nil {
+		return
+	}
+
+	stripFlags := c.effectiveStripWireFlagsForRequest(
+		ctx,
+		req.Model,
+		flavor,
+		len(req.Safeguards) > 0,
+	)
+	effectiveBeta, _ := wireflags.Suppress(flavor.AnthropicBeta, stripFlags)
+
+	if req.Thread != nil && !betaHasPrefix(effectiveBeta, messageThreadsBetaPrefx) {
+		req.Thread = nil
+	}
+
+	for _, field := range c.activeOmittedBodyFields(ctx, req.Model, flavor) {
+		clearOptionalSyntheticBodyField(req, field)
+	}
+}
+
+func (c *Client) activeOmittedBodyFields(
+	ctx context.Context,
+	model string,
+	flavor WireFlavor,
+) []string {
+	out := c.loadPersistedHealTargets(ctx, model, flavor, capture.WireHealOmitBodyField)
+	prefix := strings.TrimSpace(model) + "|" + strings.TrimSpace(flavor.Slug) + "|"
+
+	c.rejectedBetasMu.RLock()
+
+	for key := range c.omittedFields {
+		if field, hasKey := strings.CutPrefix(key, prefix); hasKey {
+			out = append(out, field)
+		}
+	}
+
+	c.rejectedBetasMu.RUnlock()
+
+	return out
+}
+
+func clearOptionalSyntheticBodyField(req *Request, field string) bool {
+	if req == nil {
+		return false
+	}
+
+	switch optionalSyntheticBodyField(field) {
+	case optionalBodyFieldThread:
+		if req.Thread == nil {
+			return false
+		}
+
+		req.Thread = nil
+
+		return true
+	case optionalBodyFieldDiagnostics:
+		if req.Diagnostics == nil {
+			return false
+		}
+
+		req.Diagnostics = nil
+
+		return true
+	case optionalBodyFieldDataFlow:
+		if req.DataFlow == nil {
+			return false
+		}
+
+		req.DataFlow = nil
+
+		return true
+	case optionalBodyFieldSafeguards:
+		if len(req.Safeguards) == 0 {
+			return false
+		}
+
+		req.Safeguards = nil
+
+		return true
+	default:
+		return false
+	}
 }
 
 func (c *Client) checkMessagesWireParity(
@@ -173,7 +451,12 @@ func (c *Client) checkMessagesWireParity(
 	body []byte,
 	flavor WireFlavor,
 ) {
-	stripFlags := c.effectiveStripWireFlagsForRequest(flavor.AnthropicBeta, len(req.Safeguards) > 0)
+	stripFlags := c.effectiveStripWireFlagsForRequest(
+		ctx,
+		req.Model,
+		flavor,
+		len(req.Safeguards) > 0,
+	)
 	CheckWireParity(ctx, req.Model, headers, body, flavor, stripFlags)
 }
 
@@ -188,10 +471,10 @@ func (c *Client) retryMessages(
 ) (*http.Response, time.Time) {
 	resp, postStarted = c.retryWithOtherLogin(ctx, req, body, flavor, resp, postStarted)
 
-	return c.retryWithoutRejectedBeta(ctx, req, body, flavor, resp, httpReq, postStarted)
+	return c.healRejectedRequest(ctx, req, body, flavor, resp, httpReq, postStarted)
 }
 
-func (c *Client) retryWithoutRejectedBeta(
+func (c *Client) healRejectedRequest(
 	ctx context.Context,
 	req Request,
 	body []byte,
@@ -200,73 +483,139 @@ func (c *Client) retryWithoutRejectedBeta(
 	httpReq *http.Request,
 	postStarted time.Time,
 ) (*http.Response, time.Time) {
-	if resp == nil || resp.StatusCode != http.StatusBadRequest {
-		return resp, postStarted
+	currentReq := req
+	currentBody := body
+	currentResp := resp
+	currentHTTPReq := httpReq
+	currentStarted := postStarted
+
+	for attempt := 1; attempt <= maxWireHealRetries; attempt++ {
+		if currentResp == nil || currentResp.StatusCode != http.StatusBadRequest {
+			return currentResp, currentStarted
+		}
+
+		errBody := readDecodedBody(currentResp)
+		restoreBody := func() {
+			currentResp.Body = io.NopCloser(bytes.NewReader(errBody))
+		}
+
+		healed, nextBody := c.applyHTTP400Heal(
+			ctx,
+			&currentReq,
+			currentBody,
+			flavor,
+			currentHTTPReq,
+			errBody,
+		)
+		if !healed {
+			restoreBody()
+
+			return currentResp, currentStarted
+		}
+
+		token, err := c.oauth.Token(ctx)
+		if err != nil {
+			restoreBody()
+
+			return currentResp, currentStarted
+		}
+
+		retryReq, err := c.buildMessagesRequest(ctx, currentReq, nextBody, token, flavor, attempt)
+		if err != nil {
+			restoreBody()
+
+			return currentResp, currentStarted
+		}
+
+		retryStarted := clock.Now()
+		retryResp, err := c.http.Do(retryReq)
+		if retryResp != nil {
+			decodeResponseBody(retryResp)
+		}
+
+		if err != nil || retryResp == nil {
+			restoreBody()
+
+			return currentResp, currentStarted
+		}
+
+		currentBody = nextBody
+		currentHTTPReq = retryReq
+		currentResp = retryResp
+		currentStarted = retryStarted
 	}
 
+	return currentResp, currentStarted
+}
+
+func (c *Client) applyHTTP400Heal(
+	ctx context.Context,
+	req *Request,
+	currentBody []byte,
+	flavor WireFlavor,
+	httpReq *http.Request,
+	errBody []byte,
+) (bool, []byte) {
 	sentBeta := ""
 	if httpReq != nil {
 		sentBeta = httpReq.Header.Get("Anthropic-Beta")
 	}
 
-	errBody := readDecodedBody(resp)
-	restoreBody := func() {
-		resp.Body = io.NopCloser(bytes.NewReader(errBody))
+	if rejected := parseRejectedBetaFlags(errBody); len(rejected) > 0 {
+		if _, removed := wireflags.Suppress(sentBeta, rejected); len(removed) > 0 {
+			reason := extractErrorMessage(errBody)
+			c.recordRejectedBetaFlags(ctx, req.Model, flavor, removed, reason)
+			anthropicRequestLog.Logger().WarnContext(
+				ctx,
+				"anthropic.wire.self_healed",
+				"concern",
+				"adapter.providers.anthropic.request",
+				"subcomponent",
+				"anthropic",
+				"model",
+				req.Model,
+				"flavor_slug",
+				flavor.Slug,
+				"kind",
+				string(capture.WireHealStripBeta),
+				"targets",
+				removed,
+			)
+			c.applyWireHealingToRequest(ctx, req, flavor)
+			if remarshaled, err := json.Marshal(req); err == nil {
+				return true, remarshaled
+			}
+
+			return true, currentBody
+		}
 	}
 
-	rejected := parseRejectedBetaFlags(errBody)
-	if len(rejected) == 0 {
-		restoreBody()
-
-		return resp, postStarted
+	if rejectedField := parseRejectedOptionalBodyField(errBody); rejectedField != "" {
+		if clearOptionalSyntheticBodyField(req, rejectedField) {
+			reason := extractErrorMessage(errBody)
+			c.recordOmittedBodyField(ctx, req.Model, flavor, rejectedField, reason)
+			anthropicRequestLog.Logger().WarnContext(
+				ctx,
+				"anthropic.wire.self_healed",
+				"concern",
+				"adapter.providers.anthropic.request",
+				"subcomponent",
+				"anthropic",
+				"model",
+				req.Model,
+				"flavor_slug",
+				flavor.Slug,
+				"kind",
+				string(capture.WireHealOmitBodyField),
+				"target",
+				rejectedField,
+			)
+			remarshaled, err := json.Marshal(req)
+			if err == nil {
+				return true, remarshaled
+			}
+		}
 	}
 
-	_, removed := wireflags.Suppress(sentBeta, rejected)
-	if len(removed) == 0 {
-		restoreBody()
-
-		return resp, postStarted
-	}
-
-	c.recordRejectedBetaFlags(removed)
-	anthropicRequestLog.Logger().WarnContext(
-		ctx,
-		"anthropic.messages.rejected_beta_retry",
-		"concern",
-		"adapter.providers.anthropic.request",
-		"subcomponent",
-		"anthropic",
-		"model",
-		req.Model,
-		"rejected_betas",
-		removed,
-	)
-
-	token, err := c.oauth.Token(ctx)
-	if err != nil {
-		restoreBody()
-
-		return resp, postStarted
-	}
-
-	retryReq, err := c.buildMessagesRequest(ctx, req, body, token, flavor, 1)
-	if err != nil {
-		restoreBody()
-
-		return resp, postStarted
-	}
-
-	retryStarted := clock.Now()
-	retryResp, err := c.http.Do(retryReq)
-	if retryResp != nil {
-		decodeResponseBody(retryResp)
-	}
-
-	if err != nil || retryResp == nil {
-		restoreBody()
-
-		return resp, postStarted
-	}
-
-	return retryResp, retryStarted
+	return false, currentBody
 }

@@ -7,9 +7,22 @@ import (
 	"strings"
 )
 
-// interactiveFlavorSlugPrefix is the slug prefix of the claude-cli
-// interactive caller flavor.
-const interactiveFlavorSlugPrefix = "claude-code-interactive"
+const (
+	// interactiveFlavorSlugPrefix is the slug prefix of the claude-cli
+	// interactive caller flavor.
+	interactiveFlavorSlugPrefix = "claude-code-interactive"
+	sideQueryBetaPrefix         = "claude-code-side-query-"
+)
+
+func isSideQueryFlavor(flavor WireFlavor) bool {
+	for part := range strings.SplitSeq(flavor.AnthropicBeta, ",") {
+		if strings.HasPrefix(strings.ToLower(strings.TrimSpace(part)), sideQueryBetaPrefix) {
+			return true
+		}
+	}
+
+	return false
+}
 
 type wireFlavorSelectionError struct {
 	sentinel error
@@ -143,6 +156,7 @@ type flavorSelection struct {
 	sourceModel string
 	score       int
 	step        int
+	sideQuery   bool
 }
 
 func (selection *flavorSelection) consider(
@@ -150,8 +164,11 @@ func (selection *flavorSelection) consider(
 	flavor WireFlavor,
 	sourceModel string,
 	score int,
+	preferNonSideQuery bool,
 ) {
-	if selection.slug != "" && !flavorBeats(slug, flavor, score, selection) {
+	sideQuery := isSideQueryFlavor(flavor)
+	if selection.slug != "" &&
+		!flavorBeats(slug, flavor, score, sideQuery, preferNonSideQuery, selection) {
 		return
 	}
 
@@ -161,6 +178,7 @@ func (selection *flavorSelection) consider(
 		sourceModel: sourceModel,
 		score:       score,
 		step:        flavorStepConfiguredProfile,
+		sideQuery:   sideQuery,
 	}
 }
 
@@ -168,8 +186,14 @@ func flavorBeats(
 	slug string,
 	flavor WireFlavor,
 	score int,
+	sideQuery bool,
+	preferNonSideQuery bool,
 	current *flavorSelection,
 ) bool {
+	if preferNonSideQuery && sideQuery != current.sideQuery {
+		return !sideQuery
+	}
+
 	leftSemver, leftOK := parseSemverTuple(flavorCLIVersion(flavor))
 	rightSemver, rightOK := parseSemverTuple(flavorCLIVersion(current.flavor))
 	if leftOK != rightOK {
@@ -293,6 +317,8 @@ func selectInteractiveFlavor(
 	}
 
 	requestedLine := modelLines[model]
+	reqClass := strings.ToLower(strings.TrimSpace(featureVector.RequestClass))
+	preferNonSideQuery := reqClass == "" || reqClass == requestClassMain
 	var candidates [flavorStepAnyInteractive + 1]flavorSelection
 
 	for slug, flavor := range flavors {
@@ -316,9 +342,21 @@ func selectInteractiveFlavor(
 
 			switch {
 			case featureVectorsMatch(learned, featureVector):
-				candidates[flavorStepExactModel].consider(slug, flavor, learnedModel, score)
+				candidates[flavorStepExactModel].consider(
+					slug,
+					flavor,
+					learnedModel,
+					score,
+					preferNonSideQuery,
+				)
 			case requestedLine != "" && modelLines[learnedModel] == requestedLine:
-				candidates[flavorStepSameLine].consider(slug, flavor, learnedModel, score)
+				candidates[flavorStepSameLine].consider(
+					slug,
+					flavor,
+					learnedModel,
+					score,
+					preferNonSideQuery,
+				)
 			}
 		}
 
@@ -327,7 +365,13 @@ func selectInteractiveFlavor(
 			bestScore = featureVectorMatchScore(emptyVector, featureVector)
 		}
 
-		candidates[flavorStepAnyInteractive].consider(slug, flavor, firstModel, bestScore)
+		candidates[flavorStepAnyInteractive].consider(
+			slug,
+			flavor,
+			firstModel,
+			bestScore,
+			preferNonSideQuery,
+		)
 	}
 
 	for step := flavorStepExactModel; step <= flavorStepAnyInteractive; step++ {
