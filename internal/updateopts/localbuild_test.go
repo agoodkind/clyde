@@ -65,6 +65,17 @@ func TestIsLocalBuild(t *testing.T) {
 	}
 }
 
+func TestLocalBuildAtReleaseTagDisablesSelfUpdate(t *testing.T) {
+	t.Cleanup(setTestBuildVersion(releaseBuildVersion, "false"))
+	previous := localBuild
+	t.Cleanup(func() { localBuild = previous })
+	localBuild = "true"
+
+	if !Options(Overrides{}).Config.CurrentDirty {
+		t.Fatal("local build at a release tag allowed a self-update")
+	}
+}
+
 func TestOptionsCarriesLocalBuildIntoCurrentDirty(t *testing.T) {
 	originalVersion := buildversion.Version
 	originalDirty := buildversion.Dirty

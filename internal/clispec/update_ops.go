@@ -66,6 +66,7 @@ type updateApplyOutput struct {
 func (updateApplyOutput) isClispecStructuredPayload() {}
 
 type updateStatusOutput struct {
+	BuildKind             string `json:"build_kind"`
 	CurrentVersion        string `json:"current_version"`
 	CurrentCommit         string `json:"current_commit"`
 	CurrentBuildHash      string `json:"current_build_hash"`
@@ -349,7 +350,13 @@ func checkOutput(result selfupdate.CheckResult) updateCheckOutput {
 }
 
 func statusOutput(options selfupdate.Options, state selfupdate.State) updateStatusOutput {
+	kind := "release"
+	if options.Config.CurrentDirty {
+		kind = "development"
+	}
+
 	return updateStatusOutput{
+		BuildKind:             kind,
 		CurrentVersion:        options.Config.CurrentVersion,
 		CurrentCommit:         options.Config.CurrentCommit,
 		CurrentBuildHash:      options.Config.CurrentBuildHash,
@@ -405,7 +412,9 @@ func formatApplyOutput(output updateApplyOutput) string {
 
 func formatStatusOutput(output updateStatusOutput) string {
 	text := fmt.Sprintf(
-		"current version:   %s\ncurrent commit:    %s\ncurrent build hash: %s\nstate path:        %s\ncache dir:         %s\nvalidate command:  clyde %s\n",
+		"build kind: %s\ncurrent version:   %s\ncurrent commit:    %s\ncurrent build hash: %s\n"+
+			"state path:        %s\ncache dir:         %s\nvalidate command:  clyde %s\n",
+		output.BuildKind,
 		output.CurrentVersion,
 		output.CurrentCommit,
 		output.CurrentBuildHash,

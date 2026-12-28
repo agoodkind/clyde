@@ -95,7 +95,8 @@ When an existing primitive is close but not sufficient, extend it in place or sa
 
 Preserve zero-bind-gap daemon reload semantics when changing `internal/daemon/`, `internal/adapter/`, or `internal/mitm/`.
 
-- To update Clyde, use `make deploy` if the running daemon uses a development build or `clyde update apply` if it uses an official release. If unsure which build is running, ask the user before updating. Never overwrite the shared executable directly.
+- Update the shared installation only when the user requests an update. Run `clyde update apply` for an official release or `make deploy` for a development build. If the build type is unclear, ask the user before updating.
+- An update request does not authorize switching between an official release and a development build. Use a switch override only when the user explicitly requests that change. Never overwrite the shared executable directly.
 - Reload must re-exec the current daemon binary and inherit daemon-owned listener file descriptors.
 - Reload must reject listener address changes that require a full restart.
 - A reload child must not initiate another reload until it owns the daemon process lock.
@@ -148,17 +149,21 @@ If any step of a `make` target fails, fix the underlying code, test, configurati
 - The fix must be a real code or test correction that addresses the failure while preserving the intent of the check.
 - If the failure appears to be caused by an external outage, missing local credential, or unavailable toolchain, report that blocker with the exact command and error instead of bypassing the step.
 
+### Isolated testing
+
+Run `make build` to test local changes. Never install or deploy a build, switch build types, or reload the shared daemon for testing.
+
+Run `./dist/clyde daemon sandbox` for manual daemon tests. The sandbox uses temporary directories and disables all listeners. Never start a second `clyde daemon run`. It competes for the shared daemon's state and socket, and its supervisor can leave a worker running after the launcher exits.
+
+Run `./dist/clyde listen adapter` or `./dist/clyde listen mitm` to test one listener. Point the test client at the printed address and inspect the private SQLite database. Add `--keep` to preserve it after exit.
+
+See [Live daemon testing](docs/testing/overview.md) for the isolated test harness and its parallel-run port overrides.
+
 ### Cursor live verification
 
 For changes that affect the OpenAI-compatible adapter, Cursor BYOK ingress, SSE rendering, thinking blocks, tool calls, file reads, or provider request builders, unit tests are necessary but may not be sufficient.
 
-Use the real Cursor client for final verification when the rendered chat output or actual SSE bytes matter. Keep prompts read-only and include a unique probe id. Build, install, and reload the daemon before the probe. Operator-specific automation belongs in a separate runbook, not in this file.
-
-Use `docs/testing/overview.md` for the live daemon test harness and its parallel-run port overrides.
-
-Run a daemon by hand with `clyde daemon sandbox`, never by launching a second `clyde daemon run`. The sandbox redirects every clyde-owned path into throwaway directories and runs one process that ends when the command does. A second `daemon run` competes with the deployed daemon for its state and socket, and its supervisor can leave a worker running after the launcher is gone.
-
-Run `clyde listen mitm` or `clyde listen adapter` to test one listener without restarting the daemon. Point the test client at the printed address and inspect the private SQLite database. Add `--keep` to preserve it after exit.
+Use the real Cursor client for final verification when the rendered chat output or actual SSE bytes matter. Point Cursor at the address that `./dist/clyde listen adapter --cursor` prints. Keep prompts read-only and include a unique probe id. Keep operator-specific automation in a separate runbook.
 
 ## Adapter And Model Routing
 
