@@ -770,3 +770,90 @@ func TestBuildGenerateContentAcceptsCallLessResponsesToolOutput(t *testing.T) {
 		t.Fatalf("unexpected delivered turn: %+v", last)
 	}
 }
+
+func TestBuildGenerateContentOmitsResponsesReasoningBeforeToolCalls(t *testing.T) {
+	t.Parallel()
+
+	var request resolver.ResolvedRequest
+	request.Model = "gemini-4-neon-high"
+	request.Responses = &openai.ResponsesRequest{}
+	request.OpenAI.Messages = []openai.ChatMessage{
+		{Role: "user", Content: json.RawMessage(`"inspect source.go"`)},
+		{Role: "assistant", Reasoning: "Internal thought before tool call."},
+		{
+			Role: "assistant",
+			ToolCalls: []openai.ToolCall{
+				{
+					ID:   "call_1",
+					Type: "function",
+					Function: openai.ToolCallFunction{
+						Name:      "run_command",
+						Arguments: `{"cmd":"ls"}`,
+					},
+				},
+			},
+			ReplayParts: []render.SyntheticPart{
+				{
+					Kind:      render.SyntheticToolSignature,
+					Origin:    render.OriginAntigravity,
+					Ref:       "call_1",
+					Signature: "sig-call-1",
+				},
+			},
+		},
+		{Role: "tool", ToolCallID: "call_1", Content: json.RawMessage(`"source.go"`)},
+		{Role: "assistant", Reasoning: "Internal thought before commentary and tool call."},
+		{Role: "assistant", Content: json.RawMessage(`"Checking README.md next."`)},
+		{
+			Role: "assistant",
+			ToolCalls: []openai.ToolCall{
+				{
+					ID:   "call_2",
+					Type: "function",
+					Function: openai.ToolCallFunction{
+						Name:      "read_file",
+						Arguments: `{"path":"README.md"}`,
+					},
+				},
+			},
+			ReplayParts: []render.SyntheticPart{
+				{
+					Kind:      render.SyntheticToolSignature,
+					Origin:    render.OriginAntigravity,
+					Ref:       "call_2",
+					Signature: "sig-call-2",
+				},
+			},
+		},
+		{Role: "tool", ToolCallID: "call_2", Content: json.RawMessage(`"ok"`)},
+		{Role: "user", Content: json.RawMessage(`"continue"`)},
+	}
+
+	body, err := antigravity.BuildGenerateContent(request, true)
+	if err != nil {
+		t.Fatalf("BuildGenerateContent: %v", err)
+	}
+
+	// Expected contents: user, fc1, fr1, commentary text, fc2, fr2, user.
+	if len(body.Contents) != 7 {
+		t.Fatalf("got %d contents, want 7", len(body.Contents))
+	}
+
+	if body.Contents[1].Parts[0].FunctionCall == nil ||
+		body.Contents[1].Parts[0].FunctionCall.ID != "call_1" {
+		t.Fatalf(
+			"contents[1] = %+v, want call_1 without preceding plain-text thought",
+			body.Contents[1],
+		)
+	}
+
+	if body.Contents[3].Parts[0].Text == nil ||
+		*body.Contents[3].Parts[0].Text != "Checking README.md next." {
+		t.Fatalf("contents[3] = %+v, want preserved visible commentary", body.Contents[3])
+	}
+
+	if body.Contents[4].Parts[0].FunctionCall == nil ||
+		body.Contents[4].Parts[0].FunctionCall.ID != "call_2" {
+		t.Fatalf("contents[4] = %+v, want call_2", body.Contents[4])
+	}
+}

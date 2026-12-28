@@ -113,6 +113,10 @@ func buildGenerateContent(
 			continue
 		}
 
+		if shouldSkipResponsesToolTurnReasoning(request.Responses != nil, messages, index) {
+			continue
+		}
+
 		item, err := mapMessage(message, calls, visionDisabled)
 		if err != nil {
 			return GenerateContentRequest{}, "", err
@@ -670,6 +674,62 @@ func appendReplayParts(
 	}
 
 	return false
+}
+
+// Responses clients split a Gemini tool-call turn into separate reasoning,
+// optional assistant text, and function_call items. Match appendReplayParts by
+// omitting unsigned reasoning-only items that precede signed Antigravity tool
+// calls in the same assistant turn so prior thoughts are not replayed as plain
+// text while preserving foreign-provider reasoning before unsigned tool calls.
+func shouldSkipResponsesToolTurnReasoning(
+	isResponses bool,
+	messages []openai.ChatMessage,
+	index int,
+) bool {
+	if !isResponses || !isUnsignedReasoningOnly(messages[index]) {
+		return false
+	}
+
+	for next := index + 1; next < len(messages); next++ {
+		candidate := messages[next]
+		if messageRole(candidate.Role) != roleAssistant {
+			return false
+		}
+
+		if len(candidate.ToolCalls) > 0 {
+			return hasAntigravityToolSignature(candidate)
+		}
+
+		if isUnsignedReasoningOnly(candidate) {
+			continue
+		}
+
+		if len(candidate.ReplayParts) > 0 {
+			return false
+		}
+	}
+
+	return false
+}
+
+func hasAntigravityToolSignature(message openai.ChatMessage) bool {
+	for _, saved := range message.ReplayParts {
+		if saved.Kind == render.SyntheticToolSignature &&
+			saved.Origin == render.OriginAntigravity &&
+			saved.Signature != "" {
+			return true
+		}
+	}
+
+	return false
+}
+
+func isUnsignedReasoningOnly(message openai.ChatMessage) bool {
+	return messageRole(message.Role) == roleAssistant &&
+		len(message.Content) == 0 &&
+		len(message.ToolCalls) == 0 &&
+		len(message.ReplayParts) == 0 &&
+		cmp.Or(message.ReasoningContent, message.Reasoning) != ""
 }
 
 // Responses clients can return the signature in a reasoning item immediately
