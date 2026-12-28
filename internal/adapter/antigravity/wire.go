@@ -83,9 +83,14 @@ type functionCall struct {
 }
 
 type functionResponse struct {
-	ID       string         `json:"id"`
-	Name     string         `json:"name"`
-	Response functionOutput `json:"response"`
+	ID       string                      `json:"id"`
+	Name     string                      `json:"name"`
+	Response functionOutput              `json:"response"`
+	Parts    []functionResponseMediaPart `json:"parts,omitempty"`
+}
+
+type functionResponseMediaPart struct {
+	InlineData *inlineData `json:"inlineData,omitempty"`
 }
 
 type functionOutput struct {

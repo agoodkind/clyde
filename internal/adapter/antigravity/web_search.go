@@ -340,6 +340,7 @@ func (p *Provider) executeSearches(
 					ID:       captured.call.ID,
 					Name:     outboundToolName,
 					Response: functionOutput{Output: searchText},
+					Parts:    nil,
 				}),
 			},
 		)
