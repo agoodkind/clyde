@@ -63,7 +63,7 @@ func (idx *Index) selectForIngestion(records []Record) []Record {
 // ListWithStamps returns scanned records selected for semantic ingestion and
 // their artifact stamps without a refresh. Raw reads use [Index.List].
 func (idx *Index) ListWithStamps(ctx context.Context) ([]StampedRecord, error) {
-	if err := idx.loadOnce(); err != nil {
+	if err := idx.loadOnce(ctx); err != nil {
 		return nil, err
 	}
 

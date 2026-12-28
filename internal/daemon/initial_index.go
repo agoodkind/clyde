@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"os"
 	"time"
 
 	"goodkind.io/clyde/internal/clock"
@@ -93,24 +92,14 @@ func RunInitialConversationIndex(
 		return fmt.Errorf("load config for initial conversation indexing: %w", err)
 	}
 
-	if _, err := os.Stat(conversation.CachePath()); err == nil {
+	present, err := initialIndexPresent(ctx)
+	if err != nil {
+		return err
+	}
+
+	if present {
 		_, _ = fmt.Fprintln(output, "Initial indexing: already complete")
 		return nil
-	} else if !os.IsNotExist(err) {
-		slog.WarnContext(
-			ctx,
-			"daemon.initial_index.cache_check_failed",
-			"concern",
-			"conversation.index",
-			"component",
-			"daemon",
-			"path",
-			conversation.CachePath(),
-			"err",
-			err,
-		)
-
-		return fmt.Errorf("check conversation index cache: %w", err)
 	}
 
 	registry := newConversationRegistry()
@@ -176,6 +165,28 @@ func RunInitialConversationIndex(
 	_, _ = fmt.Fprintf(output, "Initial indexing: complete with %d conversations\n", len(records))
 
 	return nil
+}
+
+func initialIndexPresent(ctx context.Context) (bool, error) {
+	present, err := conversation.CachePresent()
+	if err != nil {
+		slog.WarnContext(
+			ctx,
+			"daemon.initial_index.cache_check_failed",
+			"concern",
+			"conversation.index",
+			"component",
+			"daemon",
+			"path",
+			conversation.CachePath(),
+			"err",
+			err,
+		)
+
+		return false, fmt.Errorf("check conversation index cache: %w", err)
+	}
+
+	return present, nil
 }
 
 func refreshInitialConversationIndex(
@@ -291,6 +302,11 @@ func runInitialSemanticIndex(
 		slog.Default(),
 		contentKinds,
 	)
+	worker.emptyStore = newEmptyConversationStore(
+		cfg.Conversation.Semantic.CollectionID,
+		contentKinds,
+	)
+	worker.loadEmptyDelivered(ctx)
 	if err := worker.runPass(ctx); err != nil {
 		_, _ = fmt.Fprintf(output, "Initial indexing: semantic indexing failed: %v\n", err)
 		slog.WarnContext(
