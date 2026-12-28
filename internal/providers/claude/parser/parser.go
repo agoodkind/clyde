@@ -579,8 +579,10 @@ func (p Parser) Stream(
 		}
 		lines := newTranscriptLines(file, path, lineReadBytes, 0)
 
+		var entry TranscriptEntry
+
 		for {
-			if stop := emitLine(lines.next(), parseOpts, yield); stop {
+			if stop := emitLine(lines.next(), parseOpts, &entry, yield); stop {
 				return
 			}
 
@@ -614,7 +616,12 @@ func (p Parser) Stream(
 //
 // Tool results the line carried are discarded here, because this path serves a
 // caller that did not ask for them.
-func emitLine(line []byte, opts parseOptions, yield func(transcript.Message, error) bool) bool {
+func emitLine(
+	line []byte,
+	opts parseOptions,
+	entry *TranscriptEntry,
+	yield func(transcript.Message, error) bool,
+) bool {
 	if len(line) == 0 {
 		return false
 	}
@@ -624,7 +631,7 @@ func emitLine(line []byte, opts parseOptions, yield func(transcript.Message, err
 		return false
 	}
 
-	msg, _, ok := parseLine(trimmed, opts)
+	msg, _, ok := parseLine(trimmed, opts, entry)
 	if !ok {
 		return false
 	}
@@ -686,12 +693,16 @@ func collectWithToolResults(
 	}
 
 	lines := newTranscriptLines(file, path, lineReadBytes, 0)
-	var offset int64
+
+	var (
+		offset int64
+		entry  TranscriptEntry
+	)
 
 	for {
 		line := lines.next()
 		if trimmed := trimLine(line); len(trimmed) > 0 {
-			message, lineResults, ok := parseLine(trimmed, parseOpts)
+			message, lineResults, ok := parseLine(trimmed, parseOpts, &entry)
 			results = append(results, lineResults...)
 			if ok {
 				messages = append(messages, message)

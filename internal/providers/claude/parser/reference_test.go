@@ -141,8 +141,8 @@ func referenceParseLine(
 	line []byte,
 	opts parseOptions,
 ) (transcript.Message, []claudeToolResult, bool) {
-	entry, err := DecodeTranscriptEntry(line)
-	if err != nil {
+	var entry TranscriptEntry
+	if err := DecodeTranscriptEntry(line, &entry); err != nil {
 		return emptyMessage(), nil, false
 	}
 
@@ -151,7 +151,7 @@ func referenceParseLine(
 			return emptyMessage(), nil, false
 		}
 
-		message, ok := parseSystemEntry(entry)
+		message, ok := parseSystemEntry(&entry)
 
 		return message, nil, ok
 	}

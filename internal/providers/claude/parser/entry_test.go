@@ -10,6 +10,13 @@ import (
 	"goodkind.io/clyde/internal/conversation"
 )
 
+func decodeEntry(line []byte) (TranscriptEntry, error) {
+	var entry TranscriptEntry
+	err := DecodeTranscriptEntry(line, &entry)
+
+	return entry, err
+}
+
 // The fixtures below reproduce record shapes taken from real Claude Code
 // transcripts: the key sets, value types, and enum values are the ones Claude
 // writes, with the payload text replaced by short stand-ins.
@@ -25,7 +32,7 @@ func TestDecodeTranscriptEntryReadsShellToolUseResult(t *testing.T) {
 			`"noOutputExpected":false,"backgroundTaskId":"bg-1"}}`,
 	)
 
-	entry, err := DecodeTranscriptEntry(line)
+	entry, err := decodeEntry(line)
 	if err != nil {
 		t.Fatalf("decode entry: %v", err)
 	}
@@ -67,7 +74,7 @@ func TestDecodeTranscriptEntryReadsTextToolUseResult(t *testing.T) {
 			`"toolUseResult":"Error: Exit code 2\nbuild failed"}`,
 	)
 
-	entry, err := DecodeTranscriptEntry(line)
+	entry, err := decodeEntry(line)
 	if err != nil {
 		t.Fatalf("decode entry: %v", err)
 	}
@@ -94,7 +101,7 @@ func TestDecodeTranscriptEntryReadsBlockToolUseResult(t *testing.T) {
 			`"description":"repo index","server":"semantic"}]}`,
 	)
 
-	entry, err := DecodeTranscriptEntry(line)
+	entry, err := decodeEntry(line)
 	if err != nil {
 		t.Fatalf("decode entry: %v", err)
 	}
@@ -135,7 +142,7 @@ func TestDecodeTranscriptEntryKeepsUnsupportedToolUseResult(t *testing.T) {
 			`"requestId":"req_1","toolUseResult":42}`,
 	)
 
-	entry, err := DecodeTranscriptEntry(line)
+	entry, err := decodeEntry(line)
 	if err != nil {
 		t.Fatalf("decode entry: %v", err)
 	}
@@ -173,7 +180,7 @@ func TestDecodeTranscriptEntryReadsContentBothWays(t *testing.T) {
 			`[{"type":"text","text":"agent findings"}]}}`,
 	)
 
-	writtenEntry, err := DecodeTranscriptEntry(written)
+	writtenEntry, err := decodeEntry(written)
 	if err != nil {
 		t.Fatalf("decode written-file entry: %v", err)
 	}
@@ -198,7 +205,7 @@ func TestDecodeTranscriptEntryReadsContentBothWays(t *testing.T) {
 		)
 	}
 
-	blockEntry, err := DecodeTranscriptEntry(blocks)
+	blockEntry, err := decodeEntry(blocks)
 	if err != nil {
 		t.Fatalf("decode block-content entry: %v", err)
 	}
@@ -228,7 +235,7 @@ func TestDecodeTranscriptEntryReadsFileReadResult(t *testing.T) {
 			`"totalLines":1,"truncatedByTokenCap":false}}}`,
 	)
 
-	entry, err := DecodeTranscriptEntry(line)
+	entry, err := decodeEntry(line)
 	if err != nil {
 		t.Fatalf("decode entry: %v", err)
 	}
@@ -257,7 +264,7 @@ func TestDecodeTranscriptEntryReadsTurnAttribution(t *testing.T) {
 			`"message":{"role":"assistant","content":[{"type":"text","text":"done"}]}}`,
 	)
 
-	entry, err := DecodeTranscriptEntry(line)
+	entry, err := decodeEntry(line)
 	if err != nil {
 		t.Fatalf("decode entry: %v", err)
 	}
@@ -301,7 +308,7 @@ func TestDecodeTranscriptEntryLeavesAttributionEmptyWhenAbsent(t *testing.T) {
 		`{"type":"assistant","uuid":"entry-9","message":{"role":"assistant","content":[]}}`,
 	)
 
-	entry, err := DecodeTranscriptEntry(line)
+	entry, err := decodeEntry(line)
 	if err != nil {
 		t.Fatalf("decode entry: %v", err)
 	}
@@ -322,7 +329,7 @@ func TestDecodeTranscriptEntryReadsRecordWithoutNewerFields(t *testing.T) {
 			`"message":{"role":"user","content":"hello from an old transcript"}}`,
 	)
 
-	entry, err := DecodeTranscriptEntry(line)
+	entry, err := decodeEntry(line)
 	if err != nil {
 		t.Fatalf("decode entry: %v", err)
 	}
@@ -384,7 +391,7 @@ func TestDecodeTranscriptEntryReadsAPIErrorRecord(t *testing.T) {
 			`"isNetworkDown":false,"rateLimits":null}}`,
 	)
 
-	entry, err := DecodeTranscriptEntry(line)
+	entry, err := decodeEntry(line)
 	if err != nil {
 		t.Fatalf("decode entry: %v", err)
 	}
@@ -418,7 +425,7 @@ func TestDecodeTranscriptEntryReadsErrorCodeString(t *testing.T) {
 			`"apiErrorStatus":429,"apiErrorIsTransient":true,"error":"rate_limit"}`,
 	)
 
-	entry, err := DecodeTranscriptEntry(line)
+	entry, err := decodeEntry(line)
 	if err != nil {
 		t.Fatalf("decode entry: %v", err)
 	}
@@ -447,7 +454,7 @@ func TestDecodeTranscriptEntryReadsAttachmentRecord(t *testing.T) {
 			`"command":"agent-gate","durationMs":1702,"sentinel":true}}`,
 	)
 
-	entry, err := DecodeTranscriptEntry(line)
+	entry, err := decodeEntry(line)
 	if err != nil {
 		t.Fatalf("decode entry: %v", err)
 	}
@@ -493,7 +500,7 @@ func TestDecodeTranscriptEntryReadsHookSummaryRecord(t *testing.T) {
 			`{"command":"cmux hooks feed"}]}`,
 	)
 
-	entry, err := DecodeTranscriptEntry(line)
+	entry, err := decodeEntry(line)
 	if err != nil {
 		t.Fatalf("decode entry: %v", err)
 	}
@@ -544,7 +551,7 @@ func TestDecodeTranscriptEntryReadsSessionControlRecords(t *testing.T) {
 			`"content":"run the tests","timestamp":"2026-07-25T18:54:58.775Z"}`,
 	)
 
-	worktreeEntry, err := DecodeTranscriptEntry(worktree)
+	worktreeEntry, err := decodeEntry(worktree)
 	if err != nil {
 		t.Fatalf("decode worktree entry: %v", err)
 	}
@@ -561,7 +568,7 @@ func TestDecodeTranscriptEntryReadsSessionControlRecords(t *testing.T) {
 		)
 	}
 
-	snapshotEntry, err := DecodeTranscriptEntry(snapshot)
+	snapshotEntry, err := decodeEntry(snapshot)
 	if err != nil {
 		t.Fatalf("decode snapshot entry: %v", err)
 	}
@@ -586,7 +593,7 @@ func TestDecodeTranscriptEntryReadsSessionControlRecords(t *testing.T) {
 		t.Fatalf("backup time is zero, want the parsed 2026-07-24T19:06:44.845Z")
 	}
 
-	pullRequestEntry, err := DecodeTranscriptEntry(pullRequest)
+	pullRequestEntry, err := decodeEntry(pullRequest)
 	if err != nil {
 		t.Fatalf("decode pr-link entry: %v", err)
 	}
@@ -596,7 +603,7 @@ func TestDecodeTranscriptEntryReadsSessionControlRecords(t *testing.T) {
 		t.Fatalf("pr link = %+v, want pull request 161", pullRequestEntry)
 	}
 
-	queuedEntry, err := DecodeTranscriptEntry(queued)
+	queuedEntry, err := decodeEntry(queued)
 	if err != nil {
 		t.Fatalf("decode queue-operation entry: %v", err)
 	}
@@ -621,7 +628,7 @@ func TestDecodeTranscriptEntryReadsUserTurnProvenance(t *testing.T) {
 			`"message":{"role":"user","content":"go on"}}`,
 	)
 
-	entry, err := DecodeTranscriptEntry(line)
+	entry, err := decodeEntry(line)
 	if err != nil {
 		t.Fatalf("decode entry: %v", err)
 	}
@@ -669,7 +676,7 @@ func TestDecodeTranscriptEntryRejectsMalformedJSONLine(t *testing.T) {
 
 	lines := []string{`{"type":"user","uuid":"entry-20"`, `{"type":}`, `not json at all`}
 	for _, line := range lines {
-		if _, err := DecodeTranscriptEntry([]byte(line)); err == nil {
+		if _, err := decodeEntry([]byte(line)); err == nil {
 			t.Errorf("decode error = nil for %s, want a failure for malformed JSON", line)
 		}
 	}

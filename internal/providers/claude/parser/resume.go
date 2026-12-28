@@ -143,6 +143,8 @@ func loadLines(
 	}
 	lines := newTranscriptLines(file, path, resumeReadBytes, 0)
 
+	var entry TranscriptEntry
+
 	for {
 		line := lines.next()
 		if len(line) > 0 {
@@ -151,7 +153,7 @@ func loadLines(
 
 		if errors.Is(lines.err, io.EOF) {
 			parseOpts.Tally = &loaded.TrailingStrips
-			loaded.Trailing = appendLineMessage(loaded.Trailing, line, parseOpts)
+			loaded.Trailing = appendLineMessage(loaded.Trailing, line, parseOpts, &entry)
 			loaded.Next = conversation.ResumePoint{
 				CompleteOffset: point.CompleteOffset,
 				MessageCount:   point.MessageCount + len(loaded.Complete),
@@ -167,7 +169,7 @@ func loadLines(
 			return empty, resumeReadFailure(path, lines.err)
 		}
 
-		loaded.Complete = appendLineMessage(loaded.Complete, line, parseOpts)
+		loaded.Complete = appendLineMessage(loaded.Complete, line, parseOpts, &entry)
 		_, _ = digest.Write(line)
 		point.CompleteOffset += int64(len(line))
 	}
@@ -177,10 +179,12 @@ func appendLineMessage(
 	messages []transcript.Message,
 	line []byte,
 	opts parseOptions,
+	entry *TranscriptEntry,
 ) []transcript.Message {
 	emitLine(
 		line,
 		opts,
+		entry,
 		func(message transcript.Message, _ error) bool {
 			messages = append(messages, message)
 

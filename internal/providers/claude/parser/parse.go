@@ -1,6 +1,7 @@
 package parser
 
 import (
+	"bytes"
 	"encoding/json"
 	"log/slog"
 	"regexp"
@@ -285,10 +286,15 @@ func emptyMessage() transcript.Message {
 // The results are returned even when the boolean is false, because a user entry
 // holding only tool results is not a turn while its results still answer the
 // assistant turn before it.
-func parseLine(line []byte, opts parseOptions) (transcript.Message, []claudeToolResult, bool) {
+//
+// It decodes the line into entry, which a caller can reuse for each line.
+func parseLine(
+	line []byte,
+	opts parseOptions,
+	entry *TranscriptEntry,
+) (transcript.Message, []claudeToolResult, bool) {
 	defer transcript.ContainMappingPanic()
-	entry, err := DecodeTranscriptEntry(line)
-	if err != nil {
+	if err := DecodeTranscriptEntry(line, entry); err != nil {
 		return emptyMessage(), nil, false
 	}
 
@@ -443,7 +449,7 @@ func appendSummaryPiece(pieces []string, piece string) []string {
 	return append(pieces, piece)
 }
 
-func parseSystemEntry(entry TranscriptEntry) (transcript.Message, bool) {
+func parseSystemEntry(entry *TranscriptEntry) (transcript.Message, bool) {
 	var metadata *transcript.CompactionMetadata
 	switch entry.Subtype {
 	case EntrySubtypeCompactBoundary:
@@ -516,7 +522,7 @@ func claudeBoundaryMetadata(raw json.RawMessage) *transcript.CompactionMetadata 
 		PreCompactDiscoveredTools: nil,
 		CompactedToolIDs:          nil,
 		ClearedAttachmentUUIDs:    nil,
-		RawCompactMetadata:        cloneRawMessage(raw),
+		RawCompactMetadata:        raw,
 		RawMicrocompactMetadata:   nil,
 		RawSummarizeMetadata:      nil,
 	}
@@ -569,8 +575,8 @@ func claudeMicrocompactMetadata(
 		PreCompactDiscoveredTools: nil,
 		CompactedToolIDs:          nil,
 		ClearedAttachmentUUIDs:    nil,
-		RawCompactMetadata:        cloneRawMessage(legacyCompactRaw),
-		RawMicrocompactMetadata:   cloneRawMessage(microcompactRaw),
+		RawCompactMetadata:        legacyCompactRaw,
+		RawMicrocompactMetadata:   microcompactRaw,
 		RawSummarizeMetadata:      nil,
 	}
 	parsed, ok := parseClaudeMicrocompactMetadata(microcompactRaw)
@@ -628,7 +634,7 @@ func claudeSummaryMetadata(
 		ClearedAttachmentUUIDs:    nil,
 		RawCompactMetadata:        nil,
 		RawMicrocompactMetadata:   nil,
-		RawSummarizeMetadata:      cloneRawMessage(summaryRaw),
+		RawSummarizeMetadata:      summaryRaw,
 	}
 	parsed, ok := parseClaudeSummarizeMetadata(summaryRaw)
 	if !ok {
@@ -698,6 +704,9 @@ func parseClaudeSummarizeMetadata(
 	return metadata, true
 }
 
+// claudeSummaryContextItem stores the raw values without a copy.
+// [json.Unmarshal] already copied them out of the line, and readers of a
+// message do not change these bytes.
 func claudeSummaryContextItem(
 	messageRaw json.RawMessage,
 	contentRaw json.RawMessage,
@@ -708,7 +717,7 @@ func claudeSummaryContextItem(
 		Text:                 text,
 		ImageURL:             "",
 		Detail:               "",
-		Raw:                  cloneRawMessage(contentRaw),
+		Raw:                  contentRaw,
 		TranscriptSpans:      nil,
 		UnresolvedTranscript: false,
 	}
@@ -716,9 +725,9 @@ func claudeSummaryContextItem(
 		Role:         "user",
 		Phase:        "",
 		Content:      []transcript.CompactedMessageContentItem{contentItem},
-		ContentRaw:   cloneRawMessage(contentRaw),
+		ContentRaw:   contentRaw,
 		MessageClass: transcript.CompactedMessageClassSummary,
-		Raw:          cloneRawMessage(messageRaw),
+		Raw:          messageRaw,
 	}
 
 	return transcript.CompactedContextItem{
@@ -739,14 +748,6 @@ func claudeSummaryContextItem(
 		ContextCompaction:    nil,
 		Other:                nil,
 	}
-}
-
-func cloneRawMessage(raw json.RawMessage) json.RawMessage {
-	if len(raw) == 0 {
-		return nil
-	}
-
-	return append(json.RawMessage(nil), raw...)
 }
 
 func copyStringSlice(values []string) []string {
@@ -771,9 +772,13 @@ type userContent struct {
 // decodeUserContent reads a user message's content field, which is a string in
 // the older Claude Code format and an array of blocks in the newer one.
 func decodeUserContent(raw json.RawMessage) userContent {
-	var s string
-	if err := json.Unmarshal(raw, &s); err == nil {
-		return userContent{Text: strings.TrimSpace(s), Results: nil}
+	// An array never decodes into a string. The check avoids one scan of the
+	// whole content.
+	if !bytes.HasPrefix(bytes.TrimSpace(raw), []byte("[")) {
+		var s string
+		if err := json.Unmarshal(raw, &s); err == nil {
+			return userContent{Text: strings.TrimSpace(s), Results: nil}
+		}
 	}
 
 	var blocks []contentBlock

@@ -57,7 +57,7 @@ func (decode EntryDecode) Complete() bool {
 // not fully match the model. Each of those types records its own outcome, and
 // the record is the only place that knows which JSON key each one came from,
 // so the walk is spelled out here rather than derived.
-func (entry TranscriptEntry) partialFields() []string {
+func (entry *TranscriptEntry) partialFields() []string {
 	var fields []string
 	if entry.Timestamp.Decode == FieldDecodePartial {
 		fields = append(fields, "timestamp")

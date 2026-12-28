@@ -25,7 +25,7 @@ func TestDecodeTranscriptEntryKeepsFieldsAfterMistypedToolUseResult(t *testing.T
 			`"slug":"sleepy-feather"}`,
 	)
 
-	entry, err := DecodeTranscriptEntry(line)
+	entry, err := decodeEntry(line)
 	if err != nil {
 		t.Fatalf("decode entry: %v", err)
 	}
@@ -73,7 +73,7 @@ func TestDecodeTranscriptEntryKeepsBlocksDecodedBeforeAMistypedBlock(t *testing.
 			`{"type":"text","text":5}],"sessionId":"sess-2","cwd":"/repo"}`,
 	)
 
-	entry, err := DecodeTranscriptEntry(line)
+	entry, err := decodeEntry(line)
 	if err != nil {
 		t.Fatalf("decode entry: %v", err)
 	}
@@ -110,7 +110,7 @@ func TestDecodeTranscriptEntryKeepsErrorDetailAfterAMistypedMember(t *testing.T)
 			`"userType":"external","cwd":"/repo","sessionId":"sess-3","gitBranch":"main"}`,
 	)
 
-	entry, err := DecodeTranscriptEntry(line)
+	entry, err := decodeEntry(line)
 	if err != nil {
 		t.Fatalf("decode entry: %v", err)
 	}
@@ -145,7 +145,7 @@ func TestDecodeTranscriptEntryKeepsAttachmentAfterAMistypedMember(t *testing.T) 
 			`"cwd":"/repo","sessionId":"sess-4","gitBranch":"main"}`,
 	)
 
-	entry, err := DecodeTranscriptEntry(line)
+	entry, err := decodeEntry(line)
 	if err != nil {
 		t.Fatalf("decode entry: %v", err)
 	}
@@ -176,7 +176,7 @@ func TestDecodeTranscriptEntryKeepsDetailAfterAMistypedContentBlock(t *testing.T
 			`"originalFile":"package main"},"cwd":"/repo","sessionId":"sess-5"}`,
 	)
 
-	entry, err := DecodeTranscriptEntry(line)
+	entry, err := decodeEntry(line)
 	if err != nil {
 		t.Fatalf("decode entry: %v", err)
 	}
@@ -216,7 +216,7 @@ func TestDecodeTranscriptEntryRejectsNonObjectLine(t *testing.T) {
 
 	lines := []string{`[1,2,3]`, `"a string line"`, `42`, `true`, `null`}
 	for _, line := range lines {
-		if _, err := DecodeTranscriptEntry([]byte(line)); err == nil {
+		if _, err := decodeEntry([]byte(line)); err == nil {
 			t.Errorf(
 				"decode error = nil for %s, want a failure for a line that is not a JSON object",
 				line,
@@ -239,7 +239,7 @@ func TestDecodeTranscriptEntryReportsWhichFieldsDecodedPartially(t *testing.T) {
 			`"imagePasteIds":[1,"two"],"sessionId":"sess-9"}`,
 	)
 
-	wholeEntry, err := DecodeTranscriptEntry(whole)
+	wholeEntry, err := decodeEntry(whole)
 	if err != nil {
 		t.Fatalf("decode whole entry: %v", err)
 	}
@@ -251,7 +251,7 @@ func TestDecodeTranscriptEntryReportsWhichFieldsDecodedPartially(t *testing.T) {
 		)
 	}
 
-	partialEntry, err := DecodeTranscriptEntry(partial)
+	partialEntry, err := decodeEntry(partial)
 	if err != nil {
 		t.Fatalf("decode partial entry: %v", err)
 	}
@@ -295,7 +295,7 @@ func TestDecodeTranscriptEntryKeepsRecordAroundAnUnreadableTimestamp(t *testing.
 			`"timestamp":"yesterday","cwd":"/repo","sessionId":"sess-10","gitBranch":"main"}`,
 	)
 
-	entry, err := DecodeTranscriptEntry(line)
+	entry, err := decodeEntry(line)
 	if err != nil {
 		t.Fatalf("decode entry: %v", err)
 	}
@@ -336,7 +336,7 @@ func TestDecodeTranscriptEntryReadsSidechainMarker(t *testing.T) {
 			`"timestamp":"2026-07-25T18:54:58.775Z","cwd":"/repo","sessionId":"sess-12"}`,
 	)
 
-	dispatchedEntry, err := DecodeTranscriptEntry(dispatched)
+	dispatchedEntry, err := decodeEntry(dispatched)
 	if err != nil {
 		t.Fatalf("decode dispatched entry: %v", err)
 	}
@@ -351,7 +351,7 @@ func TestDecodeTranscriptEntryReadsSidechainMarker(t *testing.T) {
 		t.Fatalf("timestamp = %s, want 2026-07-25T18:54:58.775Z", dispatchedEntry.Timestamp.Time)
 	}
 
-	ownEntry, err := DecodeTranscriptEntry(own)
+	ownEntry, err := decodeEntry(own)
 	if err != nil {
 		t.Fatalf("decode own entry: %v", err)
 	}
@@ -367,7 +367,7 @@ func TestDecodeTranscriptEntryKeepsUnsupportedErrorShape(t *testing.T) {
 		`{"type":"assistant","uuid":"entry-6","error":42,"cwd":"/repo","sessionId":"sess-6"}`,
 	)
 
-	entry, err := DecodeTranscriptEntry(line)
+	entry, err := decodeEntry(line)
 	if err != nil {
 		t.Fatalf("decode entry: %v", err)
 	}
@@ -396,7 +396,7 @@ func TestDecodeTranscriptEntryKeepsUnsupportedContentShape(t *testing.T) {
 			`"content":42,"originalFile":"package main"},"sessionId":"sess-7"}`,
 	)
 
-	entry, err := DecodeTranscriptEntry(line)
+	entry, err := decodeEntry(line)
 	if err != nil {
 		t.Fatalf("decode entry: %v", err)
 	}

@@ -388,3 +388,48 @@ func BenchmarkLoadTranscript(b *testing.B) {
 		)
 	}
 }
+
+// BenchmarkParseLine parses one line of each content shape.
+func BenchmarkParseLine(b *testing.B) {
+	body := strings.Repeat("content words ", 2000)
+
+	for _, example := range []struct{ name, line string }{
+		{name: "typed", line: userLine("1", "", `"`+body+`"`)},
+		{
+			name: "tool result",
+			line: userLine(
+				"2",
+				"",
+				`[{"type":"tool_result","tool_use_id":"t1","content":"`+body+`"}]`,
+			),
+		},
+		{name: "summary", line: userLine("3", `"isCompactSummary":true,`, `"`+body+`"`)},
+	} {
+		line := []byte(example.line)
+
+		var opts parseOptions
+
+		b.Run(
+			example.name+"/before",
+			func(b *testing.B) {
+				b.ReportAllocs()
+
+				for b.Loop() {
+					referenceParseLine(line, opts)
+				}
+			},
+		)
+		b.Run(
+			example.name+"/after",
+			func(b *testing.B) {
+				var entry TranscriptEntry
+
+				b.ReportAllocs()
+
+				for b.Loop() {
+					parseLine(line, opts, &entry)
+				}
+			},
+		)
+	}
+}
