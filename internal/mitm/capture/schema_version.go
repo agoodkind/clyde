@@ -120,7 +120,7 @@ func applyCaptureSchema(
 				return fmt.Errorf("capture: apply schema: %w", err)
 			}
 
-			return nil
+			return applyBodySchema(ctx, database)
 		},
 	); err != nil {
 		return err

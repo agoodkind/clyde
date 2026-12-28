@@ -50,6 +50,8 @@ func OpenOneOff(
 	}
 
 	store.fixedPath = filepath.Join(cfg.Dir, "capture.db")
+	// A person can read the file while the listener runs.
+	store.saveDelay = 0
 	store.committed = committed
 
 	return store, nil

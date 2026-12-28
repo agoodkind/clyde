@@ -31,15 +31,6 @@ CREATE INDEX IF NOT EXISTS idx_requests_concern ON requests(concern);
 CREATE INDEX IF NOT EXISTS idx_requests_request_id ON requests(request_id);
 CREATE INDEX IF NOT EXISTS idx_requests_trace_id ON requests(trace_id);
 CREATE INDEX IF NOT EXISTS idx_requests_conversation_id ON requests(conversation_id);
-CREATE TABLE IF NOT EXISTS bodies (
-	request_row_id INTEGER NOT NULL,
-	which TEXT NOT NULL,
-	content_type TEXT NOT NULL DEFAULT '',
-	is_text INTEGER NOT NULL DEFAULT 0,
-	truncated INTEGER NOT NULL DEFAULT 0,
-	data BLOB,
-	PRIMARY KEY (request_row_id, which)
-);
 CREATE TABLE IF NOT EXISTS decoded_bodies (
 	id INTEGER PRIMARY KEY AUTOINCREMENT,
 	request_row_id INTEGER NOT NULL,

@@ -51,7 +51,12 @@ const (
 	defaultRetentionMaxBytes = int64(5_000_000_000)
 	defaultRetentionInterval = time.Second
 	defaultQueueDepth        = 256
-	dbFileMode               = os.FileMode(0o600)
+	// defaultSaveDelay lets one transaction write a changed page once for several
+	// records. A crash can lose the records of this time.
+	defaultSaveDelay = time.Second
+	// maximumBatchBytes limits the memory of the records that wait.
+	maximumBatchBytes = 16 * 1024 * 1024
+	dbFileMode        = os.FileMode(0o600)
 	// readPoolMaxConns bounds the read-only handle's connection pool so
 	// per-request baseline reads cannot open an unbounded number of SQLite
 	// connections. WAL allows several concurrent readers, so a small fixed
@@ -212,9 +217,12 @@ type DecodedBody struct {
 // Store is the SQLite-backed capture sink. Construct it with [Open] and release
 // it with [Close]; it is safe to share across goroutines.
 type Store struct {
-	cfg                  Config
-	log                  *slog.Logger
-	db                   *sql.DB
+	cfg Config
+	log *slog.Logger
+	db  *sql.DB
+	// pieces is nil when the file of an earlier version has a bodies table.
+	pieces               *pieceWriter
+	saveDelay            time.Duration
 	stateDB              *sql.DB
 	stateRDB             *sql.DB
 	legacyRDB            *sql.DB
@@ -381,6 +389,8 @@ func newStore(
 		cfg:                  cfg,
 		log:                  log,
 		db:                   nil,
+		pieces:               nil,
+		saveDelay:            defaultSaveDelay,
 		stateDB:              nil,
 		stateRDB:             stateRDB,
 		legacyRDB:            legacyRDB,
@@ -605,6 +615,10 @@ type queuedRecord struct {
 	responseTruncated bool
 }
 
+func (queued queuedRecord) storedBytes() int {
+	return len(queued.record.RequestBody) + len(queued.record.ResponseBody)
+}
+
 func (s *Store) recordWithMetadata(
 	rec Record,
 	requestBytes int,
@@ -644,7 +658,7 @@ func (s *Store) writeLoop(ctx context.Context) {
 	for {
 		select {
 		case rec := <-s.records:
-			s.insert(ctx, rec)
+			s.insertWaiting(ctx, rec)
 		case shape := <-s.shapes:
 			s.insertShape(ctx, shape)
 		case check := <-s.checks:
@@ -660,7 +674,7 @@ func (s *Store) drain(ctx context.Context) {
 	for {
 		select {
 		case rec := <-s.records:
-			s.insert(ctx, rec)
+			s.insertWaiting(ctx, rec)
 		case shape := <-s.shapes:
 			s.insertShape(ctx, shape)
 		case check := <-s.checks:
@@ -671,67 +685,41 @@ func (s *Store) drain(ctx context.Context) {
 	}
 }
 
-// insert writes one record and its bodies in a single transaction on ctx. It is
-// the store's sole write error boundary: every failure is logged here and the
-// transaction rolled back, so the writer goroutine never propagates an error.
-func (s *Store) insert(ctx context.Context, queued queuedRecord) {
-	rec := queued.record
-	if !s.selectSegment(ctx, rec) {
-		return
-	}
-
+// insert writes records and their bodies in a single transaction on ctx. It is
+// the store's sole write error boundary: it logs every failure, rolls back the
+// transaction, and reports whether the commit succeeded.
+func (s *Store) insert(ctx context.Context, batch []queuedRecord) bool {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		s.log.WarnContext(ctx, "mitm.capture.tx_begin_failed", "err", err)
-		return
+		return false
 	}
 
-	rowID, ok := s.insertRequestRow(ctx, tx, queued)
-	if !ok {
-		_ = tx.Rollback()
-		return
-	}
+	rowIDs := make([]int64, 0, len(batch))
 
-	if !s.insertBody(
-		ctx,
-		tx,
-		rowID,
-		BodyRequest,
-		rec.RequestType,
-		rec.RequestBody,
-		queued.requestTruncated,
-	) {
-		_ = tx.Rollback()
-		return
-	}
+	for _, queued := range batch {
+		rowID, ok := s.insertExchange(ctx, tx, queued)
+		if !ok {
+			_ = tx.Rollback()
+			return false
+		}
 
-	if !s.insertBody(
-		ctx,
-		tx,
-		rowID,
-		BodyResponse,
-		rec.ResponseType,
-		rec.ResponseBody,
-		queued.responseTruncated,
-	) {
-		_ = tx.Rollback()
-		return
-	}
-
-	if !s.insertDecodedBody(ctx, tx, rowID, BodyRequest, rec.DecodedRequest) {
-		_ = tx.Rollback()
-		return
+		rowIDs = append(rowIDs, rowID)
 	}
 
 	if err := tx.Commit(); err != nil {
-		s.logExchangeFailure(ctx, "mitm.capture.commit_failed", rec, err)
+		s.logExchangeFailure(ctx, "mitm.capture.commit_failed", batch[0].record, err)
 
-		return
+		return false
 	}
 
 	if s.committed != nil {
-		s.committed(rec.summary(rowID))
+		for index, queued := range batch {
+			s.committed(queued.record.summary(rowIDs[index]))
+		}
 	}
+
+	return true
 }
 
 func (s *Store) insertDecodedBody(
@@ -869,6 +857,22 @@ func (s *Store) insertBody(
 	stored, truncated := s.capBody(body)
 	truncated = truncated || alreadyTruncated
 	isText := utf8.Valid(stored)
+
+	if s.pieces != nil {
+		return s.pieces.write(
+			ctx,
+			tx,
+			bodyRow{
+				requestRowID: rowID,
+				which:        which,
+				contentType:  contentType,
+				isText:       isText,
+				truncated:    truncated,
+				data:         stored,
+			},
+		) == nil
+	}
+
 	bodySQL, bodyArgs, err := sq.Insert("bodies").
 		Columns(
 			"request_row_id",
@@ -984,6 +988,126 @@ func (s *Store) Close(ctx context.Context, reason string) error {
 	return nil
 }
 
+// insertWaiting writes a record and all records that already wait behind it. One
+// transaction writes each changed page once for all of them.
+func (s *Store) insertWaiting(ctx context.Context, first queuedRecord) {
+	var batch []queuedRecord
+
+	for _, queued := range s.waitingRecords(first) {
+		if hour, changed := s.needsSegment(); changed {
+			// The earlier records belong to the file of the previous hour.
+			s.insertBatch(ctx, batch)
+			batch = nil
+
+			if !s.openNextSegment(ctx, queued.record, hour) {
+				continue
+			}
+		}
+
+		batch = append(batch, queued)
+	}
+
+	s.insertBatch(ctx, batch)
+}
+
+func (s *Store) insertBatch(ctx context.Context, batch []queuedRecord) {
+	if len(batch) == 0 {
+		return
+	}
+
+	committed := s.insert(ctx, batch)
+	s.pieces.finish(committed)
+
+	if committed || len(batch) == 1 {
+		return
+	}
+
+	// One invalid record must not stop the others.
+	for index := range batch {
+		s.pieces.finish(s.insert(ctx, batch[index:index+1]))
+	}
+}
+
+// waitingRecords collects the records that arrive during the save delay. It
+// stops early at the size limits and when the store closes.
+func (s *Store) waitingRecords(first queuedRecord) []queuedRecord {
+	batch := []queuedRecord{first}
+	size := first.storedBytes()
+
+	timer := time.NewTimer(s.saveDelay)
+	defer timer.Stop()
+
+	waiting := s.saveDelay > 0
+
+	for len(batch) < s.cfg.QueueDepth && size < maximumBatchBytes {
+		var next queuedRecord
+
+		if waiting {
+			select {
+			case next = <-s.records:
+			case <-timer.C:
+				waiting = false
+
+				continue
+			case <-s.done:
+				waiting = false
+
+				continue
+			}
+		} else {
+			select {
+			case next = <-s.records:
+			default:
+				return batch
+			}
+		}
+
+		batch = append(batch, next)
+		size += next.storedBytes()
+	}
+
+	return batch
+}
+
+func (s *Store) insertExchange(
+	ctx context.Context,
+	tx *sql.Tx,
+	queued queuedRecord,
+) (int64, bool) {
+	rec := queued.record
+
+	rowID, ok := s.insertRequestRow(ctx, tx, queued)
+	if !ok {
+		return 0, false
+	}
+
+	if !s.insertBody(
+		ctx,
+		tx,
+		rowID,
+		BodyRequest,
+		rec.RequestType,
+		rec.RequestBody,
+		queued.requestTruncated,
+	) {
+		return 0, false
+	}
+
+	if !s.insertBody(
+		ctx,
+		tx,
+		rowID,
+		BodyResponse,
+		rec.ResponseType,
+		rec.ResponseBody,
+		queued.responseTruncated,
+	) {
+		return 0, false
+	}
+
+	return rowID, s.insertDecodedBody(ctx, tx, rowID, BodyRequest, rec.DecodedRequest)
+}
+
 func (s *Store) insertRequestRow(
 	ctx context.Context,
 	tx *sql.Tx,
@@ -1088,7 +1212,18 @@ func (s *Store) openCaptureWriter(ctx context.Context, timings *openTimings) err
 		return err
 	}
 
-	s.useSegment(ctx, db, hour, path)
+	pieces, err := newPieceWriter(ctx, db)
+	if err != nil {
+		_ = db.Close()
+
+		return err
+	}
+
+	s.segmentMu.Lock()
+	previous, previousPath := s.swapSegment(db, pieces, hour, path)
+	s.segmentMu.Unlock()
+
+	s.releasePreviousSegment(ctx, previous, previousPath)
 
 	return nil
 }

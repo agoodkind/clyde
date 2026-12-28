@@ -5,6 +5,10 @@ and stores its raw request and response bytes in `bodies`, keyed by
 `request_row_id`. Provider decoders can also create decoded representations and
 tool events.
 
+`bodies` is a view. Most requests repeat the earlier messages of a conversation.
+Clyde stores each different piece of a body once in an hour file, and the view
+returns the original bytes.
+
 ## Record a single listener
 
 1. Run `clyde listen mitm` for a proxy or `clyde listen adapter` for an API
