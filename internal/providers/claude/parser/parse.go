@@ -11,7 +11,15 @@ import (
 	"goodkind.io/clyde/internal/transcript"
 )
 
-const summaryPieceSeparator = "\n\n"
+const (
+	summaryPieceSeparator = "\n\n"
+	// closingTagMarker is part of every match of systemTagRe, noisePatterns,
+	// and injectedPatterns.
+	closingTagMarker = "</"
+	// injectedContextMarker is part of every match of
+	// injectedContextHeadingRes.
+	injectedContextMarker = "hook additional context:"
+)
 
 // parseOptions controls noise stripping while parsing Claude transcript lines.
 type parseOptions struct {
@@ -842,16 +850,35 @@ func parseAssistantBlocks(m *transcript.Message, raw json.RawMessage) {
 	m.Text = strings.Join(textParts, "\n\n")
 }
 
+// removeTagBlocks removes every match of each pattern from text and returns
+// the number of matches. Each match must contain closingTagMarker. It copies
+// the text only after a match, because ReplaceAllString always copies.
+func removeTagBlocks(text string, patterns ...*regexp.Regexp) (string, int) {
+	if !strings.Contains(text, closingTagMarker) {
+		return text, 0
+	}
+
+	count := 0
+
+	for _, pattern := range patterns {
+		matches := len(pattern.FindAllStringIndex(text, -1))
+		if matches == 0 {
+			continue
+		}
+
+		text = pattern.ReplaceAllString(text, "")
+		count += matches
+	}
+
+	return text, count
+}
+
 // stripSystemTags removes system-injected tags from user messages. The count
 // reports how many tag blocks were removed.
 func stripSystemTags(s string) (string, int) {
-	count := len(systemTagRe.FindAllStringIndex(s, -1))
-	s = systemTagRe.ReplaceAllString(s, "")
-
-	for _, re := range noisePatterns {
-		count += len(re.FindAllStringIndex(s, -1))
-		s = re.ReplaceAllString(s, "")
-	}
+	s, count := removeTagBlocks(s, systemTagRe)
+	s, noise := removeTagBlocks(s, noisePatterns...)
+	count += noise
 
 	if idx := strings.Index(s, "<"); idx == 0 {
 		if end := strings.Index(s, ">"); end > 0 && end < 80 {
@@ -868,12 +895,7 @@ func stripSystemTags(s string) (string, int) {
 // context block spliced after the typed prompt. The count reports how many
 // pieces were removed.
 func stripInjectedText(s string) (string, int) {
-	count := 0
-
-	for _, re := range injectedPatterns {
-		count += len(re.FindAllStringIndex(s, -1))
-		s = re.ReplaceAllString(s, "")
-	}
+	s, count := removeTagBlocks(s, injectedPatterns...)
 
 	// One cut at the last heading match across every heading type. Cutting
 	// per type would let an earlier quoted heading of one type delete the
@@ -884,10 +906,12 @@ func stripInjectedText(s string) (string, int) {
 	// words.
 	lastHeading := -1
 
-	for _, headingRe := range injectedContextHeadingRes {
-		for _, match := range headingRe.FindAllStringIndex(s, -1) {
-			if match[0] > lastHeading {
-				lastHeading = match[0]
+	if strings.Contains(s, injectedContextMarker) {
+		for _, headingRe := range injectedContextHeadingRes {
+			for _, match := range headingRe.FindAllStringIndex(s, -1) {
+				if match[0] > lastHeading {
+					lastHeading = match[0]
+				}
 			}
 		}
 	}
