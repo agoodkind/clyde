@@ -38,7 +38,7 @@ type Parser struct {
 	indexOK bool
 }
 
-var _ conversation.Parser = (*Parser)(nil)
+var _ conversation.StampIdentifiedParser = (*Parser)(nil)
 
 // New returns a Codex rollout parser.
 func New() *Parser {
@@ -340,6 +340,23 @@ func (p *Parser) ScanRecord(path string, stamp conversation.FileStamp) (conversa
 		// Codex rollout headers carry no request id.
 		LatestRequestID: "",
 	}, true
+}
+
+// FileStampIdentifies reports whether the rollout file alone determines the
+// messages of the record.
+//
+// The result is always true because Stream reads only the rollout file. Only
+// ResolveInjectedTranscripts reads the capture store.
+//
+// Example record:
+//
+//	conversation.Record{ArtifactPath: "/home/user/.codex/sessions/rollout.jsonl"}
+//
+// Result:
+//
+//	true
+func (*Parser) FileStampIdentifies(conversation.Record) bool {
+	return true
 }
 
 // Stream yields the rollout's conversation messages one at a time. With

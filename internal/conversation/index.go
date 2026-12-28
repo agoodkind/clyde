@@ -56,7 +56,9 @@ type Index struct {
 	cachePresent bool
 	cachePath    string
 	debounce     time.Duration
-	scanProvider func(context.Context, *Registry, scanCache) (scanResult, error)
+	// reorientSnapshots reuses rendered reorient transcripts between pages.
+	reorientSnapshots *reorientSnapshotCache
+	scanProvider      func(context.Context, *Registry, scanCache) (scanResult, error)
 }
 
 // NewIndex returns an index backed by the default XDG cache path that resolves
@@ -86,6 +88,7 @@ func NewIndex(registry *Registry, conversationConfig config.ConversationConfig) 
 			conversationConfig.Semantic.IndexRefreshPeriod(),
 			refreshDebounce,
 		),
+		reorientSnapshots: newReorientSnapshotCache(clock.Now),
 		scanProvider: func(ctx context.Context, registry *Registry, prior scanCache) (
 			scanResult,
 			error,
