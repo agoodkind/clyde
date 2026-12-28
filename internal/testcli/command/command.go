@@ -10,6 +10,7 @@ import (
 	"goodkind.io/clyde/internal/cli"
 	daemoncli "goodkind.io/clyde/internal/cli/daemon"
 	"goodkind.io/clyde/internal/cli/output"
+	"goodkind.io/clyde/internal/cli/status"
 	"goodkind.io/clyde/internal/clispec"
 )
 
@@ -43,6 +44,10 @@ func Run(ctx context.Context, args ...string) ([]byte, error) {
 	registry.AddHandwritten(clispec.HandwrittenCommand{
 		Build:  daemoncli.NewConversationIndexCmd,
 		Parent: clispec.ConversationGroup(),
+	})
+	registry.AddHandwritten(clispec.HandwrittenCommand{
+		Build:  status.NewCmd,
+		Parent: nil,
 	})
 	root.AddCommand(clispec.RenderCobra(registry, factory)...)
 	cli.InstallHelpRendering(root)

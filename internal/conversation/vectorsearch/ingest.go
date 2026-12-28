@@ -189,9 +189,23 @@ func (c *Client) UpsertConversationDocuments(
 		c.checkpoint.record(collectionName, conversationID, fingerprint)
 	}
 
+	c.recordCompletedUpsert(ctx, collectionName, jobID, stats, writtenConversations)
+
+	return jobID, nil
+}
+
+func (c *Client) recordCompletedUpsert(
+	ctx context.Context,
+	collectionName string,
+	jobID string,
+	stats ingestStats,
+	writtenConversations []string,
+) {
 	slog.InfoContext(
 		ctx,
 		"conversation.vectorsearch.upsert_completed",
+		"job_id",
+		jobID,
 		"concern",
 		"conversation.semantic",
 		"component",
@@ -221,8 +235,6 @@ func (c *Client) UpsertConversationDocuments(
 		VectorsReused:   stats.reused,
 		VectorsEmbedded: stats.embedded,
 	})
-
-	return jobID, nil
 }
 
 func (c *Client) nextJobID() string {

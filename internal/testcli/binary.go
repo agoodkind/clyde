@@ -45,7 +45,7 @@ var (
 //
 // Start a subprocess with:
 //
-//	exec.CommandContext(t.Context(), testcli.Binary(t), "daemon", "status")
+//	exec.CommandContext(t.Context(), testcli.Binary(t), "status", "--once")
 func Binary(t *testing.T) string {
 	t.Helper()
 

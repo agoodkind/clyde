@@ -1,7 +1,6 @@
 package daemon
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -126,7 +125,7 @@ func CheckStatusCommandReadsPassiveRuntime(t *testing.T, run cliTestRun) {
 
 				runtime := &runtimeServices{listener: listener}
 				runtime.currentConfig.Store(cfg)
-				profilingText := "profiling: disabled"
+				profilingText := "profiling.enabled false"
 				if directions.search && !directions.ingestion {
 					profiling, err := net.Listen("tcp", "[::1]:0")
 					if err != nil {
@@ -135,7 +134,7 @@ func CheckStatusCommandReadsPassiveRuntime(t *testing.T, run cliTestRun) {
 
 					t.Cleanup(func() { _ = profiling.Close() })
 					runtime.pprofListener = profiling
-					profilingText = "profiling: address=" + profiling.Addr().String()
+					profilingText = "profiling.address " + profiling.Addr().String()
 				}
 
 				var attempts atomic.Int64
@@ -207,7 +206,7 @@ func CheckStatusCommandReadsPassiveRuntime(t *testing.T, run cliTestRun) {
 				t.Setenv("CLYDE_DEBUG_PPROF_ADDR", "[::1]:9999")
 
 				for range 3 {
-					output, err := run(t.Context(), "daemon", "status")
+					output, err := run(t.Context(), "status", "--once")
 					if err != nil {
 						t.Fatalf("status: %v\n%s", err, output)
 					}
@@ -218,45 +217,53 @@ func CheckStatusCommandReadsPassiveRuntime(t *testing.T, run cliTestRun) {
 					}
 
 					for _, want := range []string{
-						fmt.Sprintf(
-							"ingestion_enabled=%t search_enabled=%t",
-							directions.ingestion,
-							directions.search,
-						),
-						"backend=milvus",
-						"connection=" + state,
+						fmt.Sprintf("semantic.ingestion_enabled %t", directions.ingestion),
+						fmt.Sprintf("semantic.search_enabled %t", directions.search),
+						"semantic.backend milvus",
+						"semantic.connection " + state,
 						profilingText,
-						"address=" + socket,
+						"listener.0.address " + socket,
 					} {
 						if !strings.Contains(string(output), want) {
 							t.Errorf("status missing %q:\n%s", want, output)
 						}
 					}
 
-					// JSON must carry the same daemon-owned flags as the text view.
-					output, err = run(t.Context(), "daemon", "status", "--output-format", "json")
+					// The JSON and text views must report identical daemon flags.
+					output, err = run(t.Context(), "status", "--once", "--output-format", "json")
 					if err != nil {
 						t.Fatalf("JSON status: %v\n%s", err, output)
 					}
 
 					var decoded struct {
-						Runtime *RuntimeStatus `json:"runtime"`
+						Counters struct {
+							Ingestion struct {
+								Value *bool `json:"value"`
+							} `json:"semantic.ingestion_enabled"`
+							Search struct {
+								Value *bool `json:"value"`
+							} `json:"semantic.search_enabled"`
+							Connection struct {
+								Value string `json:"value"`
+							} `json:"semantic.connection"`
+						} `json:"counters"`
 					}
 					if err := json.Unmarshal(output, &decoded); err != nil {
 						t.Fatalf("decode status: %v\n%s", err, output)
 					}
 
-					if decoded.Runtime == nil ||
-						decoded.Runtime.Semantic.IngestionEnabled != directions.ingestion ||
-						decoded.Runtime.Semantic.SearchEnabled != directions.search ||
-						string(decoded.Runtime.Semantic.Connection) != state {
+					flags := decoded.Counters
+					if flags.Ingestion.Value == nil ||
+						*flags.Ingestion.Value != directions.ingestion ||
+						flags.Search.Value == nil ||
+						*flags.Search.Value != directions.search ||
+						flags.Connection.Value != state {
 						t.Fatalf("JSON status disagrees: %s", output)
 					}
 				}
 
 				history, err := run(
 					t.Context(),
-					"daemon",
 					"status",
 					"--since",
 					"1h",
@@ -268,25 +275,22 @@ func CheckStatusCommandReadsPassiveRuntime(t *testing.T, run cliTestRun) {
 				}
 
 				var historical struct {
-					Metadata struct {
-						TraceID string `json:"trace_id"`
-						SpanID  string `json:"span_id"`
-					} `json:"_meta"`
-					Window                 MetricsWindow        `json:"window"`
-					Coverage               MetricsCoverage      `json:"coverage"`
-					Metrics                MetricsValues        `json:"metrics"`
-					TimeBreakdown          MetricsTimeBreakdown `json:"time_breakdown"`
-					UnattributedDurationMS *int64               `json:"unattributed_duration_ms"`
-					Warnings               []string             `json:"warnings"`
+					Counters struct {
+						Since struct {
+							Value time.Time `json:"value"`
+						} `json:"history.since.window.since"`
+						Until struct {
+							Value time.Time `json:"value"`
+						} `json:"history.since.window.until"`
+					} `json:"counters"`
 				}
-				decoder := json.NewDecoder(bytes.NewReader(history))
-				decoder.DisallowUnknownFields()
-				if err := decoder.Decode(&historical); err != nil {
-					t.Fatalf("historical contract changed: %v\n%s", err, history)
+				if err := json.Unmarshal(history, &historical); err != nil {
+					t.Fatalf("decode historical status: %v\n%s", err, history)
 				}
 
-				if historical.Window.Until.Sub(historical.Window.Since) != time.Hour {
-					t.Fatalf("historical window: %v", historical.Window)
+				window := historical.Counters
+				if window.Until.Value.Sub(window.Since.Value) != time.Hour {
+					t.Fatalf("historical window: %v", window)
 				}
 
 				conn, err := grpc.NewClient(

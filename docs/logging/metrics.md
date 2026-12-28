@@ -1,6 +1,6 @@
 # Daemon Metrics History
 
-`clyde daemon status` reports current daemon state and retained activity summaries.
+`clyde status` reports current daemon state and retained activity summaries.
 It reads the running daemon's semantic settings, connection and retry state,
 listener addresses, and profiling address. These reads do not start discovery,
 connect to the semantic engine, or enable profiling. A disabled semantic operation
@@ -15,8 +15,18 @@ starts at the active end and reports missing historical summary coverage.
 Previously completed summaries remain readable. Unfinished in-memory requests
 may be lost when the daemon stops.
 
-`clyde daemon status --since 1h` explicitly reads retained raw daemon logs for
-that window. This historical read has a separate cost from ordinary status.
+Clyde reads summaries for the past hour, day, and week. Use Left and Right
+to read long names and text while numeric values stay visible. Home restores
+the first column. Page Up and Page Down scroll through metrics and activity.
+
+The daemon retains individual events for seven days across restarts.
+The terminal reads older pages on demand. Text output prints each event
+as a JSON record after the metrics. JSON output includes an `events` array.
+An explicit duration also limits the events in the report.
+
+`clyde status --once` prints one snapshot. `clyde status --since 1h` reads
+retained daemon logs for the past hour, prints one snapshot, and exits.
+Reading raw logs adds work beyond reading the saved summaries.
 
 The report shows counters as current, delta, and rate. Counters include request outcomes, bytes, tokens, cache tokens, and estimated cost. Gauges show current, minimum, mean, and maximum for inflight and streaming work. Duration summaries show total, calls, mean, p50, p95, and maximum.
 
@@ -30,4 +40,8 @@ coverage warning. Retention controls how far back a report can be complete.
 
 Unknown model pricing makes the historical cost delta and rate unavailable. Other historical counters remain available when their log records are valid.
 
-Use the terminal report for a quick operational check. Use `clyde --output-format json daemon status --since 1h` for machine processing. Its top level contains only `window`, `coverage`, `metrics`, `time_breakdown`, `unattributed_duration_ms`, and `warnings`.
+`clyde status --output-format json` reports metrics in `counters` and work
+in `activity`. Each metric includes a value and, when applicable, a unit.
+For example, `history.1h.requests.delta` reports the change in the request
+count over the past hour. An explicit duration selects the `history.since`
+prefix. Clyde reports unavailable values as `null`.

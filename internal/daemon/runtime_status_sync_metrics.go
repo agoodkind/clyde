@@ -33,6 +33,8 @@ func semanticSyncPassCounterMetrics(
 		),
 		knownIntMetric(prefix+"deferred", counters.deferred, statusUnitConversations, known),
 		knownIntMetric(prefix+"policy_skipped", counters.policySkipped, statusUnitMessages, known),
+		knownIntMetric(prefix+"injected_stripped", counters.injectedStripped, "spans", known),
+		knownIntMetric(prefix+"system_stripped", counters.systemStripped, "spans", known),
 		knownIntMetric(
 			prefix+"unchanged_pinned",
 			counters.unchangedPinned,

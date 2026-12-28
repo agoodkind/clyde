@@ -43,6 +43,7 @@ message ProviderStats {
 message GetProviderStatsResponse {
   repeated ProviderStats providers = 1;
   int64 loaded_at_unix = 2;
+  int64 emitted_at_unix = 3;
 }
 
 message ProviderStatsEvent {

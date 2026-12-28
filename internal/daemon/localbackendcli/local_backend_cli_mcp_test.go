@@ -1,8 +1,6 @@
 package localbackendcli_test
 
 import (
-	"bytes"
-	"context"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -13,11 +11,10 @@ import (
 	"testing"
 	"time"
 
-	clidaemon "goodkind.io/clyde/internal/cli/daemon"
 	"goodkind.io/clyde/internal/clispec"
 	"goodkind.io/clyde/internal/conversation"
-	"goodkind.io/clyde/internal/daemon"
 	"goodkind.io/clyde/internal/daemon/localtest"
+	testcommand "goodkind.io/clyde/internal/testcli/command"
 )
 
 const (
@@ -132,12 +129,13 @@ func TestLocalBackendCLIAndMCP(t *testing.T) {
 			status := first.statusInProcess(t)
 
 			for _, expected := range []string{
-				"backend=local",
-				"connection=ready",
-				"ingestion_enabled=true search_enabled=true",
+				"semantic.backend local",
+				"semantic.connection ready",
+				"semantic.ingestion_enabled true",
+				"semantic.search_enabled true",
 			} {
 				if !strings.Contains(status, expected) {
-					t.Errorf("daemon status missing %q:\n%s", expected, status)
+					t.Errorf("clyde status missing %q:\n%s", expected, status)
 				}
 			}
 		},
@@ -372,9 +370,12 @@ func TestSandboxLocalSearchFallbacks(t *testing.T) {
 			assertLocalProofRawText(t, disabled)
 			status := disabled.status(t)
 
-			for _, expected := range []string{"backend=local", "search_enabled=false"} {
+			for _, expected := range []string{
+				"semantic.backend local",
+				"semantic.search_enabled false",
+			} {
 				if !strings.Contains(status, expected) {
-					t.Errorf("daemon status missing %q:\n%s", expected, status)
+					t.Errorf("clyde status missing %q:\n%s", expected, status)
 				}
 			}
 		},
@@ -405,9 +406,12 @@ func TestSandboxLocalSearchFallbacks(t *testing.T) {
 			assertLocalProofRawText(t, unreadable)
 			status := unreadable.status(t)
 
-			for _, expected := range []string{"backend=local", "connection=unavailable"} {
+			for _, expected := range []string{
+				"semantic.backend local",
+				"semantic.connection unavailable",
+			} {
 				if !strings.Contains(status, expected) {
-					t.Errorf("daemon status missing %q:\n%s", expected, status)
+					t.Errorf("clyde status missing %q:\n%s", expected, status)
 				}
 			}
 		},
@@ -421,12 +425,12 @@ func TestSandboxLocalSearchFallbacks(t *testing.T) {
 			plain := startLocalProofDaemon(t, binaryPath, home, "--semantic-settings", settingsPath)
 			assertLocalProofRawText(t, plain)
 			status := plain.status(t)
-			if !strings.Contains(status, "backend=milvus") {
-				t.Errorf("daemon status missing %q:\n%s", "backend=milvus", status)
+			if !strings.Contains(status, "semantic.backend milvus") {
+				t.Errorf("clyde status missing %q:\n%s", "semantic.backend milvus", status)
 			}
 
-			if strings.Contains(status, "backend=local") {
-				t.Errorf("daemon status reports the local backend without --local:\n%s", status)
+			if strings.Contains(status, "semantic.backend local") {
+				t.Errorf("clyde status reports the local backend without --local:\n%s", status)
 			}
 
 			if configText := plain.config(t); strings.Contains(configText, "backend") {
@@ -449,29 +453,25 @@ func TestSearchWithUnavailableMilvusUsesRawText(t *testing.T) {
 		localProofRawTextSessions,
 	)
 
-	report := daemon.InspectStatus(context.Background())
-	if report.Runtime == nil {
-		t.Fatalf("daemon status has no runtime snapshot: %s", report.DaemonError)
+	output, err := testcommand.Run(t.Context(), "status", "--once")
+	if err != nil {
+		t.Fatalf("clyde status: %v\n%s", err, output)
 	}
 
-	var statusText bytes.Buffer
-	clidaemon.WriteRuntimeStatusReport(&statusText, report.Runtime)
+	statusText := string(output)
 
 	for _, expected := range []string{
-		"search_enabled=true",
-		"backend=milvus",
-		"connection=unavailable",
+		"semantic.search_enabled true",
+		"semantic.backend milvus",
+		"semantic.connection unavailable",
 	} {
-		if !strings.Contains(statusText.String(), expected) {
-			t.Errorf("daemon status missing %q:\n%s", expected, statusText.String())
+		if !strings.Contains(statusText, expected) {
+			t.Errorf("clyde status missing %q:\n%s", expected, statusText)
 		}
 	}
 
-	if strings.Contains(statusText.String(), "backend=local") {
-		t.Errorf(
-			"daemon status reports the local backend with backend unset:\n%s",
-			statusText.String(),
-		)
+	if strings.Contains(statusText, "semantic.backend local") {
+		t.Errorf("clyde status reports the local backend with backend unset:\n%s", statusText)
 	}
 
 	registry := clispec.NewConversationRegistry()

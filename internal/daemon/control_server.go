@@ -117,7 +117,7 @@ func (s *controlServer) GetProviderStats(
 	context.Context,
 	*clydev1.GetProviderStatsRequest,
 ) (*clydev1.GetProviderStatsResponse, error) {
-	return providerStatsResponse(s.stats), nil
+	return s.providerStatsResponse(), nil
 }
 
 // ListConversations answers the conversation index that the daemon refreshes in
@@ -772,11 +772,6 @@ func (s *controlServer) SubscribeProviderStats(
 	_ *clydev1.SubscribeProviderStatsRequest,
 	stream grpc.ServerStreamingServer[clydev1.ProviderStatsEvent],
 ) error {
-	now := s.providerStatsNow
-	if now == nil {
-		now = clock.Now
-	}
-
 	ticks := s.providerStatsTicks
 	stop := func() {}
 	if ticks == nil {
@@ -788,8 +783,8 @@ func (s *controlServer) SubscribeProviderStats(
 	defer stop()
 
 	for {
-		response := providerStatsResponse(s.stats)
-		emittedAtUnix := now().Unix()
+		response := s.providerStatsResponse()
+		emittedAtUnix := response.GetEmittedAtUnix()
 
 		for _, stats := range response.GetProviders() {
 			event := &clydev1.ProviderStatsEvent{
@@ -831,8 +826,13 @@ func (s *controlServer) SubscribeProviderStats(
 	}
 }
 
-func providerStatsResponse(recorder *providerStatsRecorder) *clydev1.GetProviderStatsResponse {
-	snapshot, loadedAt := recorder.snapshot()
+func (s *controlServer) providerStatsResponse() *clydev1.GetProviderStatsResponse {
+	now := s.providerStatsNow
+	if now == nil {
+		now = clock.Now
+	}
+
+	snapshot, loadedAt := s.stats.snapshot()
 
 	out := make([]*clydev1.ProviderStats, 0, len(snapshot))
 	for _, stats := range snapshot {
@@ -858,8 +858,9 @@ func providerStatsResponse(recorder *providerStatsRecorder) *clydev1.GetProvider
 	}
 
 	return &clydev1.GetProviderStatsResponse{
-		Providers:    out,
-		LoadedAtUnix: loadedAt.Unix(),
+		Providers:     out,
+		LoadedAtUnix:  loadedAt.Unix(),
+		EmittedAtUnix: now().Unix(),
 	}
 }
 

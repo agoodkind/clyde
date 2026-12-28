@@ -2,6 +2,7 @@ package status
 
 import (
 	"math"
+	"strconv"
 	"strings"
 	"time"
 
@@ -138,6 +139,19 @@ func semanticFields(runtime *daemonsvc.RuntimeStatus) []lmstatus.Field {
 		optionalInt(groupSemantic, "semantic.attempts", attempts, unitAttempts),
 		optionalTime(groupSemantic, "semantic.next_retry", nextRetry),
 	}
+	if runtime != nil {
+		for index, enabled := range runtime.Semantic.EnabledBackends {
+			fields = append(
+				fields,
+				textField(
+					groupSemantic,
+					"semantic.enabled_backends."+strconv.Itoa(index),
+					string(enabled),
+				),
+			)
+		}
+	}
+
 	fields = append(fields, metricFields(detail)...)
 
 	return append(fields, metricFields(process)...)

@@ -14,11 +14,11 @@ require (
 	github.com/klauspost/compress v1.20.5
 	github.com/mark3labs/mcp-go/v2 v2.0.0
 	github.com/mattn/go-sqlite3 v1.14.53
-	github.com/milvus-io/milvus-proto/go-api/v3 v3.0.7
+	github.com/milvus-io/milvus-proto/go-api/v3 v3.0.8
 	github.com/milvus-io/milvus/client/v3 v3.0.1
 	github.com/onsi/ginkgo/v2 v2.36.0
 	github.com/onsi/gomega v1.45.0
-	github.com/openai/openai-go/v4 v4.4.0
+	github.com/openai/openai-go/v4 v4.16.1
 	github.com/pelletier/go-toml/v2 v2.4.3
 	github.com/quic-go/quic-go v0.66.0
 	github.com/spf13/cobra v1.10.2
@@ -28,16 +28,16 @@ require (
 	golang.org/x/sys v0.51.0
 	golang.org/x/term v0.49.0
 	golang.org/x/text v0.45.0
-	goodkind.io/gklog v0.5.0
+	goodkind.io/gklog v0.5.1
 	goodkind.io/gksyntax v0.1.1-0.20261210052518-0feacd92ee48
 	goodkind.io/go-makefile v0.1.1
-	goodkind.io/lm-semantic-search v0.0.0-20261210092845-bd3059c2a308
-	google.golang.org/grpc v1.85.1
+	goodkind.io/lm-semantic-search v0.0.0-20261228002119-9bc959ea915c
+	google.golang.org/grpc v1.86.0
 	google.golang.org/protobuf v1.36.12
 )
 
 require (
-	charm.land/bubbletea/v2 v2.3.0 // indirect
+	charm.land/bubbletea/v2 v2.4.1 // indirect
 	charm.land/lipgloss/v2 v2.1.1 // indirect
 	filippo.io/edwards25519 v1.2.0 // indirect
 	github.com/Masterminds/semver/v3 v3.5.0 // indirect

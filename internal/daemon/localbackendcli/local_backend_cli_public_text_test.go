@@ -16,7 +16,7 @@ const (
 
 // assertLocalProofPublicText selects the first matching conversation ID from
 // the JSON command output.
-// It checks clyde conversation search text and clyde_search MCP text for that ID, and clyde daemon status text for backend=local.
+// It checks clyde conversation search text and clyde_search MCP text for that ID, and checks that clyde status reports the local backend.
 // It rejects U+1F50D, U+1F50E, trace_id=, and clyde-conversations in all three outputs.
 func assertLocalProofPublicText(t *testing.T, d *localProofDaemon) {
 	t.Helper()
@@ -55,9 +55,9 @@ func assertLocalProofPublicText(t *testing.T, d *localProofDaemon) {
 	}
 
 	statusText := d.statusInProcess(t)
-	assertLocalProofOmitsTrace(t, "daemon status", statusText)
-	if !strings.Contains(statusText, "backend=local") {
-		t.Errorf("daemon status text does not contain %q:\n%s", "backend=local", statusText)
+	assertLocalProofOmitsTrace(t, "status", statusText)
+	if !strings.Contains(statusText, "semantic.backend local") {
+		t.Errorf("status text does not contain %q:\n%s", "semantic.backend local", statusText)
 	}
 
 	response, err := d.callSearchMCP(request)

@@ -29,7 +29,11 @@ type asyncHandler struct {
 	state   *asyncHandlerState
 }
 
-func newAsyncHandler(handler slog.Handler, handlerCloser io.Closer) *asyncHandler {
+func newAsyncHandler(
+	ctx context.Context,
+	handler slog.Handler,
+	handlerCloser io.Closer,
+) *asyncHandler {
 	state := &asyncHandlerState{
 		mu:            sync.Mutex{},
 		cond:          nil,
@@ -53,7 +57,7 @@ func newAsyncHandler(handler slog.Handler, handlerCloser io.Closer) *asyncHandle
 				)
 			}
 		}()
-		state.run()
+		state.run(context.WithoutCancel(ctx))
 	}()
 
 	return &asyncHandler{handler: handler, state: state}
@@ -107,7 +111,7 @@ func (h *asyncHandler) Close() error {
 	return h.state.closeErr
 }
 
-func (s *asyncHandlerState) run() {
+func (s *asyncHandlerState) run(ctx context.Context) {
 	for {
 		s.mu.Lock()
 		for len(s.queue) == 0 && !s.closing {
@@ -126,7 +130,7 @@ func (s *asyncHandlerState) run() {
 		s.mu.Unlock()
 
 		for _, item := range batch {
-			_ = item.handler.Handle(context.Background(), item.record)
+			_ = item.handler.Handle(ctx, item.record)
 		}
 	}
 }

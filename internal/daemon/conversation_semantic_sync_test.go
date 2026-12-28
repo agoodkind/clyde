@@ -918,11 +918,13 @@ func TestConversationSemanticSyncSkipsPassWhileEngineJobRuns(t *testing.T) {
 		needed:    []string{conversationID},
 		jobStates: map[string]string{"upsert-job": "running"},
 	}
+
+	var events strings.Builder
 	worker := newConversationSemanticSyncWorker(
 		index,
 		staticSemanticSyncClient(client),
 		"collection-test",
-		semanticTestLogger(),
+		slog.New(slog.NewJSONHandler(&events, nil)),
 		semanticTestContentKinds(),
 	)
 
@@ -935,9 +937,23 @@ func TestConversationSemanticSyncSkipsPassWhileEngineJobRuns(t *testing.T) {
 	}
 
 	loadsAfterFirstPass := len(index.loadOptions)
+	events.Reset()
 
 	if err := worker.runPass(context.Background()); err != nil {
 		t.Fatalf("second runPass returned error: %v", err)
+	}
+
+	var skip struct {
+		Message string `json:"msg"`
+		JobID   string `json:"job_id"`
+	}
+	if err := json.Unmarshal([]byte(events.String()), &skip); err != nil {
+		t.Fatalf("The worker did not report one skipped pass at the default log level: %v", err)
+	}
+
+	if skip.Message != "daemon.conversation_semantic_sync.pass_skipped_engine_busy" ||
+		skip.JobID != "upsert-job" {
+		t.Fatalf("The skipped pass did not identify the active job: %+v", skip)
 	}
 
 	if len(client.syncCalls) != 1 {

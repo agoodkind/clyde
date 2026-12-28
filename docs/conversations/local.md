@@ -91,11 +91,11 @@ When `backends` is absent, selecting local stops Milvus ingestion. Clyde does no
 4. Confirm the selected store and search source.
 
    ```sh
-   clyde daemon status
+   clyde status --once
    clyde conversation search --query "<text>" --output-format json
    ```
 
-   The `semantic:` line prints `backend=local`. Local search reports `"source":"local"`.
+   Clyde prints `semantic.backend local`. Local search reports `"source":"local"`.
 
    Search without an explicit backend uses a raw text scan when the configured store is disabled, unavailable, or fails. The scan reports `"source":"raw_text"`. Set `raw_text_fallback = false` under `[conversation.semantic]` to return the indexed search error instead. The change takes effect after a daemon reload.
 
@@ -103,7 +103,7 @@ When `backends` is absent, selecting local stops Milvus ingestion. Clyde does no
 
 Set `milvus_embedding_idle_only = true` under `[conversation.semantic]` and wait for the daemon to reload. Clyde uses the LMS quiet scheduler to start Milvus ingestion embedding batches after five minutes without host input. An active batch can finish when input resumes. Search queries and local ingestion can continue while Milvus waits.
 
-The setting defaults to `false` and works with Milvus alone or alongside local ingestion. Daemon status reports why the scheduler is holding a batch.
+The setting defaults to `false` and works with Milvus alone or alongside local ingestion. `clyde status` reports why the scheduler delays a batch.
 
 ## Return to Milvus
 
@@ -111,6 +111,6 @@ When `backends` is absent, selecting Milvus stops local ingestion.
 
 1. Remove `backend` or set `backend = "milvus"`. Restore `milvus_address` if the earlier edit removed it.
 2. Wait for the reload.
-3. Repeat the confirmation commands. Confirm `backend=milvus` and `"source":"semantic"`.
+3. Repeat the confirmation commands. Confirm `semantic.backend milvus` and `"source":"semantic"`.
 
 For the model, on-disk format, and measured costs, read the [local store reference](localstore.md).

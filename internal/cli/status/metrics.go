@@ -7,6 +7,8 @@ import (
 	"time"
 
 	lmstatus "goodkind.io/lm-semantic-search/status"
+
+	daemonsvc "goodkind.io/clyde/internal/daemon"
 )
 
 const (
@@ -60,7 +62,8 @@ func addressFamily(address string) string {
 func buildSnapshot(snapshot statusSnapshot, build string) lmstatus.Snapshot {
 	runID := ""
 	if snapshot.report.SupervisorPID > 0 {
-		runID = strconv.Itoa(snapshot.report.SupervisorPID)
+		pid := strconv.Itoa(snapshot.report.SupervisorPID)
+		runID = pid + ":" + strconv.FormatInt(snapshot.providers.LoadedAtUnix, 10)
 	}
 
 	return lmstatus.Snapshot{
@@ -73,6 +76,7 @@ func buildSnapshot(snapshot statusSnapshot, build string) lmstatus.Snapshot {
 		RunID:    runID,
 		Counters: buildFields(snapshot),
 		Activity: nil,
+		History:  nil,
 	}
 }
 
@@ -88,7 +92,12 @@ func buildFields(snapshot statusSnapshot) []lmstatus.Field {
 	fields = append(fields, semanticFields(snapshot.report.Runtime)...)
 	fields = appendFreshness(fields, snapshot)
 
-	return appendConnections(fields, snapshot)
+	fields = appendConnections(fields, snapshot)
+	for _, window := range snapshot.history {
+		fields = append(fields, historyFields(window)...)
+	}
+
+	return fields
 }
 
 func daemonFields(snapshot statusSnapshot) []lmstatus.Field {
@@ -105,6 +114,8 @@ func daemonFields(snapshot statusSnapshot) []lmstatus.Field {
 	supervisorPID.NoDelta = true
 	fields = append(
 		fields,
+		textField("daemon", "supervisor.socket", snapshot.report.SupervisorSocketPath),
+		boolField("daemon", "supervisor.socket_exists", snapshot.report.SupervisorSocketExists),
 		boolField("daemon", "supervisor.responding", snapshot.report.SupervisorResponding),
 		supervisorPID,
 		textField("daemon", "supervisor.fingerprint", snapshot.report.SupervisorFingerprint),
@@ -133,24 +144,56 @@ func daemonFields(snapshot statusSnapshot) []lmstatus.Field {
 		)
 	}
 
-	if runtime := snapshot.report.Runtime; runtime != nil {
-		for _, listener := range runtime.Listeners {
-			switch adapterListener(listener.Name) {
-			case openAIListener:
-				fields = append(
-					fields,
-					textField("adapter", "adapter.openai.address", listener.Address),
-				)
-			case cursorListener:
-				fields = append(
-					fields,
-					textField("adapter", "adapter.cursor.address", listener.Address),
-				)
-			}
+	if snapshot.report.LaunchdError != "" {
+		fields = append(fields, textField("daemon", "launchd.error", snapshot.report.LaunchdError))
+	}
+
+	return append(fields, runtimeFields(snapshot.report.Runtime)...)
+}
+
+func runtimeFields(runtime *daemonsvc.RuntimeStatus) []lmstatus.Field {
+	fields := []lmstatus.Field{boolField("daemon", "runtime.available", runtime != nil)}
+	if runtime == nil {
+		return fields
+	}
+
+	fields = append(
+		fields,
+		optionalBool("daemon", "cursor_raw_indexing.enabled", runtime.CursorRawIndexingEnabled),
+		boolField("daemon", "profiling.enabled", runtime.Profiling != nil),
+	)
+	if runtime.Profiling != nil {
+		fields = append(fields, listenerFields("profiling", *runtime.Profiling)...)
+	}
+
+	for index, listener := range runtime.Listeners {
+		fields = append(fields, listenerFields("listener."+strconv.Itoa(index), listener)...)
+	}
+
+	for _, listener := range runtime.Listeners {
+		switch adapterListener(listener.Name) {
+		case openAIListener:
+			fields = append(
+				fields,
+				textField("adapter", "adapter.openai.address", listener.Address),
+			)
+		case cursorListener:
+			fields = append(
+				fields,
+				textField("adapter", "adapter.cursor.address", listener.Address),
+			)
 		}
 	}
 
 	return fields
+}
+
+func listenerFields(prefix string, listener daemonsvc.BoundListenerStatus) []lmstatus.Field {
+	return []lmstatus.Field{
+		textField("listeners", prefix+".name", listener.Name),
+		textField("listeners", prefix+".network", listener.Network),
+		textField("listeners", prefix+".address", listener.Address),
+	}
 }
 
 func appendFreshness(fields []lmstatus.Field, snapshot statusSnapshot) []lmstatus.Field {
@@ -217,31 +260,18 @@ func appendConnections(fields []lmstatus.Field, snapshot statusSnapshot) []lmsta
 			textField("providers", "providers.error", snapshot.providersErr.Error()),
 		)
 	} else {
-		for _, provider := range snapshot.providers.Providers {
-			prefix := "provider." + provider.Provider.String() + "."
-			fields = append(
-				fields,
-				intField("providers", prefix+"requests", int64(provider.Requests), "requests"),
-				intField("providers", prefix+"inflight", int64(provider.Inflight), "requests"),
-				intField("providers", prefix+"streaming", int64(provider.Streaming), "streams"),
-				intField("providers", prefix+"input_tokens", provider.InputTokens, "tokens"),
-				intField("providers", prefix+"output_tokens", provider.OutputTokens, "tokens"),
-				intField(
-					"providers",
-					prefix+"cache_read_tokens",
-					provider.CacheReadTokens,
-					"tokens",
-				),
-			)
-			if provider.Error != "" {
-				fields = append(fields, textField("providers", prefix+"error", provider.Error))
-			}
-		}
+		fields = append(fields, providerFields(snapshot.providers)...)
 	}
 
 	if snapshot.mitmErr != nil {
 		fields = append(fields, textField("mitm", "mitm.error", snapshot.mitmErr.Error()))
 	} else {
+		fields = append(
+			fields,
+			textField("mitm", "mitm.ca_cert_path", snapshot.mitm.CACertPath),
+			textField("mitm", "mitm.ca_key_path", snapshot.mitm.CAKeyPath),
+		)
+
 		for _, listener := range snapshot.mitm.Listeners {
 			prefix := "mitm." + listener.ID + "." + addressFamily(listener.Address) + "."
 			fields = append(
@@ -253,4 +283,68 @@ func appendConnections(fields []lmstatus.Field, snapshot statusSnapshot) []lmsta
 	}
 
 	return fields
+}
+
+func providerFields(snapshot daemonsvc.ProviderStatsSnapshot) []lmstatus.Field {
+	const group = "providers"
+	fields := []lmstatus.Field{
+		unixSeconds(group, "providers.loaded_at_unix", snapshot.LoadedAtUnix),
+		unixSeconds(group, "providers.emitted_at_unix", snapshot.EmittedAtUnix),
+	}
+	counts := make(map[string]int)
+
+	for _, provider := range snapshot.Providers {
+		counts[provider.Provider.String()]++
+	}
+
+	for index, provider := range snapshot.Providers {
+		name := provider.Provider.String()
+		prefix := "provider." + name + "."
+		if counts[name] > 1 {
+			prefix += strconv.Itoa(index) + "."
+		}
+
+		fields = append(
+			fields,
+			textField(group, prefix+"provider_detail", provider.ProviderDetail),
+			intField(group, prefix+"requests", int64(provider.Requests), "requests"),
+			intField(group, prefix+"inflight", int64(provider.Inflight), "requests"),
+			intField(group, prefix+"streaming", int64(provider.Streaming), "streams"),
+			intField(group, prefix+"input_tokens", provider.InputTokens, "tokens"),
+			intField(group, prefix+"output_tokens", provider.OutputTokens, "tokens"),
+			intField(group, prefix+"cache_read_tokens", provider.CacheReadTokens, "tokens"),
+			intField(group, prefix+"cache_creation_tokens", provider.CacheCreationTokens, "tokens"),
+			intField(
+				group,
+				prefix+"derived_cache_creation_tokens",
+				provider.DerivedCacheCreationTokens,
+				"tokens",
+			),
+			optionalFloat(group, prefix+"hit_ratio", &provider.HitRatio, ""),
+			intField(
+				group,
+				prefix+"estimated_cost_microcents",
+				provider.EstimatedCostMicrocents,
+				"microcents",
+			),
+			unixSeconds(group, prefix+"last_seen_unix", provider.LastSeenUnix),
+		)
+		if provider.Error != "" {
+			fields = append(fields, textField(group, prefix+"error", provider.Error))
+		}
+	}
+
+	return fields
+}
+
+func unixSeconds(group, name string, seconds int64) lmstatus.Field {
+	var value *int64
+	if seconds != 0 {
+		value = &seconds
+	}
+
+	field := optionalInt(group, name, value, "s")
+	field.NoDelta = true
+
+	return field
 }
