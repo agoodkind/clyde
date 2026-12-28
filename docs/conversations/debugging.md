@@ -121,7 +121,11 @@ directory. Each `pass_completed` line reports one pass.
 - Two suppression maps keep the manifest honest: zero-document conversations
   and failed loads are omitted until their artifact changes, and
   `failed_suppressed` reports the latter. A silently shrinking manifest reads
-  as a drained corpus.
+  as a drained corpus. The feeder saves the zero-document map under
+  `conversation-semantic/empty/` in the state directory. It ignores the saved
+  map after a new build or a changed content selection.
+- The debug event `transcript_loaded` reports whether a load resumed and how
+  many lines it parsed.
 - The wire contract is additive-only: absence from a manifest retains stored
   rows. Nothing the feeder does deletes.
 - The pass log carries no conversation ids at info level, so attributing a pass
