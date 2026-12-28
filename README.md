@@ -42,6 +42,23 @@ The installer changes only the components you select. Use `--daemon`, `--hooks`,
 or `--mcp` alone or together. Use `--binary-only` to install the Clyde binary
 without changing a service or client setting.
 
+### Update or switch builds
+
+Run `clyde update apply` to update an official release. To update an existing
+development build, run `make deploy` from the repository root.
+
+Switching builds replaces the shared executable. Use the following commands
+only for an intentional switch.
+
+To switch from an official release to a development build, run
+`make deploy SWITCH_TO_DEVELOPMENT=1` from the repository root. Development
+builds disable self-updates.
+
+An official release restores self-updates. Switching back takes two steps.
+
+1. Run `./install.sh --binary-only --switch-to-release` from the repository root.
+2. Run `clyde daemon deploy` to start the daemon with the official release.
+
 ## Configuration
 
 The common user config path is:
@@ -101,32 +118,23 @@ resolution. Use `clyde logs --help` for current paths and retention behavior.
 
 Use [daemon metrics history](docs/logging/metrics.md) to inspect retained adapter activity with `clyde status --since 1h`.
 
-Try a change against a real daemon without disturbing the deployed one:
-
-```bash
-clyde daemon sandbox
-```
-
-It runs one daemon on throwaway directories with every listener disabled, and
-ends when the command ends. See [docs/testing/overview.md](docs/testing/overview.md).
-
 ## Development
 
-Common checks and build steps are Makefile-owned. Start with:
+Test local changes without installing a build or reloading the shared daemon.
 
-```bash
-make build
-make test
-make lint
-```
+1. Run `make build` from the repository root to run lint checks and compile Clyde.
+2. Run `make test` for the automated tests.
+3. Run `./dist/clyde daemon sandbox` to start a daemon with temporary state
+   and all listeners disabled. Stopping the command stops the sandbox.
+
+To test a single listener, run `./dist/clyde listen adapter` or
+`./dist/clyde listen mitm`. Point the test client at the printed address.
+See [Live daemon testing](docs/testing/overview.md) for the isolated test suite.
 
 Run `go run ./internal/testcli/testsuite --make` to measure
 test execution without reusing test results. The command runs `make test` and
 reports separate timings for building Clyde, building the service manager
 fixture, and starting Clyde once before the suite runs.
-
-Use `make deploy` when the local daemon install and reload path needs to be
-validated.
 
 An uncached build needs network access to download the pinned local-search model
 and tokenizer. Later builds verify their SHA-256 hashes and replace missing or

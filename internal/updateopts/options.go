@@ -10,6 +10,10 @@ import (
 	"goodkind.io/go-makefile/selfupdate"
 )
 
+// Local builds can have an exact release tag even with a clean checkout.
+// Make sets this marker only for development binaries.
+var localBuild string
+
 // Overrides carries operation-specific update settings.
 type Overrides struct {
 	Client      *http.Client
@@ -33,10 +37,11 @@ func Options(overrides Overrides) selfupdate.Options {
 			CurrentVersion:   version.Version,
 			CurrentCommit:    version.Commit,
 			CurrentBuildHash: version.BuildHash(),
-			CurrentDirty:     isLocalBuild(version.Version, version.Dirty == "true"),
-			AllowPrerelease:  nil,
-			ValidateArgs:     []string{"--version"},
-			ValidateMatch:    "clyde version",
+			CurrentDirty: localBuild == "true" ||
+				isLocalBuild(version.Version, version.Dirty == "true"),
+			AllowPrerelease: nil,
+			ValidateArgs:    []string{"--version"},
+			ValidateMatch:   "clyde version",
 		},
 		Client:      overrides.Client,
 		InstallPath: overrides.InstallPath,

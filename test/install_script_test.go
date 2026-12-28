@@ -9,19 +9,18 @@ import (
 	"testing"
 )
 
-const markerCurl = `#!/usr/bin/env bash
-printf called > "$CURL_MARKER"
-`
-
-const installerCurl = `#!/usr/bin/env bash
-printf '%s\n' '#!/usr/bin/env bash' 'printf "%s\n" "$@" > "$INSTALL_ARGUMENTS_PATH"'
-`
+const (
+	releaseBuild      = "build kind: release"
+	developmentBuild  = "build kind: development"
+	legacyRelease     = "current version:   202612272359-265-bf406f16"
+	legacyDevelopment = "current version:   202612272335-264-dbd07e3b-1-gbf406f164"
+)
 
 func TestInstallScriptRequiresExplicitSelectionBeforeCurl(t *testing.T) {
 	repositoryRoot := installTestRepositoryRoot(t)
 	fakeBin := t.TempDir()
 	marker := filepath.Join(t.TempDir(), "curl-called")
-	writeExecutable(t, filepath.Join(fakeBin, "curl"), markerCurl)
+	installFixture(t, fakeBin, "curl", "curl.sh")
 
 	command := exec.Command("bash", filepath.Join(repositoryRoot, "install.sh"))
 	command.Env = installTestEnvironment(fakeBin, "CURL_MARKER="+marker)
@@ -43,9 +42,10 @@ func TestInstallScriptPassesSelectedComponentsAfterDownload(t *testing.T) {
 	repositoryRoot := installTestRepositoryRoot(t)
 
 	tests := []struct {
-		name string
-		args []string
-		want string
+		name   string
+		status string
+		args   []string
+		want   string
 	}{
 		{
 			name: "daemon",
@@ -62,6 +62,24 @@ func TestInstallScriptPassesSelectedComponentsAfterDownload(t *testing.T) {
 			args: []string{"--binary-only"},
 			want: "--repo\nagoodkind/clyde\n--binary\nclyde\n",
 		},
+		{
+			name:   "existing release",
+			status: releaseBuild,
+			args:   []string{"--binary-only"},
+			want:   "--repo\nagoodkind/clyde\n--binary\nclyde\n",
+		},
+		{
+			name:   "legacy release",
+			status: legacyRelease,
+			args:   []string{"--binary-only"},
+			want:   "--repo\nagoodkind/clyde\n--binary\nclyde\n",
+		},
+		{
+			name:   "explicit switch",
+			status: developmentBuild,
+			args:   []string{"--daemon", "--switch-to-release"},
+			want:   "--repo\nagoodkind/clyde\n--binary\nclyde\n--\ninstall\nsetup\n--daemon\n",
+		},
 	}
 	for _, test := range tests {
 		t.Run(
@@ -69,7 +87,11 @@ func TestInstallScriptPassesSelectedComponentsAfterDownload(t *testing.T) {
 			func(t *testing.T) {
 				fakeBin := t.TempDir()
 				argumentsPath := filepath.Join(t.TempDir(), "arguments")
-				writeExecutable(t, filepath.Join(fakeBin, "curl"), installerCurl)
+				installFixture(t, fakeBin, "curl", "curl.sh")
+				installFixture(t, fakeBin, "installer.sh", "installer.sh")
+				if test.status != "" {
+					installFixture(t, fakeBin, "clyde", "clyde.sh")
+				}
 
 				commandArgs := append(
 					[]string{filepath.Join(repositoryRoot, "install.sh")},
@@ -79,6 +101,7 @@ func TestInstallScriptPassesSelectedComponentsAfterDownload(t *testing.T) {
 				command.Env = installTestEnvironment(
 					fakeBin,
 					"INSTALL_ARGUMENTS_PATH="+argumentsPath,
+					"BUILD_STATUS="+test.status,
 				)
 				output, err := command.CombinedOutput()
 				if err != nil {
@@ -101,10 +124,14 @@ func TestInstallScriptPassesSelectedComponentsAfterDownload(t *testing.T) {
 func TestInstallScriptRejectsInvalidSelectionsBeforeCurl(t *testing.T) {
 	repositoryRoot := installTestRepositoryRoot(t)
 
-	for _, args := range [][]string{{"--unknown"}, {"--binary-only", "--mcp"}} {
+	for _, args := range [][]string{
+		{"--unknown"},
+		{"--binary-only", "--mcp"},
+		{"--switch-to-release"},
+	} {
 		fakeBin := t.TempDir()
 		marker := filepath.Join(t.TempDir(), "curl-called")
-		writeExecutable(t, filepath.Join(fakeBin, "curl"), markerCurl)
+		installFixture(t, fakeBin, "curl", "curl.sh")
 		commandArgs := append([]string{filepath.Join(repositoryRoot, "install.sh")}, args...)
 		command := exec.Command("bash", commandArgs...)
 		command.Env = installTestEnvironment(fakeBin, "CURL_MARKER="+marker)
@@ -115,6 +142,163 @@ func TestInstallScriptRejectsInvalidSelectionsBeforeCurl(t *testing.T) {
 		if _, err := os.Stat(marker); !os.IsNotExist(err) {
 			t.Fatalf("curl ran for %v: %v", args, err)
 		}
+	}
+}
+
+func TestInstallScriptRefusesReplacementBeforeDownload(t *testing.T) {
+	for _, status := range []string{developmentBuild, legacyDevelopment, "unrecognized"} {
+		t.Run(
+			status,
+			func(t *testing.T) {
+				fakeBin := t.TempDir()
+				installFixture(t, fakeBin, "curl", "curl.sh")
+				installFixture(t, fakeBin, "clyde", "clyde.sh")
+				marker := filepath.Join(fakeBin, "curl-called")
+				script := filepath.Join(installTestRepositoryRoot(t), "install.sh")
+				command := exec.Command("bash", script, "--binary-only")
+				command.Env = installTestEnvironment(
+					fakeBin,
+					"CURL_MARKER="+marker,
+					"BUILD_STATUS="+status,
+				)
+				output, err := command.CombinedOutput()
+				if err == nil || !strings.Contains(string(output), "--switch-to-release") {
+					t.Fatalf("expected release switch guidance, got %v\n%s", err, output)
+				}
+
+				if _, err := os.Stat(marker); !os.IsNotExist(err) {
+					t.Fatalf("curl ran before the switch decision: %v", err)
+				}
+			},
+		)
+	}
+}
+
+func TestDevelopmentInstallGuard(t *testing.T) {
+	project := t.TempDir()
+	root := installTestRepositoryRoot(t)
+
+	for _, name := range []string{"Makefile", "install.sh"} {
+		if err := os.Symlink(filepath.Join(root, name), filepath.Join(project, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	installFixture(t, project, "bootstrap.mk", "bootstrap.mk")
+
+	for _, target := range []string{"install", "deploy", "daemon-reload", "install-hooks"} {
+		t.Run(
+			target,
+			func(t *testing.T) {
+				t.Parallel()
+				command := installMakeCommand(t, project, releaseBuild, target)
+				verifyInstallRefusal(t, command)
+			},
+		)
+	}
+
+	for _, status := range []string{legacyRelease, "unrecognized"} {
+		t.Run(
+			status,
+			func(t *testing.T) {
+				t.Parallel()
+				verifyInstallRefusal(t, installMakeCommand(t, project, status, "install"))
+			},
+		)
+	}
+
+	t.Run(
+		"inherited switch",
+		func(t *testing.T) {
+			t.Parallel()
+			command := installMakeCommand(t, project, releaseBuild, "deploy")
+			command.Env = append(command.Env, "SWITCH_TO_DEVELOPMENT=1")
+			verifyInstallRefusal(t, command)
+		},
+	)
+
+	t.Run(
+		"override requires an explicit switch",
+		func(t *testing.T) {
+			t.Parallel()
+			command := installMakeCommand(
+				t,
+				project,
+				releaseBuild,
+				"deploy",
+				"SWITCH_TO_DEVELOPMENT=0",
+				"install_check=allowed",
+				"INSTALL_TARGETS=",
+			)
+			verifyInstallRefusal(t, command)
+		},
+	)
+
+	t.Run(
+		"explicit install directory",
+		func(t *testing.T) {
+			t.Parallel()
+			target := t.TempDir()
+			installFixture(t, target, "clyde", "clyde.sh")
+			command := installMakeCommand(t, project, "", "deploy", "INSTALL_DIR="+target)
+			command.Env = append(command.Env, "BUILD_STATUS="+releaseBuild)
+			verifyInstallRefusal(t, command)
+		},
+	)
+
+	for _, test := range []struct {
+		name   string
+		status string
+		args   []string
+	}{
+		{"fresh", "", nil},
+		{"development", developmentBuild, nil},
+		{"legacy development", legacyDevelopment, nil},
+		{"explicit switch", releaseBuild, []string{"SWITCH_TO_DEVELOPMENT=1"}},
+	} {
+		t.Run(
+			test.name,
+			func(t *testing.T) {
+				t.Parallel()
+				command := installMakeCommand(t, project, test.status, "install", test.args...)
+				output, err := command.CombinedOutput()
+				if err != nil || !strings.Contains(string(output), "Test install started.") {
+					t.Fatalf("expected Make to run install, got %v\n%s", err, output)
+				}
+			},
+		)
+	}
+}
+
+func installMakeCommand(t *testing.T, project, status, target string, args ...string) *exec.Cmd {
+	t.Helper()
+	fakeBin := filepath.Join(t.TempDir(), "install path")
+	if err := os.Mkdir(fakeBin, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	if status != "" {
+		installFixture(t, fakeBin, "clyde", "clyde.sh")
+	}
+
+	arguments := []string{target, "SUPERVISOR_FINGERPRINT=fixture", "CERT_ID=fixture"}
+	command := exec.Command("make", append(arguments, args...)...)
+	command.Dir = project
+	command.Env = installTestEnvironment(fakeBin, "BUILD_STATUS="+status)
+
+	return command
+}
+
+func verifyInstallRefusal(t *testing.T, command *exec.Cmd) {
+	t.Helper()
+	output, err := command.CombinedOutput()
+	if err == nil || !strings.Contains(string(output), "clyde update apply") ||
+		!strings.Contains(string(output), "daemon sandbox") {
+		t.Fatalf("expected update and sandbox guidance, got %v\n%s", err, output)
+	}
+
+	if strings.Contains(string(output), "Test bootstrap started.") {
+		t.Fatalf("Make ran bootstrap before refusing installation:\n%s", output)
 	}
 }
 
@@ -129,24 +313,24 @@ func installTestRepositoryRoot(t *testing.T) string {
 }
 
 func installTestEnvironment(fakeBin string, values ...string) []string {
-	environment := make([]string, 0, len(os.Environ())+1+len(values))
-	for _, entry := range os.Environ() {
-		if strings.HasPrefix(entry, "PATH=") {
-			continue
-		}
-
-		environment = append(environment, entry)
+	environment := []string{
+		"PATH=" + fakeBin + ":/usr/bin:/bin",
+		"HOME=" + fakeBin,
+		"XDG_BIN_HOME=" + fakeBin,
 	}
 
-	environment = append(environment, "PATH="+fakeBin+":/usr/bin:/bin")
-	environment = append(environment, values...)
-
-	return environment
+	return append(environment, values...)
 }
 
-func writeExecutable(t *testing.T, path string, body string) {
+func installFixture(t *testing.T, dir, name, fixture string) {
 	t.Helper()
-	if err := os.WriteFile(path, []byte(body), 0o700); err != nil {
-		t.Fatalf("WriteFile %s: %v", path, err)
+	source := filepath.Join(installTestRepositoryRoot(t), "test", "testdata", "install", fixture)
+	body, err := os.ReadFile(source)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.WriteFile(filepath.Join(dir, name), body, 0o700); err != nil {
+		t.Fatal(err)
 	}
 }

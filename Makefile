@@ -19,6 +19,21 @@ BINARY     := clyde
 CMD        := ./cmd/$(BINARY)
 GKLOG_VPKG := goodkind.io/gklog/version
 
+INSTALL_DIR ?= $(or $(XDG_BIN_HOME),$(HOME)/.local/bin)
+override INSTALL_TARGETS := install deploy daemon-reload install-hooks
+
+# Check the destination before bootstrap downloads build tools.
+ifneq ($(filter $(INSTALL_TARGETS),$(MAKECMDGOALS)),)
+    override install_check := $(shell bash ./install.sh --check-development \
+        "$(INSTALL_DIR)/$(BINARY)" \
+        "$(origin SWITCH_TO_DEVELOPMENT)" \
+        '$(subst ','"'"',$(value SWITCH_TO_DEVELOPMENT))')
+
+    ifneq ($(install_check),allowed)
+        $(error Installation refused)
+    endif
+endif
+
 # Daemon identity. go-service.mk reads these at parse time, so they must
 # be set BEFORE include bootstrap.mk.
 LAUNCHD_LABEL := io.goodkind.clyde.daemon
@@ -43,6 +58,8 @@ GO_MK_GENERATE_OUTPUTS := \
 
 include bootstrap.mk
 
+# Mark local builds as development builds even at a release tag.
+GO_BUILD_LDFLAGS += -X goodkind.io/clyde/internal/updateopts.localBuild=true
 
 # ---------------------------------------------------------------------------
 # Project-local

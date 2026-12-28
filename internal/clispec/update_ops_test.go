@@ -9,6 +9,27 @@ import (
 	"goodkind.io/go-makefile/selfupdate"
 )
 
+func TestUpdateStatusIdentifiesTheRunningBuild(t *testing.T) {
+	t.Parallel()
+
+	for _, test := range []struct {
+		local bool
+		kind  string
+	}{
+		{local: false, kind: "release"},
+		{local: true, kind: "development"},
+	} {
+		var options selfupdate.Options
+		options.Config.CurrentDirty = test.local
+		options.Config.CurrentVersion = "v1.0.0"
+		status := statusOutput(options, selfupdate.State{})
+		if status.BuildKind != test.kind ||
+			!strings.HasPrefix(formatStatusOutput(status), "build kind: "+test.kind+"\n") {
+			t.Errorf("expected %s for local=%t, got %s", test.kind, test.local, status.BuildKind)
+		}
+	}
+}
+
 func TestUpdateApplyRunsDeployHandoffAfterAppliedRelease(t *testing.T) {
 	t.Parallel()
 	deployCalls := 0
