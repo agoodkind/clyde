@@ -5,6 +5,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"strings"
 
@@ -38,7 +39,10 @@ const (
 	roleModel     messageRole = "model"
 )
 
-const skipThoughtSignatureValidator = "skip_thought_signature_validator"
+const (
+	skipThoughtSignatureValidator = "skip_thought_signature_validator"
+	maxGeminiFunctionDeclarations = 800
+)
 
 type contentPartType string
 
@@ -260,6 +264,12 @@ func buildRequestTools(request openai.ChatRequest) ([]tool, string, error) {
 			return nil, "", nil
 		}
 
+		if len(functions) > maxGeminiFunctionDeclarations {
+			return nil, "", invalid(
+				fmt.Sprintf("number of tools exceeds %d", maxGeminiFunctionDeclarations),
+			)
+		}
+
 		return []tool{{FunctionDeclarations: functions, GoogleSearch: nil}}, "", nil
 	}
 
@@ -269,6 +279,11 @@ func buildRequestTools(request openai.ChatRequest) ([]tool, string, error) {
 
 	syntheticWebSearch := pickSyntheticWebSearchName(functions)
 	functions = append(functions, syntheticWebSearchDeclaration(syntheticWebSearch))
+	if len(functions) > maxGeminiFunctionDeclarations {
+		return nil, "", invalid(
+			fmt.Sprintf("number of tools exceeds %d", maxGeminiFunctionDeclarations),
+		)
+	}
 
 	return []tool{{FunctionDeclarations: functions, GoogleSearch: nil}}, syntheticWebSearch, nil
 }

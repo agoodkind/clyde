@@ -3,6 +3,7 @@ package antigravity
 import (
 	"fmt"
 	"log/slog"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -10,6 +11,10 @@ import (
 	"goodkind.io/clyde/internal/adapter/provider"
 	"goodkind.io/clyde/internal/adapter/render"
 )
+
+const maxGeminiToolNameLength = 64
+
+var invalidGeminiToolNameChars = regexp.MustCompile(`[^a-zA-Z0-9_-]`)
 
 type toolNameMapper struct {
 	forward map[string]string
@@ -39,56 +44,83 @@ func normalizeToolNameMap(configured map[string]string) map[string]string {
 	return out
 }
 
+func sanitizeGeminiToolName(name string) string {
+	sanitized := invalidGeminiToolNameChars.ReplaceAllString(name, "_")
+	if len(sanitized) > maxGeminiToolNameLength {
+		sanitized = sanitized[len(sanitized)-maxGeminiToolNameLength:]
+	}
+
+	return sanitized
+}
+
 func buildToolNameMapper(
 	configured map[string]string,
 	body GenerateContentRequest,
-) toolNameMapper {
-	if len(configured) == 0 {
-		return toolNameMapper{forward: nil, reverse: nil}
-	}
-
+) (toolNameMapper, error) {
 	present := collectRequestToolNames(body)
 	if len(present) == 0 {
-		return toolNameMapper{forward: nil, reverse: nil}
+		return toolNameMapper{forward: nil, reverse: nil}, nil
 	}
 
-	sources := make([]string, 0, len(configured))
-	for source := range configured {
-		sources = append(sources, source)
+	names := make([]string, 0, len(present))
+	for name := range present {
+		names = append(names, name)
 	}
 
-	slices.Sort(sources)
+	slices.Sort(names)
 
-	forward := make(map[string]string, len(sources))
-	reverse := make(map[string]string, len(sources))
+	forward := make(map[string]string)
+	reverse := make(map[string]string)
+	claimed := make(map[string]string, len(names))
 
-	for _, source := range sources {
-		if !present[source] {
+	for _, name := range names {
+		target := configured[name]
+		if target == "" || target == name || present[target] {
 			continue
 		}
 
-		target := configured[source]
-		if target == "" || target == source {
+		sanitizedTarget := sanitizeGeminiToolName(target)
+		if _, used := claimed[sanitizedTarget]; used {
 			continue
 		}
 
-		if present[target] {
+		claimed[sanitizedTarget] = name
+		if sanitizedTarget != name {
+			forward[name] = sanitizedTarget
+			reverse[sanitizedTarget] = name
+		}
+	}
+
+	for _, name := range names {
+		if _, mapped := forward[name]; mapped {
 			continue
 		}
 
-		if _, used := reverse[target]; used {
-			continue
+		sanitized := sanitizeGeminiToolName(name)
+		if existing, taken := claimed[sanitized]; taken && existing != name {
+			return toolNameMapper{forward: nil, reverse: nil}, invalid(
+				fmt.Sprintf(
+					"tool names %q and %q collide as %q after Gemini sanitization (max %d chars)",
+					existing,
+					name,
+					sanitized,
+					maxGeminiToolNameLength,
+				),
+			)
 		}
 
-		forward[source] = target
-		reverse[target] = source
+		claimed[sanitized] = name
+		if sanitized != name {
+			forward[name] = sanitized
+			reverse[sanitized] = name
+		}
 	}
 
 	if len(forward) == 0 {
-		return toolNameMapper{forward: nil, reverse: nil}
+		return toolNameMapper{forward: nil, reverse: nil}, nil
 	}
 
-	return toolNameMapper{forward: forward, reverse: reverse}
+	return toolNameMapper{forward: forward, reverse: reverse}, nil
 }
 
 func collectRequestToolNames(body GenerateContentRequest) map[string]bool {
