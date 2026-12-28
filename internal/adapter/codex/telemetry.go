@@ -83,7 +83,7 @@ func LogTransportPrepared(ctx context.Context, log *slog.Logger, telemetry Trans
 	attrs = append(attrs, telemetry.Correlation.Attrs()...)
 	log.LogAttrs(
 		ctx,
-		slog.LevelInfo,
+		slog.LevelDebug,
 		"adapter.codex.transport.prepared",
 		append(
 			[]slog.Attr{slog.String("concern", "adapter.providers.codex.websocket")},
@@ -134,7 +134,7 @@ func LogUsageTelemetry(
 	attrs = append(attrs, meta.Correlation.Attrs()...)
 	log.LogAttrs(
 		ctx,
-		slog.LevelInfo,
+		slog.LevelDebug,
 		"adapter.codex.usage.completed",
 		append([]slog.Attr{slog.String("concern", "adapter.providers.codex.request")}, attrs...)...,
 	)

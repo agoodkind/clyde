@@ -507,3 +507,19 @@ func TestStreamLiveClaudeCompactionSmoke(t *testing.T) {
 		t.Fatalf("microboundary count = %d, want 0", microboundaryCount)
 	}
 }
+
+func TestScanHeaderReadsPastLineAboveLimit(t *testing.T) {
+	t.Parallel()
+	long := `{"type":"user","padding":"` + strings.Repeat("x", scanBufferMax) + `"}` + "\n"
+	header := `{"type":"user","sessionId":"sess-long","timestamp":"2026-05-01T10:00:00Z",` +
+		`"content":"title after long line"}`
+
+	record, ok := scanHeader(
+		strings.NewReader(long+header),
+		"transcript.jsonl",
+		conversation.FileStamp{},
+	)
+	if !ok || record.NativeID != "sess-long" || record.Title != "title after long line" {
+		t.Fatalf("ok=%t id=%q title=%q", ok, record.NativeID, record.Title)
+	}
+}

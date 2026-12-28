@@ -5,6 +5,7 @@ import (
 	"crypto/tls"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"time"
 
@@ -100,8 +101,9 @@ func (p *Proxy) forwardProviderRequestToUpstream(
 		return err
 	}
 
-	p.log.InfoContext(
+	p.log.Log(
 		ctx,
+		exchangeLogLevel(streamResp.StatusCode),
 		"mitm.provider.capture.completed",
 		"provider",
 		params.provider.ID().String(),
@@ -130,6 +132,15 @@ func (p *Proxy) forwardProviderRequestToUpstream(
 	p.recordProviderDriftCapture(ctx, params)
 
 	return nil
+}
+
+// exchangeLogLevel keeps each successful exchange out of the default log level.
+func exchangeLogLevel(status int) slog.Level {
+	if status >= http.StatusBadRequest {
+		return slog.LevelInfo
+	}
+
+	return slog.LevelDebug
 }
 
 func (p *Proxy) roundTripProviderRequest(

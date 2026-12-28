@@ -395,7 +395,7 @@ func runSandboxWorker(ctx context.Context, roots sandbox.Roots) error {
 		return fmt.Errorf("resolve sandbox logging policy: %w", err)
 	}
 
-	policy.ActivityRoot = config.DefaultStateDir()
+	daemonsvc.ConfigureWorkerLogs(&policy)
 	previous := slog.Default()
 	closer, err := slogger.SetupWithPolicyContext(ctx, policy)
 	if err != nil {

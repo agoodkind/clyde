@@ -222,7 +222,7 @@ func trackAndLogAnthropicContextUsage(
 	if usage.PromptTokens != rawUsage.PromptTokens || usage.TotalTokens != rawUsage.TotalTokens {
 		rt.Log().LogAttrs(
 			ctx,
-			slog.LevelInfo,
+			slog.LevelDebug,
 			"adapter.context_usage.tracked",
 			slog.String("concern", "adapter.chat.render"),
 			slog.String("backend", "anthropic"),

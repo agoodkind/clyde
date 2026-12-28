@@ -276,7 +276,7 @@ func logRequestTranslated(
 	}
 
 	toolUseCount, toolResultCount := countToolBlocks(out)
-	anthropicBackendLog.Logger().Info(
+	anthropicBackendLog.Logger().Debug(
 		"adapter.anthropic.request.translated",
 		"concern",
 		"adapter.providers.anthropic.request",

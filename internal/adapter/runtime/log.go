@@ -153,7 +153,7 @@ func LogCompleted(log *slog.Logger, ctx context.Context, attrs CompletedAttrs) {
 	args = append(args, slog.String("model", attrs.ModelID))
 	log.LogAttrs(
 		ctx,
-		slog.LevelInfo,
+		slog.LevelDebug,
 		"adapter.chat.completed",
 		append([]slog.Attr{slog.String("concern", "adapter.chat.render")}, args...)...,
 	)

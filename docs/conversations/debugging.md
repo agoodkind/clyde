@@ -127,6 +127,8 @@ directory. Each `pass_completed` line reports one pass.
 - The pass log carries no conversation ids at info level, so attributing a pass
   to specific conversations needs debug logging or an engine-side query
   (CLYDE-640).
+- A completed pass appears at info level only when it sent conversations,
+  failed, or changed the number of suppressed failures.
 
 ### Clyde logs
 

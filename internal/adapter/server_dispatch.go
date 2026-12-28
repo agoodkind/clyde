@@ -109,7 +109,7 @@ func (s *Server) logModelsListed(
 	attrs = append(attrs, corr.Attrs()...)
 	slogger.WithConcern(s.log, slogger.ConcernAdapterModelsCatalog).LogAttrs(
 		ctx,
-		slog.LevelInfo,
+		slog.LevelDebug,
 		"adapter.models.listed",
 		append([]slog.Attr{slog.String("concern", "adapter.models.catalog")}, attrs...)...,
 	)

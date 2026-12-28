@@ -149,7 +149,7 @@ func writeObservedRequests(path string, observed observedRequestMap) error {
 		return err
 	}
 
-	slog.Info(
+	slog.Debug(
 		"conversation.observed_requests.written",
 		"concern",
 		"conversation.index",

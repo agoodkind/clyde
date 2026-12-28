@@ -17,6 +17,13 @@ MITM request/response bodies are not a sink; they persist to the SQLite capture 
 
 These sink names live in two namespaces: the `logevent.SinkName` routing taxonomy above, and the config-facing declarative roster (`config.LoggingSinkSpec` and `IsKnownLoggingSink` in `internal/config/logging_config.go`) that operators configure with `[logging.sinks.<name>]` blocks, where `inventory_index` reuses the config constant as its wire value so the two namespaces share one source for that name.
 
+Clyde stores each record once across the main process log and the concern logs. A record with a concern belongs to its concern log. The main process log stores these records:
+
+- Records without a concern.
+- Records for a disabled concern log.
+- Records below the level of their concern log.
+- Request records that daemon metrics read. The concern log omits them.
+
 Sink routing should live in the central sink model. Adapter, MITM, provider, and transcript code should not invent separate user-facing sink names for request traffic.
 
 Use `clyde logs inventory` to resolve sink classes to current files under the active state root. Do not hard-code local paths into diagnostics or docs when inventory can discover them.

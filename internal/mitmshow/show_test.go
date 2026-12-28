@@ -448,3 +448,27 @@ func TestShowSkipsHourFileDeletedAfterListing(t *testing.T) {
 		)
 	}
 }
+
+func TestLookupSearchesEveryConcernLog(t *testing.T) {
+	root := t.TempDir()
+	cfg := fixtureConfig(t, root)
+	line := `{"msg":"adapter.provider.execution_failed","request_id":"chatcmpl-any","trace_id":"t9"}`
+	if err := os.WriteFile(
+		filepath.Join(root, "logs", "adapter", "http", "ingress.jsonl"),
+		[]byte(line+"\n"),
+		0o600,
+	); err != nil {
+		t.Fatal(err)
+	}
+
+	output, err := Lookup(context.Background(), cfg, "chatcmpl-any")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	section := findSection(t, output.Passes[0].Sections, "other concern logs")
+	if len(section.Matches) != 1 || section.Matches[0] != line ||
+		output.Correlation.TraceID != "t9" {
+		t.Fatalf("matches = %v, trace = %q", section.Matches, output.Correlation.TraceID)
+	}
+}

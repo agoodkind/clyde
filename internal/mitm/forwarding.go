@@ -446,7 +446,9 @@ func (p *Proxy) finalizePlainHTTPCapture(
 	responseBodyIndex := newCaptureBodyIndexFromSummary(summarizeBody(captureBody))
 	responseBodyLen := fin.responseBytes
 
-	p.log.Info(
+	p.log.Log(
+		request.Context(),
+		exchangeLogLevel(resp.StatusCode),
 		"mitm.capture.completed",
 		"concern",
 		"providers.mitm.wire",

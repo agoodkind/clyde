@@ -195,6 +195,8 @@ type conversationSemanticSyncWorker struct {
 	// lastNeeded is the count of conversations the engine reported as needed
 	// in the latest pass. A pass that ends before the manifest sync sets zero.
 	lastNeeded int
+	// reportedSuppressed is the count of suppressed failures in the latest pass.
+	reportedSuppressed int
 	// deliveryCursor is the last conversation id delivered; each batch resumes
 	// after it instead of restarting at the lexicographically smallest id.
 	deliveryCursor string
@@ -452,6 +454,7 @@ func newConversationSemanticSyncWorker(
 		interval:           conversationSemanticSyncInterval,
 		activeJobID:        "",
 		lastNeeded:         0,
+		reportedSuppressed: 0,
 		deliveryCursor:     "",
 		emptyDelivered:     make(map[string]string),
 		failedLoad:         make(map[string]failedLoadRecord),
@@ -1055,7 +1058,7 @@ func (w *conversationSemanticSyncWorker) sendDocuments(
 	stats.documents = len(docs)
 	w.activeJobID = jobID
 	w.freshness.recordUpsert(client, w.collectionID, jobID, upsertStarted, clock.Now())
-	w.log.InfoContext(
+	w.log.DebugContext(
 		ctx,
 		"daemon.conversation_semantic_sync.upsert_started",
 		"concern",
@@ -1077,54 +1080,25 @@ func isConflictingActiveJob(err error) bool {
 	return err != nil && strings.Contains(err.Error(), "conflicting active job")
 }
 
-// logPass reports each pass at the default log level. It counts policy
-// exclusions and prior load failures separately from new failures.
+// logPass reports a pass at the default log level only when the pass sent
+// conversations, failed, or changed the number of suppressed failures. It counts
+// policy exclusions and prior load failures separately from new failures.
 func (w *conversationSemanticSyncWorker) logPass(
 	ctx context.Context,
 	stats conversationSemanticSyncStats,
 ) {
 	w.freshness.publish(stats)
-	if stats.sentConversations > 0 || stats.failed > 0 || stats.policySkipped > 0 ||
-		stats.failedSuppressed > 0 ||
-		stats.unchangedPinned > 0 {
-		w.log.InfoContext(
-			ctx,
-			"daemon.conversation_semantic_sync.pass_completed",
-			"concern",
-			"conversation.semantic",
-			"component",
-			"daemon",
-			"manifest",
-			stats.manifest,
-			"needed",
-			stats.needed,
-			"sent_conversations",
-			stats.sentConversations,
-			"documents",
-			stats.documents,
-			"deferred",
-			stats.deferred,
-			"failed",
-			stats.failed,
-			"failed_suppressed",
-			stats.failedSuppressed,
-			"policy_skipped",
-			stats.policySkipped,
-			"injected_stripped",
-			stats.injectedStripped,
-			"system_stripped",
-			stats.systemStripped,
-			"sent_conversation_ids",
-			boundedConversationIDs(stats.sentConversationIDs),
-			"unchanged_pinned",
-			stats.unchangedPinned,
-		)
 
-		return
+	level := slog.LevelDebug
+	if stats.sentConversations > 0 || stats.failed > 0 ||
+		stats.failedSuppressed != w.reportedSuppressed {
+		level = slog.LevelInfo
 	}
 
-	w.log.InfoContext(
+	w.reportedSuppressed = stats.failedSuppressed
+	w.log.Log(
 		ctx,
+		level,
 		"daemon.conversation_semantic_sync.pass_completed",
 		"concern",
 		"conversation.semantic",
@@ -1134,8 +1108,26 @@ func (w *conversationSemanticSyncWorker) logPass(
 		stats.manifest,
 		"needed",
 		stats.needed,
+		"sent_conversations",
+		stats.sentConversations,
+		"documents",
+		stats.documents,
 		"deferred",
 		stats.deferred,
+		"failed",
+		stats.failed,
+		"failed_suppressed",
+		stats.failedSuppressed,
+		"policy_skipped",
+		stats.policySkipped,
+		"injected_stripped",
+		stats.injectedStripped,
+		"system_stripped",
+		stats.systemStripped,
+		"sent_conversation_ids",
+		boundedConversationIDs(stats.sentConversationIDs),
+		"unchanged_pinned",
+		stats.unchangedPinned,
 	)
 }
 

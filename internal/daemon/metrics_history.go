@@ -31,6 +31,31 @@ const (
 	metricsMessageCancelled metricsMessage = "adapter.request.cancelled"
 )
 
+// metricsWorkerReady marks the start of a daemon worker.
+const metricsWorkerReady = "daemon.worker.ready"
+
+var metricsMessages = []metricsMessage{
+	metricsMessageLeg,
+	metricsMessageStarted,
+	metricsMessageStreamed,
+	metricsMessageIO,
+	metricsMessageCompleted,
+	metricsMessageFailed,
+	metricsMessageCancelled,
+}
+
+// ConfigureWorkerLogs adds the settings that only a daemon worker needs. The
+// metrics history reads its messages from the process log.
+func ConfigureWorkerLogs(policy *slogger.SetupPolicy) {
+	policy.ActivityRoot = config.DefaultStateDir()
+
+	policy.ProcessMessages = []string{metricsWorkerReady}
+
+	for _, message := range metricsMessages {
+		policy.ProcessMessages = append(policy.ProcessMessages, string(message))
+	}
+}
+
 type metricsRequestStatus string
 
 const (
@@ -396,7 +421,7 @@ func readMetricsHistoryRecord(
 		report.historyCoversStart = true
 	}
 
-	if envelope.Message == "daemon.worker.ready" && !recordedAt.Before(input.Since) {
+	if envelope.Message == metricsWorkerReady && !recordedAt.Before(input.Since) {
 		report.generationStable = false
 		addMetricsWarning(
 			report,
@@ -424,13 +449,7 @@ func readMetricsHistoryRecord(
 }
 
 func isMetricsMessage(message metricsMessage) bool {
-	switch message {
-	case metricsMessageLeg, metricsMessageStarted, metricsMessageStreamed, metricsMessageIO,
-		metricsMessageCompleted, metricsMessageFailed, metricsMessageCancelled:
-		return true
-	default:
-		return false
-	}
+	return slices.Contains(metricsMessages, message)
 }
 
 func addMetricsWarning(report *MetricsHistoryReport, warning string) {

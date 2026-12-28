@@ -654,7 +654,7 @@ func (ca *certAuthority) leafForHost(host string) (*tls.Certificate, error) {
 
 	ca.cache[host] = cachedLeaf{cert: &cert, notAfter: template.NotAfter}
 	validityHours := int64(template.NotAfter.Sub(template.NotBefore).Hours())
-	slog.Info(
+	slog.Debug(
 		"mitm.tls.leaf_minted",
 		"concern",
 		"providers.mitm.wire",

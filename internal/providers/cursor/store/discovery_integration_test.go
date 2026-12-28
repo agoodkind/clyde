@@ -279,7 +279,8 @@ func TestParserSharedDiscoveryReadCounts(t *testing.T) {
 func TestReadGlobalDiscoveryRefreshesActiveInPlaceChange(t *testing.T) {
 	root, _, _ := discoveryFixture(t)
 	var logs bytes.Buffer
-	ctx := gklog.WithLogger(t.Context(), slog.New(slog.NewJSONHandler(&logs, nil)))
+	debug := &slog.HandlerOptions{Level: slog.LevelDebug}
+	ctx := gklog.WithLogger(t.Context(), slog.New(slog.NewJSONHandler(&logs, debug)))
 	execDiscoveryStatements(
 		t,
 		root.GlobalDBPath,
@@ -384,7 +385,8 @@ func TestReadGlobalDiscoveryRefreshesChangedComposerHeader(t *testing.T) {
 func TestReadGlobalDiscoveryReconcilesCrossComposerDeleteAndInsert(t *testing.T) {
 	root, _, _ := discoveryFixture(t)
 	var logs bytes.Buffer
-	ctx := gklog.WithLogger(t.Context(), slog.New(slog.NewJSONHandler(&logs, nil)))
+	debug := &slog.HandlerOptions{Level: slog.LevelDebug}
+	ctx := gklog.WithLogger(t.Context(), slog.New(slog.NewJSONHandler(&logs, debug)))
 	execDiscoveryStatements(
 		t,
 		root.GlobalDBPath,
@@ -422,7 +424,8 @@ func TestReadGlobalDiscoveryReconcilesCrossComposerDeleteAndInsert(t *testing.T)
 func TestReadGlobalDiscoveryReconcilesReusedHighWaterRowID(t *testing.T) {
 	root, _, _ := discoveryFixture(t)
 	var logs bytes.Buffer
-	ctx := gklog.WithLogger(t.Context(), slog.New(slog.NewJSONHandler(&logs, nil)))
+	debug := &slog.HandlerOptions{Level: slog.LevelDebug}
+	ctx := gklog.WithLogger(t.Context(), slog.New(slog.NewJSONHandler(&logs, debug)))
 	execDiscoveryStatements(
 		t,
 		root.GlobalDBPath,
@@ -495,7 +498,8 @@ func TestReadGlobalDiscoveryReconcilesReusedHighWaterRowID(t *testing.T) {
 func TestReadGlobalDiscoveryReusesUnchangedComposerStocks(t *testing.T) {
 	root, _, _ := discoveryFixture(t)
 	var logs bytes.Buffer
-	ctx := gklog.WithLogger(t.Context(), slog.New(slog.NewJSONHandler(&logs, nil)))
+	debug := &slog.HandlerOptions{Level: slog.LevelDebug}
+	ctx := gklog.WithLogger(t.Context(), slog.New(slog.NewJSONHandler(&logs, debug)))
 	execDiscoveryStatements(
 		t,
 		root.GlobalDBPath,

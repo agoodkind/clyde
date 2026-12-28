@@ -187,6 +187,7 @@ type sourceSet struct {
 	mitmWire            string
 	mitmErrors          string
 	mitmLifecycle       string
+	concernRoot         string
 	captureDir          string
 }
 
@@ -217,7 +218,8 @@ func resolveSources(cfg *config.Config) sourceSet {
 			concernRoot,
 			slogger.ConcernRelPath(slogger.ConcernProviderMITMLifecycle),
 		),
-		captureDir: strings.TrimSpace(cfg.MITM.CaptureDir),
+		concernRoot: concernRoot,
+		captureDir:  strings.TrimSpace(cfg.MITM.CaptureDir),
 	}
 }
 
@@ -289,6 +291,7 @@ func runOnePass(ctx context.Context, sources sourceSet, id string) LookupPass {
 			&pass.Found,
 		),
 	)
+	pass.Sections = append(pass.Sections, searchOtherConcernLogs(sources, id, &pass.Found))
 	pass.Capture = searchCaptureStore(ctx, sources.captureDir, id, &pass.Found)
 
 	return pass
@@ -354,6 +357,57 @@ func searchChatDir(dir, id string, found *Correlation) Section {
 		fileSection := searchFile(name, filePath, id, sourceKindAdapter, found)
 		section.Matches = append(section.Matches, fileSection.Matches...)
 	}
+
+	return section
+}
+
+// searchOtherConcernLogs scans the concern logs that do not have their own
+// section. It collapses matches from every file into one Section.
+func searchOtherConcernLogs(sources sourceSet, id string, found *Correlation) Section {
+	section := Section{
+		Source:  "other concern logs",
+		Path:    sources.concernRoot,
+		Matches: []string{},
+	}
+	searched := []string{
+		sources.adapterAnthropicReq,
+		sources.adapterHTTPErrors,
+		sources.mitmWire,
+		sources.mitmErrors,
+		sources.mitmLifecycle,
+	}
+	mitmDir := filepath.Dir(sources.mitmWire)
+
+	_ = filepath.WalkDir(
+		sources.concernRoot,
+		func(path string, entry fs.DirEntry, err error) error {
+			if err != nil {
+				if !errors.Is(err, fs.ErrNotExist) {
+					slog.Warn("mitmshow.concern_log_unreadable", "path", path, "err", err)
+				}
+
+				return fs.SkipDir
+			}
+
+			if entry.IsDir() || !strings.HasSuffix(path, ".jsonl") {
+				return nil
+			}
+
+			if filepath.Dir(path) == sources.adapterChatDir || slices.Contains(searched, path) {
+				return nil
+			}
+
+			kind := sourceKindAdapter
+			if filepath.Dir(path) == mitmDir {
+				kind = sourceKindCapture
+			}
+
+			matched := searchFile(entry.Name(), path, id, kind, found)
+			section.Matches = append(section.Matches, matched.Matches...)
+
+			return nil
+		},
+	)
 
 	return section
 }

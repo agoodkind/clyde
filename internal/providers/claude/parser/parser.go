@@ -5,6 +5,7 @@ package parser
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -15,6 +16,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"goodkind.io/clyde/internal/conversation"
@@ -31,6 +33,8 @@ const (
 	headerLineCap = 256
 	// scanBufferMax bounds a single transcript line during scanning.
 	scanBufferMax = 4 * 1024 * 1024
+	// headerReadBytes is the size of one read during a header scan.
+	headerReadBytes = 64 * 1024
 	// untitledSubagentTranscriptTitle names a sidechain transcript that carries no
 	// title of its own. It has no session id to fall back on either, because the
 	// one it records belongs to the conversation that dispatched it.
@@ -195,7 +199,7 @@ func (Parser) Discover(
 			out = append(
 				out,
 				conversation.ScanCandidate{
-					MetadataChanged: needsModelRescan(prior, path),
+					MetadataChanged: needsModelRescan(prior, path) && firstModelRescan(path),
 					Path:            path,
 					Selector:        "",
 					Stamp: conversation.FileStamp{
@@ -241,6 +245,16 @@ func needsModelRescan(prior map[string]conversation.Record, path string) bool {
 	return record.Model == ""
 }
 
+// modelRescans lists the transcripts that this process already scanned again
+// for a missing model. A changed transcript gets a new scan without this list.
+var modelRescans sync.Map
+
+func firstModelRescan(path string) bool {
+	_, repeated := modelRescans.LoadOrStore(path, true)
+
+	return !repeated
+}
+
 // ScanRecord reads only the top of a transcript and stops the moment it has the
 // session id, a title, and a created time. It never reads to EOF and is bounded
 // by headerLineCap so a late custom title cannot force a full read.
@@ -282,6 +296,62 @@ func (fields headerFields) complete() bool {
 		fields.model != ""
 }
 
+// headerLines reads transcript lines and reuses one buffer for long lines.
+type headerLines struct {
+	reader *bufio.Reader
+	path   string
+	long   []byte
+}
+
+// read returns the next line. The line is valid until the next read. It skips
+// the content of a line above scanBufferMax and returns an empty line for it.
+func (lines *headerLines) read() ([]byte, error) {
+	line, err := lines.reader.ReadSlice('\n')
+	if errors.Is(err, bufio.ErrBufferFull) {
+		lines.long = lines.long[:0]
+		skipped := false
+
+		for errors.Is(err, bufio.ErrBufferFull) {
+			skipped = skipped || len(lines.long)+len(line) > scanBufferMax
+			if !skipped {
+				lines.long = append(lines.long, line...)
+			}
+
+			line, err = lines.reader.ReadSlice('\n')
+		}
+
+		lines.long = append(lines.long, line...)
+
+		line = lines.long
+		if skipped {
+			line = nil
+		}
+	}
+
+	line = bytes.TrimSpace(line)
+	if err == nil {
+		return line, nil
+	}
+
+	if errors.Is(err, io.EOF) {
+		return line, io.EOF
+	}
+
+	slog.Warn(
+		"providers.claude.parser.scan_failed",
+		"concern",
+		concern,
+		"component",
+		"claude",
+		"path",
+		lines.path,
+		"err",
+		err,
+	)
+
+	return line, fmt.Errorf("read transcript line in %s: %w", lines.path, err)
+}
+
 // scanHeader reads transcript lines from r and stops the moment it has the
 // session id, a title, a created time, and a model, or after headerLineCap
 // lines. It is the reader-based core of [Parser.ScanRecord] so a test can wrap
@@ -292,17 +362,18 @@ func scanHeader(
 	stamp conversation.FileStamp,
 ) (conversation.Record, bool) {
 	var fields headerFields
-	scanner := bufio.NewScanner(r)
-	scanner.Buffer(make([]byte, 0, 64*1024), scanBufferMax)
-	lines := 0
+	lines := headerLines{reader: bufio.NewReaderSize(r, headerReadBytes), path: path, long: nil}
+	// The scan keeps the fields that it collected before a read error.
+	var scanErr error
 
-	for scanner.Scan() {
-		lines++
-		if lines > headerLineCap {
+	for range headerLineCap {
+		if scanErr != nil {
 			break
 		}
 
-		line := scanner.Bytes()
+		var line []byte
+
+		line, scanErr = lines.read()
 		if len(line) == 0 {
 			continue
 		}
@@ -316,22 +387,6 @@ func scanHeader(
 		if fields.complete() {
 			break
 		}
-	}
-
-	if scanErr := scanner.Err(); scanErr != nil {
-		// A scan error (such as an over-long line) leaves the fields collected so
-		// far intact, so keep the partial record rather than dropping it.
-		slog.Warn(
-			"providers.claude.parser.scan_failed",
-			"concern",
-			concern,
-			"component",
-			"claude",
-			"path",
-			path,
-			"err",
-			scanErr,
-		)
 	}
 
 	if fields.providerID == "" {

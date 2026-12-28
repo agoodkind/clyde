@@ -78,7 +78,7 @@ func (s *Server) dispatchResolvedChat(
 	attrs = append(attrs, correlation.AttrsFromContext(r.Context())...)
 	s.log.LogAttrs(
 		r.Context(),
-		slog.LevelInfo,
+		slog.LevelDebug,
 		"adapter.backend.dispatching",
 		append([]slog.Attr{slog.String("concern", "adapter.chat.dispatch")}, attrs...)...,
 	)

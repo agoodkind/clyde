@@ -58,7 +58,7 @@ func (routeProvider) DiagnoseExchange(
 
 	headers := ExtractCaptureHeaders(exchange.RequestHeader)
 	traceID, _, hasTraceparent := correlation.ParseTraceparent(headers.Traceparent)
-	log.InfoContext(
+	log.DebugContext(
 		ctx,
 		"mitm.cursor.bidi_append.diagnostic",
 		"component",

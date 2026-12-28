@@ -192,7 +192,7 @@ func (p *Proxy) spliceHijackedConnect(
 	}
 	defer p.Tunnels.Release(ctx, sess, "mitm.connect.tunnel_closed")
 
-	p.log.InfoContext(
+	p.log.DebugContext(
 		ctx,
 		"mitm.connect.tunnel_open",
 		"concern",
@@ -213,7 +213,7 @@ func (p *Proxy) spliceHijackedConnect(
 	}
 
 	bytesUp, bytesDown := spliceConnections(client, upstreamSide, sess)
-	p.log.InfoContext(
+	p.log.DebugContext(
 		ctx,
 		"mitm.connect.tunnel_closed",
 		"concern",
@@ -634,7 +634,7 @@ func (p *Proxy) serveInterceptedTLS(
 		return
 	}
 	defer p.Tunnels.Release(ctx, sess, "mitm."+providerID+".tls.closed")
-	p.log.InfoContext(
+	p.log.DebugContext(
 		ctx,
 		"mitm.provider.connect.intercept_open",
 		"concern",
@@ -653,7 +653,7 @@ func (p *Proxy) serveInterceptedTLS(
 		p.serveProviderInterceptedHTTP1(ctx, tlsConn, target, host, provider, sess)
 	}
 
-	p.log.InfoContext(
+	p.log.DebugContext(
 		ctx,
 		"mitm.provider.connect.intercept_closed",
 		"concern",

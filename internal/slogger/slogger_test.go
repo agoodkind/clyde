@@ -67,9 +67,9 @@ func TestSetupWritesConcernLogToHardCodedNestedTree(t *testing.T) {
 		t.Fatalf("read unified log: %v", err)
 	}
 
-	if !strings.Contains(string(unifiedLog), "adapter.models.listed") ||
+	if strings.Contains(string(unifiedLog), "adapter.models.listed") ||
 		!strings.Contains(string(unifiedLog), "unconcerned.event") {
-		t.Fatalf("unified log should keep both events: %s", unifiedLog)
+		t.Fatalf("process log should store only the event without a concern: %s", unifiedLog)
 	}
 }
 
@@ -108,7 +108,6 @@ func TestSetupRoutesExistingEventNamesWhenConcernIsExplicit(t *testing.T) {
 
 func TestConcernLoggerResolvesDefaultAfterSetup(t *testing.T) {
 	root := t.TempDir()
-	unified := filepath.Join(root, "clyde-daemon.jsonl")
 	early := Concern(ConcernMCPServerContext)
 
 	policy := testSetupPolicy(root)
@@ -123,23 +122,10 @@ func TestConcernLoggerResolvesDefaultAfterSetup(t *testing.T) {
 	early.Logger().Info("mcp.context.lazy_logger", "conversation_id", "demo")
 	_ = closer.Close()
 
-	unifiedLog, err := os.ReadFile(unified)
-	if err != nil {
-		t.Fatalf("read unified log: %v", err)
-	}
-
-	if strings.Contains(string(unifiedLog), `"msg":"INFO mcp.context.lazy_logger`) {
-		t.Fatalf("lazy concern logger used bootstrap text logger: %s", unifiedLog)
-	}
-
-	if !strings.Contains(string(unifiedLog), `"msg":"mcp.context.lazy_logger"`) {
-		t.Fatalf("unified log missing lazy logger event: %s", unifiedLog)
-	}
-
 	assertLogContains(
 		t,
 		filepath.Join(root, "logs", "mcp", "server", "context.jsonl"),
-		"mcp.context.lazy_logger",
+		`"msg":"mcp.context.lazy_logger"`,
 	)
 }
 

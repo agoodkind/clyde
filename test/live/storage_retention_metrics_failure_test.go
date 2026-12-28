@@ -25,8 +25,8 @@ func TestLiveRetentionWaitsForMetricsCheckpointRecovery(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	processPath := filepath.Join(stateDirectory, "clyde-daemon.jsonl")
-	waitLiveMetricsCleanupFailures(t, processPath, 2)
+	workerLog := filepath.Join(stateDirectory, "logs", "daemon", "workers.jsonl")
+	waitLiveMetricsCleanupFailures(t, workerLog, 2)
 	for _, path := range paths {
 		retained, err := os.ReadFile(path)
 		if err != nil {
@@ -65,7 +65,7 @@ func waitLiveMetricsCleanupFailures(t *testing.T, path string, minimum int) {
 	deadline := time.Now().Add(liveRetentionTimeout)
 	for {
 		data, err := os.ReadFile(path)
-		if err != nil {
+		if err != nil && !os.IsNotExist(err) {
 			t.Fatal(err)
 		}
 		if strings.Count(string(data), `"msg":"daemon.log_cleanup.failed"`) >= minimum {

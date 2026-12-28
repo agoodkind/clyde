@@ -113,7 +113,7 @@ func writeRetained(path string, records []Record) (failure error) {
 			return
 		}
 
-		slog.Info(
+		slog.Debug(
 			"conversation.retained.written",
 			"concern",
 			"conversation.index",

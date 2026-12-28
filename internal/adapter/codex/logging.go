@@ -118,7 +118,8 @@ func (c FileLogRotationConfig) toGKLog() gklog.RotationConfig {
 
 // logCodexEvent writes the event to both [slog.Default]() (which the
 // daemon configures to fan out to clyde-daemon.jsonl) and the
-// dedicated codex.jsonl sink. The dedicated file is best effort.
+// dedicated codex.jsonl sink. The dedicated file is best effort. Both follow
+// the configured log level.
 func logCodexEvent(ctx context.Context, level slog.Level, event string, attrs []slog.Attr) {
 	logCodexEventWithConcern(ctx, level, event, slogger.ConcernAdapterProviderCodex, attrs)
 }
@@ -130,6 +131,10 @@ func logCodexEventWithConcern(
 	concern string,
 	attrs []slog.Attr,
 ) {
+	if !slog.Default().Enabled(ctx, level) {
+		return
+	}
+
 	enriched := append([]slog.Attr{slog.String("concern", concern)}, attrs...)
 	slog.Default().LogAttrs(ctx, level, event, enriched...)
 	if l := dedicatedCodexLogger(); l != nil {
