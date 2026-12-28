@@ -15,7 +15,9 @@ import (
 	"goodkind.io/clyde/internal/slogger"
 )
 
-const storageRetentionInterval = time.Second
+// storageRetentionInterval limits how often a pass lists every log folder. Logs
+// can exceed their size budget between two passes.
+const storageRetentionInterval = 30 * time.Second
 
 func startStorageRetention(
 	ctx context.Context,
@@ -44,21 +46,31 @@ func runLogRetention(
 	runtime *runtimeServices,
 	metrics *metricsRollupWorker,
 ) {
+	repeatRetention(
+		ctx,
+		func() {
+			if err := retainDaemonLogs(ctx, runtime.currentConfig.Load(), metrics); err != nil &&
+				ctx.Err() == nil {
+				log.WarnContext(
+					ctx,
+					"daemon.log_cleanup.failed",
+					"concern",
+					"daemon.workers",
+					"err",
+					err,
+				)
+			}
+		},
+	)
+}
+
+// repeatRetention runs a pass at once and then at each interval.
+func repeatRetention(ctx context.Context, pass func()) {
 	ticker := time.NewTicker(storageRetentionInterval)
 	defer ticker.Stop()
 
 	for {
-		if err := retainDaemonLogs(ctx, runtime.currentConfig.Load(), metrics); err != nil &&
-			ctx.Err() == nil {
-			log.WarnContext(
-				ctx,
-				"daemon.log_cleanup.failed",
-				"concern",
-				"daemon.workers",
-				"err",
-				err,
-			)
-		}
+		pass()
 
 		select {
 		case <-ctx.Done():
