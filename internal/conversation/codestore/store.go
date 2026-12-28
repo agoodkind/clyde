@@ -432,7 +432,7 @@ func (stored *codeCollection) hit(
 		FileExtension:     "",
 		Metadata:          metadata,
 		SplitPart:         current.splitPart,
-		SplitPartRecorded: current.splitRecorded,
+		SplitPartRecorded: stored.table.splitRecorded(position),
 		Scalars:           stored.cells(position, columns),
 	}, nil
 }
@@ -561,7 +561,7 @@ func (store *Store) QueryRows(
 				RelativePath:      stored.table.path(position),
 				Content:           content,
 				SplitPart:         current.splitPart,
-				SplitPartRecorded: current.splitRecorded,
+				SplitPartRecorded: stored.table.splitRecorded(position),
 				EmbeddingModel:    stored.header.Model,
 				ContentHash:       hex.EncodeToString(sum[:]),
 				Vector:            nil,

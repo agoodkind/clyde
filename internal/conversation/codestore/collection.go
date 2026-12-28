@@ -817,9 +817,9 @@ func (stored *codeCollection) recordOf(position int) rowRecord {
 	record.code = *stored.table.codes.at(position)
 	record.relativePath = stored.table.path(position)
 	record.splitPart = current.splitPart
-	record.splitRecorded = current.splitRecorded
+	record.splitRecorded = stored.table.splitRecorded(position)
 	record.dataOffset = current.dataOffset
-	record.dataLength = current.dataLength
+	record.dataLength = stored.table.dataLength(position)
 
 	record.cells = make([]storedCell, 0, len(stored.table.columns))
 	for column := range stored.table.columns {
@@ -839,7 +839,7 @@ func (stored *codeCollection) recordOf(position int) rowRecord {
 
 func (stored *codeCollection) readBlob(position int) (string, string, error) {
 	current := stored.table.rows.at(position)
-	blob := make([]byte, current.dataLength)
+	blob := make([]byte, stored.table.dataLength(position))
 	if _, err := stored.dataFile.ReadAt(blob, current.dataOffset); err != nil {
 		return "", "", failed("read data of row "+stored.table.id(position), err)
 	}

@@ -5,11 +5,14 @@ import (
 	"math/rand/v2"
 	"strings"
 	"testing"
+	"unsafe"
 )
 
 type expectedRow struct {
 	path   string
 	offset int64
+	length int64
+	split  bool
 	cells  [2]uint32
 }
 
@@ -19,6 +22,7 @@ func TestRowTableMatchesMap(t *testing.T) {
 	t.Parallel()
 
 	source := rand.New(rand.NewPCG(1, 2))
+	lengths := []int64{0, 1, 500, 1<<31 - 2, 1<<31 - 1, 1 << 31, 1<<31 + 1, 1 << 40}
 	table := newRowTable(2)
 	expected := map[string]expectedRow{}
 
@@ -34,11 +38,15 @@ func TestRowTableMatchesMap(t *testing.T) {
 		content := expectedRow{
 			path:   fmt.Sprintf("folder/%d", source.IntN(1000)),
 			offset: int64(step),
+			length: lengths[source.IntN(len(lengths))],
+			split:  source.IntN(2) == 0,
 			cells:  [2]uint32{source.Uint32(), source.Uint32()},
 		}
 		record := emptyRecord(recordUpsert, id)
 		record.relativePath = content.path
 		record.dataOffset = content.offset
+		record.dataLength = content.length
+		record.splitRecorded = content.split
 		record.code[0] = uint64(step)
 
 		_, existed := expected[id]
@@ -64,11 +72,73 @@ func TestRowTableMatchesMap(t *testing.T) {
 		got := expectedRow{
 			path:   table.path(position),
 			offset: table.rows.at(position).dataOffset,
+			length: table.dataLength(position),
+			split:  table.splitRecorded(position),
 			cells:  [2]uint32{table.cell(position, 0), table.cell(position, 1)},
 		}
 		if got != want || table.id(position) != id || table.cell(position, 2) != 0 ||
 			table.codes.at(position)[0] != uint64(want.offset) {
 			t.Fatalf("row %s = %+v, want %+v", id, got, want)
+		}
+	}
+}
+
+// TestRowTableKeepsDataLengths replaces, moves, and removes rows with lengths
+// at the limit of the row field.
+func TestRowTableKeepsDataLengths(t *testing.T) {
+	t.Parallel()
+
+	if size := unsafe.Sizeof(row{}); size != 24 {
+		t.Errorf("a row uses %d bytes, want 24", size)
+	}
+
+	lengths := []int64{0, 1<<31 - 1, 1 << 31, 1 << 40}
+	table := newRowTable(0)
+	put := func(id string, length int64, split bool) {
+		t.Helper()
+
+		record := emptyRecord(recordUpsert, id)
+		record.dataLength = length
+		record.splitRecorded = split
+
+		if _, err := table.put(record, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	require := func(id string, length int64, split bool) {
+		t.Helper()
+
+		position, found := table.find(id)
+		if !found || table.dataLength(position) != length ||
+			table.splitRecorded(position) != split {
+			t.Errorf("row %s does not have length %d and split %v", id, length, split)
+		}
+	}
+
+	for _, first := range lengths {
+		for _, second := range lengths {
+			for _, split := range []bool{false, true} {
+				put("moved", second, split)
+				put("removed", first, !split)
+				require("removed", first, !split)
+				put("removed", second, split)
+				require("removed", second, split)
+				put("last", first, split)
+				table.remove("removed")
+				require("last", first, split)
+				require("moved", second, split)
+				table.remove("moved")
+				require("last", first, split)
+				table.remove("last")
+
+				if table.count() != 0 || len(table.longLengths) != 0 {
+					t.Fatalf(
+						"the table keeps %d rows and %d long lengths",
+						table.count(),
+						len(table.longLengths),
+					)
+				}
+			}
 		}
 	}
 }
