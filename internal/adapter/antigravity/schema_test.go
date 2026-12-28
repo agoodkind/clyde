@@ -149,3 +149,57 @@ func TestConvertJSONSchemaToOpenAPIMultiTypeAndFieldSanitization(t *testing.T) {
 		t.Fatalf("mismatched = %+v, want OBJECT with incompatible fields stripped", mismatched)
 	}
 }
+
+func TestConvertJSONSchemaToOpenAPIArrayItemsNormalization(t *testing.T) {
+	t.Parallel()
+
+	input := json.RawMessage(
+		`{
+		"type": "object",
+		"properties": {
+			"tuple": {"type": "array", "items": [{"type": "string"}, {"type": "integer"}]},
+			"single_tuple": {"type": "array", "items": [{"type": "boolean"}]},
+			"untyped_array": {"type": "array"},
+			"union_array": {"type": ["object", "array"]}
+		}
+	}`,
+	)
+
+	gotRaw := convertJSONSchemaToOpenAPI(input)
+	if len(gotRaw) == 0 {
+		t.Fatalf("convertJSONSchemaToOpenAPI returned empty output")
+	}
+
+	var got openAPISchemaNode
+	if err := json.Unmarshal(gotRaw, &got); err != nil {
+		t.Fatalf("unmarshal OpenAPI schema: %v", err)
+	}
+
+	tuple := got.Properties["tuple"]
+	if tuple == nil || tuple.Type != openAPITypeArray || tuple.Items == nil ||
+		len(tuple.Items.AnyOf) != 2 ||
+		tuple.Items.AnyOf[0].Type != openAPITypeString ||
+		tuple.Items.AnyOf[1].Type != openAPITypeInteger {
+		t.Fatalf("tuple = %+v, want ARRAY with anyOf [STRING, INTEGER] items", tuple)
+	}
+
+	singleTuple := got.Properties["single_tuple"]
+	if singleTuple == nil || singleTuple.Type != openAPITypeArray || singleTuple.Items == nil ||
+		singleTuple.Items.Type != openAPITypeBoolean {
+		t.Fatalf("single_tuple = %+v, want ARRAY with BOOLEAN items", singleTuple)
+	}
+
+	untyped := got.Properties["untyped_array"]
+	if untyped == nil || untyped.Type != openAPITypeArray || untyped.Items == nil ||
+		untyped.Items.Type != openAPITypeString {
+		t.Fatalf("untyped_array = %+v, want ARRAY with fallback STRING items", untyped)
+	}
+
+	unionArray := got.Properties["union_array"]
+	if unionArray == nil || len(unionArray.AnyOf) != 2 ||
+		unionArray.AnyOf[1].Type != openAPITypeArray ||
+		unionArray.AnyOf[1].Items == nil ||
+		unionArray.AnyOf[1].Items.Type != openAPITypeString {
+		t.Fatalf("union_array = %+v, want ARRAY branch with fallback STRING items", unionArray)
+	}
+}

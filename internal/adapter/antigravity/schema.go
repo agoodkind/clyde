@@ -100,7 +100,7 @@ func parseOpenAPISchemaNode(raw json.RawMessage) *openAPISchemaNode {
 		}
 	}
 
-	parsedItems := parseOpenAPISchemaNode(src.Items)
+	parsedItems := parseOpenAPISchemaItems(src.Items)
 	variants := src.AnyOf
 	if len(variants) == 0 {
 		variants = src.OneOf
@@ -182,7 +182,7 @@ func buildTypedSchemaBranch(
 		branch.Properties = props
 		branch.Required = filterSchemaRequired(src.Required, props)
 	case openAPITypeArray:
-		branch.Items = items
+		branch.Items = ensureArrayItems(items)
 		branch.MinItems = src.MinItems
 		branch.MaxItems = src.MaxItems
 	case openAPITypeString:
@@ -205,6 +205,8 @@ func sanitizeOpenAPISchemaNode(node *openAPISchemaNode) {
 		node.Items = nil
 		node.MinItems = nil
 		node.MaxItems = nil
+	} else {
+		node.Items = ensureArrayItems(node.Items)
 	}
 
 	if node.Type != openAPITypeObject {
@@ -229,6 +231,68 @@ func sanitizeOpenAPISchemaNode(node *openAPISchemaNode) {
 		node.Minimum = nil
 		node.Maximum = nil
 	}
+}
+
+func ensureArrayItems(items *openAPISchemaNode) *openAPISchemaNode {
+	if items != nil {
+		return items
+	}
+
+	var fallback openAPISchemaNode
+	fallback.Type = openAPITypeString
+
+	return &fallback
+}
+
+func parseOpenAPISchemaItems(raw json.RawMessage) *openAPISchemaNode {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 {
+		return nil
+	}
+
+	if trimmed[0] == '{' {
+		return parseOpenAPISchemaNode(trimmed)
+	}
+
+	if trimmed[0] != '[' {
+		return nil
+	}
+
+	var tuple []json.RawMessage
+	if err := json.Unmarshal(trimmed, &tuple); err != nil {
+		return nil
+	}
+
+	elements := make([]*openAPISchemaNode, 0, len(tuple))
+	sawNull := false
+
+	for _, entry := range tuple {
+		if isNullSchemaVariant(entry) {
+			sawNull = true
+
+			continue
+		}
+
+		if converted := parseOpenAPISchemaNode(entry); converted != nil {
+			elements = append(elements, converted)
+		}
+	}
+
+	if len(elements) == 0 {
+		return nil
+	}
+
+	if len(elements) == 1 {
+		elements[0].Nullable = elements[0].Nullable || sawNull
+
+		return elements[0]
+	}
+
+	var out openAPISchemaNode
+	out.Nullable = sawNull
+	out.AnyOf = elements
+
+	return &out
 }
 
 func filterSchemaRequired(
