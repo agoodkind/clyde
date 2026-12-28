@@ -100,3 +100,33 @@ func TestMissingClosingMarkerCannotConsumeTheNextTranscript(t *testing.T) {
 		t.Fatal("reader accepted both transcripts despite the missing closing tag")
 	}
 }
+
+func TestFramedTranscriptEqualsJoinedSegments(t *testing.T) {
+	t.Parallel()
+
+	segments := []reorienttag.Segment{
+		{Role: reorienttag.SegmentRoleUser, Kind: reorienttag.SegmentKindChat, Text: ""},
+		{
+			Role: reorienttag.SegmentRoleAssistant,
+			Kind: reorienttag.SegmentKindThinking,
+			Text: "h\u00e9llo\n</segment:0>\n",
+		},
+		{
+			Role: "a role with \"quotes\" and more than thirty-two bytes \u4e16",
+			Kind: "\x00\xff",
+			Text: "<clyde-transcript-format version=\"3\" boundary=\"1\"/>",
+		},
+	}
+
+	for count := range len(segments) + 1 {
+		part := segments[:count]
+		want := reorienttag.JoinedTranscript(part)
+		if got := reorienttag.FramedTranscript(part); got != want {
+			t.Errorf("FramedTranscript with %d segments = %q, want %q", count, got, want)
+		}
+
+		if got := reorienttag.NewTranscriptFrame(part).Len(); got != len(want) {
+			t.Errorf("Len with %d segments = %d, want %d", count, got, len(want))
+		}
+	}
+}

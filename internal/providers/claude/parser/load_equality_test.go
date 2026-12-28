@@ -433,3 +433,43 @@ func BenchmarkParseLine(b *testing.B) {
 		)
 	}
 }
+
+// BenchmarkStripSummaryText strips one summary that contains a long framed
+// transcript.
+func BenchmarkStripSummaryText(b *testing.B) {
+	const segmentCount = 200
+
+	segments := make([]reorienttag.Segment, segmentCount)
+	for index := range segments {
+		segments[index] = reorienttag.Segment{
+			Role: reorienttag.SegmentRoleAssistant,
+			Kind: reorienttag.SegmentKindChat,
+			Text: strings.Repeat("retained words ", 100),
+		}
+	}
+
+	text := "before\n\n" + reorienttag.FramedTranscript(segments) + "\n\nafter"
+
+	var opts parseOptions
+
+	b.Run(
+		"before",
+		func(b *testing.B) {
+			b.ReportAllocs()
+
+			for b.Loop() {
+				referenceStripSummaryText(text, opts)
+			}
+		},
+	)
+	b.Run(
+		"after",
+		func(b *testing.B) {
+			b.ReportAllocs()
+
+			for b.Loop() {
+				stripSummaryText(text, opts)
+			}
+		},
+	)
+}

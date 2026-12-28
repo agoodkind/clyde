@@ -401,24 +401,75 @@ func stripSummaryText(text string, opts parseOptions) string {
 		return stripUserText(text, opts)
 	}
 
-	pieces := make([]string, 0, 2*len(spans)+1)
+	pieces := make([]summaryPiece, 0, 2*len(spans)+1)
 	previousEnd := 0
 
 	for _, span := range spans {
-		pieces = appendSummaryPiece(
+		pieces = append(
 			pieces,
-			strings.TrimSpace(stripUserText(text[previousEnd:span.Start], opts)),
-		)
-		pieces = appendSummaryPiece(
-			pieces,
-			reorienttag.FramedTranscript(stripSummarySegments(span.Segments, opts)),
+			prosePiece(text[previousEnd:span.Start], opts),
+			summaryPiece{
+				prose: "",
+				frame: reorienttag.NewTranscriptFrame(stripSummarySegments(span.Segments, opts)),
+			},
 		)
 		previousEnd = span.End
 	}
 
-	pieces = appendSummaryPiece(pieces, strings.TrimSpace(stripUserText(text[previousEnd:], opts)))
+	pieces = append(pieces, prosePiece(text[previousEnd:], opts))
 
-	return strings.Join(pieces, summaryPieceSeparator)
+	return joinSummaryPieces(pieces)
+}
+
+// summaryPiece stores either stripped prose or one framed transcript.
+type summaryPiece struct {
+	prose string
+	frame reorienttag.TranscriptFrame
+}
+
+func prosePiece(text string, opts parseOptions) summaryPiece {
+	var piece summaryPiece
+
+	piece.prose = strings.TrimSpace(stripUserText(text, opts))
+
+	return piece
+}
+
+func (piece summaryPiece) length() int {
+	return len(piece.prose) + piece.frame.Len()
+}
+
+// joinSummaryPieces writes every piece that is not empty into one string with
+// a blank line between two pieces.
+func joinSummaryPieces(pieces []summaryPiece) string {
+	total := 0
+
+	for _, piece := range pieces {
+		length := piece.length()
+		if length > 0 && total > 0 {
+			total += len(summaryPieceSeparator)
+		}
+
+		total += length
+	}
+
+	var builder strings.Builder
+	builder.Grow(total)
+
+	for _, piece := range pieces {
+		if piece.length() == 0 {
+			continue
+		}
+
+		if builder.Len() > 0 {
+			builder.WriteString(summaryPieceSeparator)
+		}
+
+		builder.WriteString(piece.prose)
+		piece.frame.Write(&builder)
+	}
+
+	return builder.String()
 }
 
 // stripSummarySegments applies ordinary user message rules to remove hook text
@@ -439,14 +490,6 @@ func stripSummarySegments(segments []reorienttag.Segment, opts parseOptions) []r
 	}
 
 	return kept
-}
-
-func appendSummaryPiece(pieces []string, piece string) []string {
-	if piece == "" {
-		return pieces
-	}
-
-	return append(pieces, piece)
 }
 
 func parseSystemEntry(entry *TranscriptEntry) (transcript.Message, bool) {

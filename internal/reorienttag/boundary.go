@@ -11,6 +11,8 @@ import (
 const (
 	formatV3Prefix    = "<clyde-transcript-format version=\"3\" boundary="
 	boundaryTagPrefix = "</segment:"
+	// quoteBufferBytes is the stack space for one quoted role or kind.
+	quoteBufferBytes = 32
 )
 
 const boundaryPattern = boundaryTagPrefix + `[0-9]+>|` + formatV3Prefix + `"[0-9]+"/>`
@@ -66,9 +68,13 @@ func (boundary Boundary) Header() string {
 //	hello
 //	</segment:0>
 func (boundary Boundary) EncodeSegment(segment Segment) string {
-	return segmentRolePrefix + strconv.Quote(string(segment.Role)) +
-		segmentKindPrefix + strconv.Quote(string(segment.Kind)) + segmentHeaderEnd +
-		segment.Text + boundary.footer()
+	footer := boundary.footer()
+
+	var builder strings.Builder
+	builder.Grow(segmentLength(segment, footer))
+	writeSegment(&builder, segment, footer)
+
+	return builder.String()
 }
 
 // EncodeTranscript writes the format header and segments.
@@ -78,46 +84,171 @@ func (boundary Boundary) EncodeSegment(segment Segment) string {
 //	body := boundary.EncodeTranscript(retained)
 //	fmt.Println(strings.HasPrefix(body, boundary.Header())) // true
 func (boundary Boundary) EncodeTranscript(segments []Segment) string {
-	return encodeTranscript(segments, boundary.Header(), boundary.EncodeSegment)
+	body := boundary.newTranscriptBody(segments)
+
+	var builder strings.Builder
+	builder.Grow(body.length())
+	body.write(&builder)
+
+	return builder.String()
 }
 
 func (boundary Boundary) footer() string {
 	return "\n" + boundaryTagPrefix + strconv.Itoa(int(boundary)) + ">"
 }
 
-// EncodeTranscript selects a boundary and encodes the transcript body.
-//
-// Use it when the complete set of segments is available before encoding.
-//
-//	body := EncodeTranscript(segments)
-//	fmt.Println(len(body) > 0) // true
-func EncodeTranscript(segments []Segment) string {
+// transcriptBody stores the parts of an encoded transcript body.
+type transcriptBody struct {
+	header   string
+	footer   string
+	segments []Segment
+}
+
+func (boundary Boundary) newTranscriptBody(segments []Segment) transcriptBody {
+	return transcriptBody{
+		header:   boundary.Header(),
+		footer:   boundary.footer(),
+		segments: segments,
+	}
+}
+
+// length returns the number of bytes that write adds.
+func (body transcriptBody) length() int {
+	if len(body.segments) == 0 {
+		return 0
+	}
+
+	total := len(body.header) + len("\n") + (len(body.segments)-1)*len(segmentSeparator)
+	for _, segment := range body.segments {
+		total += segmentLength(segment, body.footer)
+	}
+
+	return total
+}
+
+func (body transcriptBody) write(builder *strings.Builder) {
+	if len(body.segments) == 0 {
+		return
+	}
+
+	builder.WriteString(body.header)
+	builder.WriteByte('\n')
+
+	for index, segment := range body.segments {
+		if index > 0 {
+			builder.WriteString(segmentSeparator)
+		}
+
+		writeSegment(builder, segment, body.footer)
+	}
+}
+
+func segmentLength(segment Segment, footer string) int {
+	return len(segmentRolePrefix) + quotedLength(string(segment.Role)) +
+		len(segmentKindPrefix) + quotedLength(string(segment.Kind)) +
+		len(segmentHeaderEnd) + len(segment.Text) + len(footer)
+}
+
+func writeSegment(builder *strings.Builder, segment Segment, footer string) {
+	builder.WriteString(segmentRolePrefix)
+	writeQuoted(builder, string(segment.Role))
+	builder.WriteString(segmentKindPrefix)
+	writeQuoted(builder, string(segment.Kind))
+	builder.WriteString(segmentHeaderEnd)
+	builder.WriteString(segment.Text)
+	builder.WriteString(footer)
+}
+
+func quotedLength(value string) int {
+	var buffer [quoteBufferBytes]byte
+
+	return len(strconv.AppendQuote(buffer[:0], value))
+}
+
+func writeQuoted(builder *strings.Builder, value string) {
+	var buffer [quoteBufferBytes]byte
+
+	builder.Write(strconv.AppendQuote(buffer[:0], value))
+}
+
+func selectSegmentBoundary(segments []Segment) Boundary {
 	texts := make([]string, len(segments))
 	for index, segment := range segments {
 		texts[index] = segment.Text
 	}
 
-	return SelectBoundary(texts).EncodeTranscript(segments)
+	return SelectBoundary(texts)
 }
 
-func encodeTranscript(segments []Segment, header string, encode func(Segment) string) string {
-	if len(segments) == 0 {
-		return ""
+// TranscriptFrame is a transcript that is ready to write between its tags.
+//
+// A caller adds the lengths of several frames, grows one builder, and writes
+// each frame into it. A frame without segments writes no bytes.
+type TranscriptFrame struct {
+	body transcriptBody
+}
+
+// NewTranscriptFrame selects a boundary for the segments.
+//
+// The frame refers to segments until the last write. The caller must not
+// change them before that write.
+//
+// Example segments:
+//
+//	[]Segment{{Role: "user", Kind: "chat", Text: "hello"}}
+//
+// Bytes that Write adds:
+//
+//	<pre-compaction-transcript>
+//	<clyde-transcript-format version="3" boundary="0"/>
+//	<segment role="user" kind="chat">
+//	hello
+//	</segment:0>
+//	</pre-compaction-transcript>
+func NewTranscriptFrame(segments []Segment) TranscriptFrame {
+	return TranscriptFrame{body: selectSegmentBoundary(segments).newTranscriptBody(segments)}
+}
+
+// Len returns the exact number of bytes that Write adds.
+//
+// The result is 0 for a frame without segments. Otherwise it includes the tags
+// and the line ends beside them.
+//
+// Example result for one user chat segment with the text "hello":
+//
+//	161
+func (frame TranscriptFrame) Len() int {
+	length := frame.body.length()
+	if length == 0 {
+		return 0
 	}
 
-	var builder strings.Builder
-	builder.WriteString(header)
+	return len(PreCompactionTranscriptOpen) + len("\n") + length + len("\n") +
+		len(PreCompactionTranscriptClose)
+}
+
+// Write adds the wrapped transcript to builder.
+//
+// It does not allocate when the builder has Len free bytes.
+//
+// Example bytes for one user chat segment with the text "hello":
+//
+//	<pre-compaction-transcript>
+//	<clyde-transcript-format version="3" boundary="0"/>
+//	<segment role="user" kind="chat">
+//	hello
+//	</segment:0>
+//	</pre-compaction-transcript>
+func (frame TranscriptFrame) Write(builder *strings.Builder) {
+	if len(frame.body.segments) == 0 {
+		return
+	}
+
+	builder.WriteString(PreCompactionTranscriptOpen)
 	builder.WriteByte('\n')
-
-	for index, segment := range segments {
-		if index > 0 {
-			builder.WriteString(segmentSeparator)
-		}
-
-		builder.WriteString(encode(segment))
-	}
-
-	return builder.String()
+	frame.body.write(builder)
+	builder.WriteByte('\n')
+	builder.WriteString(PreCompactionTranscriptClose)
 }
 
 // FramedTranscript wraps the encoded segments in transcript tags.
@@ -127,15 +258,13 @@ func encodeTranscript(segments []Segment, header string, encode func(Segment) st
 //	framed := FramedTranscript(segments)
 //	fmt.Println(strings.HasPrefix(framed, PreCompactionTranscriptOpen)) // true
 func FramedTranscript(segments []Segment) string {
-	return wrapTranscript(EncodeTranscript(segments))
-}
+	frame := NewTranscriptFrame(segments)
 
-func wrapTranscript(body string) string {
-	if body == "" {
-		return ""
-	}
+	var builder strings.Builder
+	builder.Grow(frame.Len())
+	frame.Write(&builder)
 
-	return PreCompactionTranscriptOpen + "\n" + body + "\n" + PreCompactionTranscriptClose
+	return builder.String()
 }
 
 func parseBoundary(text string, position int) (Boundary, int, bool) {
