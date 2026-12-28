@@ -586,7 +586,6 @@ func (item ResponsesInputMessage) HasDiscoveredTools() bool {
 const (
 	assistantRole = "assistant"
 	toolRole      = "tool"
-	userRole      = "user"
 )
 
 type customToolInputPayload struct {
@@ -712,7 +711,7 @@ func (item ResponsesInputMessage) ToolMessage() (ChatMessage, bool, error) {
 		// without a preceding tool call in this conversation. Convert them to
 		// user messages so providers do not reject an unmatched tool result.
 		if strings.TrimSpace(item.CallID) == "" {
-			message.Role = userRole
+			message.Role = string(adaptercontent.RoleUser)
 		} else {
 			message.Role = toolRole
 			message.ToolCallID = item.CallID

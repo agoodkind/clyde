@@ -430,30 +430,33 @@ func TestResponsesCallLessToolOutputMapsToUserMessage(t *testing.T) {
 	}
 
 	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
+		t.Run(
+			tc.name,
+			func(t *testing.T) {
+				t.Parallel()
 
-			var item ResponsesInputMessage
-			if err := json.Unmarshal([]byte(tc.raw), &item); err != nil {
-				t.Fatalf("unmarshal input: %v", err)
-			}
+				var item ResponsesInputMessage
+				if err := json.Unmarshal([]byte(tc.raw), &item); err != nil {
+					t.Fatalf("unmarshal input: %v", err)
+				}
 
-			msg, ok, err := item.ToolMessage()
-			if err != nil || !ok {
-				t.Fatalf("ToolMessage() = (%+v, %v, %v), want ok with nil error", msg, ok, err)
-			}
+				msg, ok, err := item.ToolMessage()
+				if err != nil || !ok {
+					t.Fatalf("ToolMessage() = (%+v, %v, %v), want ok with nil error", msg, ok, err)
+				}
 
-			if msg.Role != "user" {
-				t.Fatalf("Role = %q, want %q", msg.Role, "user")
-			}
+				if msg.Role != "user" {
+					t.Fatalf("Role = %q, want %q", msg.Role, "user")
+				}
 
-			if msg.ToolCallID != "" {
-				t.Fatalf("ToolCallID = %q, want empty", msg.ToolCallID)
-			}
+				if msg.ToolCallID != "" {
+					t.Fatalf("ToolCallID = %q, want empty", msg.ToolCallID)
+				}
 
-			if got := FlattenContent(msg.Content); got != delegation {
-				t.Fatalf("Content = %q, want %q", got, delegation)
-			}
-		})
+				if got := FlattenContent(msg.Content); got != delegation {
+					t.Fatalf("Content = %q, want %q", got, delegation)
+				}
+			},
+		)
 	}
 }
