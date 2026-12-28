@@ -9,6 +9,7 @@ import (
 
 // GenerateContentRequest contains the Gemini input and generation options.
 type GenerateContentRequest struct {
+	reports           []reportPosition
 	SystemInstruction *content         `json:"systemInstruction,omitempty"`
 	Contents          []content        `json:"contents"`
 	Tools             []tool           `json:"tools,omitempty"`
@@ -42,6 +43,7 @@ type CodeAssistLabels struct {
 	CascadeID              string `json:"cascade_id,omitempty"`
 	RootCascadeID          string `json:"root_cascade_id,omitempty"`
 	ParentCascadeID        string `json:"parent_cascade_id,omitempty"`
+	InboundEdges           string `json:"inbound_edges,omitempty"`
 	SubagentType           string `json:"subagent_type,omitempty"`
 	TrajectoryID           string `json:"trajectory_id,omitempty"`
 	LastExecutionID        string `json:"last_execution_id,omitempty"`

@@ -17,6 +17,54 @@ var loadWithToolsSQL string
 //go:embed sql/find_tool.sql
 var findToolSQL string
 
+//go:embed sql/unique_replies.sql
+var uniqueRepliesSQL string
+
+// UniqueReplyIDs finds scopes with exactly one recorded reply.
+//
+// A single query checks all the requested scopes in one snapshot.
+// Missing and ambiguous scopes do not appear in the result.
+//
+// Results:
+//   - Each key identifies a scope and its value identifies a reply.
+func (store Store) UniqueReplyIDs(ctx context.Context, scopes []string) (map[string]string, error) {
+	database, err := store.openExisting(ctx)
+	if err != nil || database == nil {
+		return nil, err
+	}
+
+	defer func() { _ = database.Close() }()
+
+	keys, err := json.Marshal(scopes)
+	if err != nil {
+		return nil, storeError(ctx, "encode reply scopes", err)
+	}
+
+	rows, err := database.QueryContext(ctx, uniqueRepliesSQL, string(keys))
+	if err != nil {
+		return nil, storeError(ctx, "find unique replies", err)
+	}
+
+	defer func() { _ = rows.Close() }()
+
+	replies := make(map[string]string)
+
+	for rows.Next() {
+		var scope, id string
+		if err := rows.Scan(&scope, &id); err != nil {
+			return nil, storeError(ctx, "read reply identity", err)
+		}
+
+		replies[scope] = id
+	}
+
+	if err := rows.Err(); err != nil {
+		return nil, storeError(ctx, "iterate reply identities", err)
+	}
+
+	return replies, nil
+}
+
 // Load reads a reply without creating the database.
 //
 // A missing database or an unknown reference returns found=false.

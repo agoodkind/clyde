@@ -170,6 +170,7 @@ func (s *Server) registerAntigravityProvider(ctx context.Context) error {
 			Now:        nil,
 		},
 		antigravity.WithCaptureStore(s.deps.CaptureStore),
+		antigravity.WithReplies(s.deps.ReplyStore),
 		antigravity.WithKeepAlives(s.cliGroup),
 	)
 	if err != nil {

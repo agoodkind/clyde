@@ -68,8 +68,18 @@ func TestSubagentNotifications(t *testing.T) {
 	)
 
 	want := map[int]ingresscontract.AgentNotification{
-		4: {AgentID: secondAgent, Status: "errored", Message: "rate limited"},
-		6: {AgentID: firstAgent, Status: "completed", Message: "first\nsecond"},
+		4: {
+			SourceConversation: ingresscontract.ResponsesThreadKey(secondAgent),
+			AgentID:            secondAgent,
+			Status:             "errored",
+			Message:            "rate limited",
+		},
+		6: {
+			SourceConversation: ingresscontract.ResponsesThreadKey(firstAgent),
+			AgentID:            firstAgent,
+			Status:             "completed",
+			Message:            "first\nsecond",
+		},
 	}
 	if got := subagentNotifications(history); !maps.Equal(got, want) {
 		t.Fatalf("reports = %#v, want %#v", got, want)

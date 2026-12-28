@@ -144,6 +144,7 @@ func (client *Client) Stream(
 }
 
 type preparedStream struct {
+	recordReply func(context.Context, string)
 	body        []byte
 	captureBody []byte
 	headers     http.Header
@@ -194,6 +195,7 @@ func prepareStream(
 	}
 
 	return &preparedStream{
+		recordReply: nil,
 		body:        wireBody,
 		captureBody: rawBody,
 		headers:     outbound,

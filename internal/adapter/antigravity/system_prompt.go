@@ -83,6 +83,23 @@ func isSystemMessageContent(entry content) bool {
 	return false
 }
 
+type reportPosition struct {
+	index  int
+	report ingresscontract.AgentNotification
+}
+
+// Record the destination after grouping parallel calls and their results.
+func (body *GenerateContentRequest) appendAgentMessage(report ingresscontract.AgentNotification) {
+	if report.Status == ingresscontract.AgentCompleted && report.Message != "" {
+		body.reports = append(
+			body.reports,
+			reportPosition{index: len(body.Contents), report: report},
+		)
+	}
+
+	body.Contents = append(body.Contents, agentMessage(report))
+}
+
 // Keep the report in chronological order without changing a tool's output.
 func agentMessage(report ingresscontract.AgentNotification) content {
 	message := "[Message] sender=" + report.AgentID + " status=" + string(report.Status) +

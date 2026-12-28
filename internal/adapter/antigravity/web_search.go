@@ -436,6 +436,7 @@ func (p *Provider) executeGoogleSearchSubrequest(
 	prompt := buildGoogleSearchPrompt(args, webSearch)
 	maxOut := webSearchMaxOutputTokens
 	subBody := GenerateContentRequest{
+		reports:           nil,
 		SystemInstruction: nil,
 		Contents: []content{
 			{

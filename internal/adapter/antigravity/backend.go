@@ -17,6 +17,7 @@ import (
 	"goodkind.io/clyde/internal/adapter/openai"
 	"goodkind.io/clyde/internal/adapter/provider"
 	"goodkind.io/clyde/internal/adapter/quota"
+	"goodkind.io/clyde/internal/adapter/replay"
 	"goodkind.io/clyde/internal/adapter/resolver"
 	"goodkind.io/clyde/internal/adapter/retry"
 	"goodkind.io/clyde/internal/authprofile"
@@ -57,6 +58,7 @@ var defaultStreamRetryPolicy = retry.Policy{
 
 // Provider executes Gemini requests and translates the upstream response.
 type Provider struct {
+	replies            replay.Store
 	auth               provider.AuthLookup
 	client             *Client
 	projects           *ProjectManager
@@ -80,6 +82,7 @@ var _ provider.Provider = (*Provider)(nil)
 
 // ProviderOption configures an optional Antigravity dependency.
 type ProviderOption struct {
+	replies replay.Store
 	capture *capture.Store
 	group   *livetrack.Group
 }
@@ -91,7 +94,7 @@ type ProviderOption struct {
 // Results:
 //   - option: attaches the capture store to the Antigravity HTTP client.
 func WithCaptureStore(store *capture.Store) ProviderOption {
-	return ProviderOption{capture: store, group: nil}
+	return ProviderOption{capture: store, group: nil, replies: replay.Store{Path: ""}}
 }
 
 // WithKeepAlives binds prompt cache timers to the adapter lifecycle.
@@ -101,7 +104,17 @@ func WithCaptureStore(store *capture.Store) ProviderOption {
 // Results:
 //   - option: enables provider-controlled keepalives until shutdown.
 func WithKeepAlives(group *livetrack.Group) ProviderOption {
-	return ProviderOption{capture: nil, group: group}
+	return ProviderOption{capture: nil, group: group, replies: replay.Store{Path: ""}}
+}
+
+// WithReplies enables lookup of the step that produced a child reply.
+//
+// The adapter shares its existing replay database across daemon generations.
+//
+// Results:
+//   - A provider option selects the supplied store.
+func WithReplies(store replay.Store) ProviderOption {
+	return ProviderOption{capture: nil, group: nil, replies: store}
 }
 
 // NewProvider constructs the Antigravity adapter backend.
@@ -120,8 +133,13 @@ func NewProvider(deps provider.Deps, options ...ProviderOption) (*Provider, erro
 	settings := deps.Config.Antigravity
 	var captureStore *capture.Store
 	var keepAlives *keepAliveManager
+	var replies replay.Store
 
 	for _, option := range options {
+		if option.replies.Path != "" {
+			replies = option.replies
+		}
+
 		if option.capture != nil {
 			captureStore = option.capture
 		}
@@ -163,6 +181,7 @@ func NewProvider(deps provider.Deps, options ...ProviderOption) (*Provider, erro
 	}
 
 	instance := &Provider{
+		replies:           replies,
 		auth:              deps.Auth,
 		client:            client,
 		projects:          nil,
@@ -668,6 +687,7 @@ func buildLabelsFromIdentity(
 		CascadeID:              "",
 		RootCascadeID:          "",
 		ParentCascadeID:        "",
+		InboundEdges:           "",
 		SubagentType:           "",
 		TrajectoryID:           "",
 		LastExecutionID:        "",

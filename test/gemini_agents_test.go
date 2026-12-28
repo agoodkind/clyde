@@ -220,6 +220,16 @@ func TestResponsesAgentConversations(t *testing.T) {
 				child := send(first, "root", prompt)
 				sibling := send(second, "root", prompt)
 				nested := send("nested", first, prompt)
+				matched := send("root", "", strings.Replace(history, "verified", "ok", 1))
+				wantEdge := "3=" + child.Labels.CascadeID + "@" + child.Labels.LastStepIndex + "|" + root.Labels.CascadeID
+				if matched.Labels.InboundEdges != wantEdge || root.Labels.InboundEdges != "" {
+					t.Fatalf(
+						"report links = %q, unmatched = %q, want %q only for the matching reply",
+						matched.Labels.InboundEdges,
+						root.Labels.InboundEdges,
+						wantEdge,
+					)
+				}
 				if root.Labels.ParentCascadeID != "" || root.Labels.SubagentType != "" || root.Labels.RootCascadeID != root.Labels.CascadeID {
 					t.Fatal("unexpected root labels")
 				}
