@@ -1,6 +1,7 @@
 package cursorstore
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"errors"
@@ -531,7 +532,9 @@ func readKVRowsInKeyRange(
 		bounds,
 		valueSubstring,
 		func(row KVRow) error {
+			row.Value = bytes.Clone(row.Value)
 			out = append(out, row)
+
 			return nil
 		},
 	)
@@ -546,6 +549,9 @@ func readKVRowsInKeyRange(
 // caller that only needs a projection of each value never holds the whole range
 // in memory. Cursor's bubble payloads carry large attached context, and one
 // chat's range can be tens of megabytes.
+//
+// The row value is valid only until visit returns. A visit that keeps the value
+// must clone it.
 func forEachKVRowInKeyRange(
 	ctx context.Context,
 	db *sql.DB,
@@ -590,9 +596,11 @@ func forEachKVRowInKeyRange(
 
 	defer func() { _ = rows.Close() }()
 
+	var value sql.RawBytes
+
 	for rows.Next() {
 		var row KVRow
-		if err := rows.Scan(&row.RowID, &row.Key, &row.Value); err != nil {
+		if err := rows.Scan(&row.RowID, &row.Key, &value); err != nil {
 			logger := discoveryReadLogger(ctx)
 			logger.WarnContext(
 				ctx,
@@ -615,6 +623,7 @@ func forEachKVRowInKeyRange(
 			)
 		}
 
+		row.Value = value
 		if err := visit(row); err != nil {
 			return err
 		}
@@ -649,9 +658,11 @@ func forEachKVRowInKeyRange(
 // selectRowsInKeyRangeQuery builds the range query. Placeholders bind the range
 // bounds and the substring in that order, and the table name is a validated
 // constant from [KVTableName] rather than caller text. The rowid comes along
-// because it is the only record of write order these tables keep.
+// because it is the only record of write order these tables keep. The driver
+// returns a TEXT value as a string, and Scan copies that string. The cast to BLOB
+// makes the driver return bytes, and [sql.RawBytes] reads them without a copy.
 func selectRowsInKeyRangeQuery(sqlTableName string, bounds keyRange, valueSubstring string) string {
-	return "SELECT rowid, key, value FROM " + sqlTableName +
+	return "SELECT rowid, key, CAST(value AS BLOB) FROM " + sqlTableName +
 		keyRangePredicate(bounds, valueSubstring) + " ORDER BY key"
 }
 
