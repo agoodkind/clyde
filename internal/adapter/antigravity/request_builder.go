@@ -385,7 +385,12 @@ func mapToolMessage(
 	parts, kind := openai.NormalizeContent(message.Content)
 	if kind != openai.ContentKindParts {
 		output := functionOutput{Output: openai.FlattenContent(message.Content)}
-		response := functionResponse{Name: name, ID: message.ToolCallID, Response: output}
+		response := functionResponse{
+			Name:     name,
+			ID:       message.ToolCallID,
+			Response: output,
+			Parts:    nil,
+		}
 
 		return content{
 			Role:  roleModel,
@@ -394,7 +399,7 @@ func mapToolMessage(
 	}
 
 	var textBuilder strings.Builder
-	var imageParts []part
+	var imageParts []functionResponseMediaPart
 
 	for _, item := range parts {
 		switch contentPartType(item.Type) {
@@ -436,22 +441,23 @@ func mapToolMessage(
 				continue
 			}
 
-			imageParts = append(imageParts, inlineDataPart(image))
+			imageParts = append(imageParts, functionResponseMediaPart{InlineData: image})
 		default:
 			textBuilder.WriteString("[" + item.Type + "]")
 		}
 	}
 
 	response := functionResponse{
-		Name:     name,
 		ID:       message.ToolCallID,
+		Name:     name,
 		Response: functionOutput{Output: textBuilder.String()},
+		Parts:    imageParts,
 	}
-	outParts := make([]part, 0, 1+len(imageParts))
-	outParts = append(outParts, functionResponsePart(&response))
-	outParts = append(outParts, imageParts...)
 
-	return content{Role: roleModel, Parts: outParts}, nil
+	return content{
+		Role:  roleModel,
+		Parts: []part{functionResponsePart(&response)},
+	}, nil
 }
 
 func functionResponsePart(response *functionResponse) part {

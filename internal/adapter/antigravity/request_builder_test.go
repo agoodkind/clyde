@@ -28,7 +28,7 @@ func TestBuildGenerateContent(t *testing.T) {
 		{
 			name:     "ordered parallel results and a follow-up",
 			input:    `{"messages":[{"role":"assistant","tool_calls":[{"id":"a","type":"function","function":{"name":"one","arguments":"{}"}},{"id":"b","type":"function","function":{"name":"two","arguments":"{}"}}]},{"role":"tool","tool_call_id":"b","content":[{"type":"text","text":"B"},{"type":"image_url","image_url":{"url":"data:image/png;base64,AQ=="}}]},{"role":"tool","tool_call_id":"a","content":"A"},{"role":"user","content":"next"}]}`,
-			expected: `{"contents":[{"role":"model","parts":[{"functionCall":{"id":"a","name":"one","args":{}},"thoughtSignature":"skip_thought_signature_validator"},{"functionCall":{"id":"b","name":"two","args":{}}}]},{"role":"model","parts":[{"functionResponse":{"id":"b","name":"two","response":{"output":"B"}}},{"inlineData":{"mimeType":"image/png","data":"AQ=="}},{"functionResponse":{"id":"a","name":"one","response":{"output":"A"}}}]},{"role":"user","parts":[{"text":"next"}]}]}`,
+			expected: `{"contents":[{"role":"model","parts":[{"functionCall":{"id":"a","name":"one","args":{}},"thoughtSignature":"skip_thought_signature_validator"},{"functionCall":{"id":"b","name":"two","args":{}}}]},{"role":"model","parts":[{"functionResponse":{"id":"b","name":"two","response":{"output":"B"},"parts":[{"inlineData":{"mimeType":"image/png","data":"AQ=="}}]}},{"functionResponse":{"id":"a","name":"one","response":{"output":"A"}}}]},{"role":"user","parts":[{"text":"next"}]}]}`,
 		},
 		{
 			name:     "image and schema",
@@ -237,6 +237,12 @@ func TestBuildGenerateContentToolResultImageFallback(t *testing.T) {
 					Response struct {
 						Output string `json:"output"`
 					} `json:"response"`
+					Parts []struct {
+						InlineData *struct {
+							MIMEType string `json:"mimeType"`
+							Data     string `json:"data"`
+						} `json:"inlineData"`
+					} `json:"parts"`
 				} `json:"functionResponse"`
 				InlineData *struct {
 					MIMEType string `json:"mimeType"`
@@ -320,12 +326,53 @@ func TestBuildGenerateContentToolResultImageFallback(t *testing.T) {
 				parts := decoded.Contents[2].Parts
 				if len(parts) != 1 || parts[0].InlineData != nil ||
 					parts[0].FunctionResponse == nil ||
+					len(parts[0].FunctionResponse.Parts) != 0 ||
 					parts[0].FunctionResponse.Response.Output != tc.wantOutput {
 					t.Fatalf("tool parts = %+v, want single fallback %q", parts, tc.wantOutput)
 				}
 			},
 		)
 	}
+
+	t.Run(
+		"trailing tool image nests inlineData inside functionResponse.parts",
+		func(t *testing.T) {
+			built, err := antigravity.BuildGenerateContent(
+				makeRequest(
+					&visionTrue,
+					`[{"type":"text","text":"Captured"},{"type":"image_url","image_url":{"url":"`+pngDataURI+`"}}]`,
+				),
+				false,
+			)
+			if err != nil {
+				t.Fatalf("BuildGenerateContent: %v", err)
+			}
+
+			wire, err := json.Marshal(built)
+			if err != nil {
+				t.Fatalf("marshal: %v", err)
+			}
+
+			var decoded wireRequest
+			if err := json.Unmarshal(wire, &decoded); err != nil {
+				t.Fatalf("unmarshal: %v", err)
+			}
+
+			parts := decoded.Contents[2].Parts
+			if len(parts) != 1 || parts[0].InlineData != nil ||
+				parts[0].FunctionResponse == nil ||
+				parts[0].FunctionResponse.Response.Output != "Captured" ||
+				len(parts[0].FunctionResponse.Parts) != 1 ||
+				parts[0].FunctionResponse.Parts[0].InlineData == nil ||
+				parts[0].FunctionResponse.Parts[0].InlineData.MIMEType != "image/png" ||
+				parts[0].FunctionResponse.Parts[0].InlineData.Data != "AQ==" {
+				t.Fatalf(
+					"tool parts = %+v, want single functionResponse with nested image part",
+					parts,
+				)
+			}
+		},
+	)
 }
 
 func TestBuildGenerateContentDropsTrailingModelTurns(t *testing.T) {

@@ -153,6 +153,12 @@ func TestResponsesToolOutputNormalizationStreamedAndBuffered(t *testing.T) {
 			Response struct {
 				Output string `json:"output"`
 			} `json:"response"`
+			Parts []struct {
+				InlineData *struct {
+					MIMEType string `json:"mimeType"`
+					Data     string `json:"data"`
+				} `json:"inlineData"`
+			} `json:"parts"`
 		} `json:"functionResponse"`
 		InlineData *struct {
 			MIMEType string `json:"mimeType"`
@@ -219,20 +225,21 @@ func TestResponsesToolOutputNormalizationStreamedAndBuffered(t *testing.T) {
 		}
 
 		contents := envelope.Request.Contents
-		if len(contents) != 3 || len(contents[2].Parts) != 2 {
-			t.Fatalf("upstream[%d] tool turn parts = %+v, want 2 parts", idx, contents)
+		if len(contents) != 3 || len(contents[2].Parts) != 1 {
+			t.Fatalf("upstream[%d] tool turn parts = %+v, want 1 part", idx, contents)
 		}
 
 		toolParts := contents[2].Parts
-		if toolParts[0].FunctionResponse == nil ||
+		if toolParts[0].InlineData != nil || toolParts[0].FunctionResponse == nil ||
 			toolParts[0].FunctionResponse.Response.Output != "Captured" {
 			t.Fatalf("upstream[%d] functionResponse = %+v", idx, toolParts[0].FunctionResponse)
 		}
 
-		if toolParts[1].InlineData == nil ||
-			toolParts[1].InlineData.MIMEType != "image/png" ||
-			toolParts[1].InlineData.Data != "AQ==" {
-			t.Fatalf("upstream[%d] inlineData = %+v", idx, toolParts[1].InlineData)
+		nested := toolParts[0].FunctionResponse.Parts
+		if len(nested) != 1 || nested[0].InlineData == nil ||
+			nested[0].InlineData.MIMEType != "image/png" ||
+			nested[0].InlineData.Data != "AQ==" {
+			t.Fatalf("upstream[%d] functionResponse.parts = %+v", idx, nested)
 		}
 	}
 }
