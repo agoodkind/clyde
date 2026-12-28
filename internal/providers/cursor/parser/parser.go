@@ -111,6 +111,11 @@ type Parser struct {
 	// stores no size, and rebuilding a stamp from one would invent a size the chat
 	// never had.
 	composerStamps map[string]conversation.FileStamp
+	// grokMetadataFiles stores the metadata of the last Discover for each Grok
+	// Build session database path.
+	grokMetadataFiles map[string]grokMetadataFile
+	// readGrokMetadata reads the content of one metadata file.
+	readGrokMetadata func(string) ([]byte, error)
 }
 
 var (
@@ -121,10 +126,12 @@ var (
 // New returns a Cursor conversation parser.
 func New() *Parser {
 	return &Parser{
-		mu:             sync.Mutex{},
-		discovered:     make(map[string]discoveredArtifact),
-		resumeLinks:    make(map[string]resumeLinkCacheEntry),
-		composerStamps: make(map[string]conversation.FileStamp),
+		mu:                sync.Mutex{},
+		discovered:        make(map[string]discoveredArtifact),
+		resumeLinks:       make(map[string]resumeLinkCacheEntry),
+		composerStamps:    make(map[string]conversation.FileStamp),
+		grokMetadataFiles: make(map[string]grokMetadataFile),
+		readGrokMetadata:  os.ReadFile,
 	}
 }
 
@@ -178,7 +185,7 @@ func (p *Parser) discover(
 
 	candidates = append(candidates, jsonlCandidates...)
 
-	grokCandidates, grokArtifacts, err := discoverGrokSessions(ctx)
+	grokCandidates, grokArtifacts, err := p.discoverGrokSessions(ctx)
 	if err != nil {
 		return nil, err
 	}

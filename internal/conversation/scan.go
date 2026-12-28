@@ -29,6 +29,19 @@ type scanResult struct {
 	records     []Record
 	stamps      map[string]FileStamp
 	multiStates map[string]MultiConversationScanState
+	// recordsByPath indexes records when the scan already built that map.
+	recordsByPath map[string]Record
+}
+
+// recordIndex returns the records by path and selector. The last record wins
+// when two records have an equal key. The scan built its map before the sort of
+// the records. That map is valid only when no two records have an equal key.
+func (result scanResult) recordIndex() map[string]Record {
+	if result.recordsByPath != nil && len(result.recordsByPath) == len(result.records) {
+		return result.recordsByPath
+	}
+
+	return recordsByPath(result.records)
 }
 
 // scan discovers raw conversation artifacts through the registered parsers. For
@@ -103,10 +116,11 @@ func scan(ctx context.Context, registry *Registry, prior scanCache) (scanResult,
 		return scanResult{}, fmt.Errorf("scan conversations: %w", err)
 	}
 
+	byPath := recordsByPath(out)
 	changed := prior.stamps == nil ||
 		!maps.EqualFunc(
 			prior.records,
-			recordsByPath(out),
+			byPath,
 			func(a, b Record) bool { return reflect.DeepEqual(a, b) },
 		) ||
 		!maps.EqualFunc(prior.stamps, stamps, FileStamp.Equal) ||
@@ -118,7 +132,13 @@ func scan(ctx context.Context, registry *Registry, prior scanCache) (scanResult,
 			},
 		)
 
-	return scanResult{changed: changed, records: out, stamps: stamps, multiStates: multiStates}, nil
+	return scanResult{
+		changed:       changed,
+		records:       out,
+		stamps:        stamps,
+		multiStates:   multiStates,
+		recordsByPath: byPath,
+	}, nil
 }
 
 func copySkippedMultiStates(prior scanCache) map[string]MultiConversationScanState {
