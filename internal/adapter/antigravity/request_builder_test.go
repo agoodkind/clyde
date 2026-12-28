@@ -645,3 +645,86 @@ func TestSignedResponsesRepliesStayWithTheirText(t *testing.T) {
 		t.Fatal("a signature crossed a user message")
 	}
 }
+
+func TestBuildGenerateContentDefaultsEmptyToolCallArguments(t *testing.T) {
+	t.Parallel()
+
+	for _, rawArgs := range []string{"", "   \n\t "} {
+		var request resolver.ResolvedRequest
+		request.Model = "gemini-fixture"
+		request.OpenAI.Messages = []openai.ChatMessage{
+			{Role: "user", Content: json.RawMessage(`"list tabs"`)},
+			{
+				Role: "assistant",
+				ToolCalls: []openai.ToolCall{
+					{
+						ID:   "call_1",
+						Type: "function",
+						Function: openai.ToolCallFunction{
+							Name:      "list_tabs",
+							Arguments: rawArgs,
+						},
+					},
+				},
+			},
+			{
+				Role:       "tool",
+				ToolCallID: "call_1",
+				Content:    json.RawMessage(`"ok"`),
+			},
+		}
+
+		body, err := antigravity.BuildGenerateContent(request, false)
+		if err != nil {
+			t.Fatalf("arguments %q: unexpected error: %v", rawArgs, err)
+		}
+
+		if len(body.Contents) != 3 {
+			t.Fatalf("arguments %q: got %d contents, want 3", rawArgs, len(body.Contents))
+		}
+
+		callPart := body.Contents[1].Parts[0].FunctionCall
+		if callPart == nil {
+			t.Fatalf("arguments %q: missing functionCall part", rawArgs)
+		}
+
+		if string(callPart.Args) != "{}" {
+			t.Fatalf("arguments %q: got args %q, want %q", rawArgs, string(callPart.Args), "{}")
+		}
+	}
+
+	for _, invalidArgs := range []string{"[]", "{bad"} {
+		var request resolver.ResolvedRequest
+		request.Model = "gemini-fixture"
+		request.OpenAI.Messages = []openai.ChatMessage{
+			{Role: "user", Content: json.RawMessage(`"list tabs"`)},
+			{
+				Role: "assistant",
+				ToolCalls: []openai.ToolCall{
+					{
+						ID:   "call_1",
+						Type: "function",
+						Function: openai.ToolCallFunction{
+							Name:      "list_tabs",
+							Arguments: invalidArgs,
+						},
+					},
+				},
+			},
+		}
+
+		_, err := antigravity.BuildGenerateContent(request, false)
+		if err == nil {
+			t.Fatalf("arguments %q: expected error, got nil", invalidArgs)
+		}
+
+		var invalidErr *antigravity.InvalidRequestError
+		if !errors.As(err, &invalidErr) {
+			t.Fatalf(
+				"arguments %q: got error %T, want *antigravity.InvalidRequestError",
+				invalidArgs,
+				err,
+			)
+		}
+	}
+}
