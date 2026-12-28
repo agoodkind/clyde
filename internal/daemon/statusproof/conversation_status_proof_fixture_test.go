@@ -59,6 +59,7 @@ type statusProofJSONDocument struct {
 	Identity map[string]statusProofJSONField   `json:"identity"`
 	Counters map[string]statusProofJSONField   `json:"counters"`
 	Activity []map[string]statusProofJSONField `json:"activity"`
+	Events   []json.RawMessage                 `json:"events"`
 }
 
 func runStatusProofCommand(t *testing.T, step string, arguments ...string) string {
@@ -98,6 +99,10 @@ func statusProofJSON(t *testing.T, step string) (statusProofJSONDocument, string
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(&document); err != nil {
 		t.Fatalf("step=%s operation=decode_status_json err=%v body=%s", step, err, body)
+	}
+
+	if document.Events == nil {
+		t.Errorf("step=%s expected an events array in status JSON", step)
 	}
 
 	var trailing json.RawMessage
