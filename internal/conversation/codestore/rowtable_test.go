@@ -88,7 +88,7 @@ func TestTextTableKeepsTextsAcrossBlocks(t *testing.T) {
 	}
 
 	for _, text := range texts {
-		number, err := table.intern(text)
+		number, err := table.intern([]byte(text))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -102,7 +102,7 @@ func TestTextTableKeepsTextsAcrossBlocks(t *testing.T) {
 		t.Errorf("table has %d different texts, want 5", table.places.length)
 	}
 
-	if _, err := table.intern(strings.Repeat("e", textBlockBytes)); err == nil {
+	if _, err := table.intern([]byte(strings.Repeat("e", textBlockBytes))); err == nil {
 		t.Error("the table accepted a text that does not fit")
 	}
 }

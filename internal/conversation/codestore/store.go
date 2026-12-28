@@ -485,12 +485,7 @@ func (stored *codeCollection) selectSorted(selected func(position int) bool) []i
 		}
 	}
 
-	slices.SortFunc(
-		positions,
-		func(left, right int) int {
-			return strings.Compare(stored.table.id(left), stored.table.id(right))
-		},
-	)
+	slices.SortFunc(positions, stored.table.compareIDs)
 
 	return positions
 }

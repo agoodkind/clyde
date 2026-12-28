@@ -47,6 +47,11 @@ func (table *rowTable) id(position int) string {
 	return table.ids.text(table.rows.at(position).id)
 }
 
+// compareIDs orders two rows by the bytes of their IDs.
+func (table *rowTable) compareIDs(left int, right int) int {
+	return table.ids.compare(table.rows.at(left).id, table.rows.at(right).id)
+}
+
 func (table *rowTable) path(position int) string {
 	return table.paths.text(table.rows.at(position).relativePath)
 }
@@ -56,7 +61,7 @@ func (table *rowTable) cell(position int, column int) uint32 {
 }
 
 func (table *rowTable) find(id string) (int, bool) {
-	number, found := table.ids.find(id)
+	number, found := table.ids.find([]byte(id))
 	if !found {
 		return 0, false
 	}
@@ -69,12 +74,12 @@ func (table *rowTable) find(id string) (int, bool) {
 // put replaces the row with the same ID or adds a row. It reports whether it
 // replaced a row.
 func (table *rowTable) put(record rowRecord, cells []uint32) (bool, error) {
-	path, err := table.paths.intern(record.relativePath)
+	path, err := table.paths.intern([]byte(record.relativePath))
 	if err != nil {
 		return false, err
 	}
 
-	number, err := table.ids.intern(record.id)
+	number, err := table.ids.intern([]byte(record.id))
 	if err != nil {
 		return false, err
 	}

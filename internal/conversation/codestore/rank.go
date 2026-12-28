@@ -6,7 +6,6 @@ import (
 	"log/slog"
 	"runtime"
 	"slices"
-	"strings"
 	"sync"
 	"sync/atomic"
 
@@ -51,7 +50,7 @@ func (stored *codeCollection) compareCandidates(left, right candidate) int {
 		return left.distance - right.distance
 	}
 
-	return strings.Compare(stored.table.id(left.position), stored.table.id(right.position))
+	return stored.table.compareIDs(left.position, right.position)
 }
 
 func (stored *codeCollection) groupKey(position int, column int) uint32 {
