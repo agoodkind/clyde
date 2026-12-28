@@ -129,7 +129,7 @@ func (stored *codeCollection) compileLeaf(filter *collection.Filter) (predicate,
 	}
 
 	return func(position int) truth {
-		return decisions[stored.rows[position].cells[column]]
+		return decisions[stored.table.cell(position, column)]
 	}, nil
 }
 

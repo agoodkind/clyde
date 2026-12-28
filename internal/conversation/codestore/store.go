@@ -176,7 +176,7 @@ func (store *Store) Load(ctx context.Context, name string) (int, error) {
 	}
 	defer unlock()
 
-	return len(stored.rows), nil
+	return stored.table.count(), nil
 }
 
 // EnsureCollection creates a missing collection or adds undeclared scalar columns.
@@ -227,13 +227,7 @@ func (store *Store) EnsureCollection(ctx context.Context, request collection.Ens
 
 	stored.setDeclaration(declaration)
 
-	for position := range stored.rows {
-		missing := len(declaration.Scalars) - len(stored.rows[position].cells)
-		stored.rows[position].cells = append(
-			stored.rows[position].cells,
-			make([]uint32, missing)...,
-		)
-	}
+	stored.table.widen(len(declaration.Scalars))
 
 	return stored.recordHeaderIdentity()
 }
@@ -397,12 +391,12 @@ func (store *Store) Delete(
 func (stored *codeCollection) deleteWhere(selected func(position int) bool) (int64, error) {
 	records := make([]rowRecord, 0)
 
-	for position := range stored.rows {
+	for position := range stored.table.count() {
 		if !selected(position) {
 			continue
 		}
 
-		records = append(records, emptyRecord(recordDelete, stored.rows[position].id))
+		records = append(records, emptyRecord(recordDelete, stored.table.id(position)))
 	}
 
 	if len(records) == 0 {
@@ -426,13 +420,13 @@ func (stored *codeCollection) hit(
 		return collection.Hit{}, err
 	}
 
-	current := stored.rows[position]
+	current := stored.table.rows.at(position)
 
 	return collection.Hit{
-		ID:                current.id,
+		ID:                stored.table.id(position),
 		Content:           content,
 		Score:             score,
-		RelativePath:      current.relativePath,
+		RelativePath:      stored.table.path(position),
 		StartLine:         0,
 		EndLine:           0,
 		FileExtension:     "",
@@ -485,7 +479,7 @@ func (store *Store) Query(
 func (stored *codeCollection) selectSorted(selected func(position int) bool) []int {
 	positions := make([]int, 0)
 
-	for position := range stored.rows {
+	for position := range stored.table.count() {
 		if selected(position) {
 			positions = append(positions, position)
 		}
@@ -494,7 +488,7 @@ func (stored *codeCollection) selectSorted(selected func(position int) bool) []i
 	slices.SortFunc(
 		positions,
 		func(left, right int) int {
-			return strings.Compare(stored.rows[left].id, stored.rows[right].id)
+			return strings.Compare(stored.table.id(left), stored.table.id(right))
 		},
 	)
 
@@ -514,9 +508,8 @@ func (stored *codeCollection) itemSelector(
 	column, declared := stored.columnIndex[itemColumn]
 
 	return func(position int) bool {
-		current := stored.rows[position]
 		if declared {
-			if id := current.cells[column]; id != 0 {
+			if id := stored.table.cell(position, column); id != 0 {
 				value := stored.dictionaries[column].values[id]
 				if _, found := wanted[value.String]; found && !value.Null {
 					return true
@@ -525,7 +518,7 @@ func (stored *codeCollection) itemSelector(
 		}
 
 		for _, prefix := range prefixes {
-			if prefix != "" && strings.HasPrefix(current.relativePath, prefix) {
+			if prefix != "" && strings.HasPrefix(stored.table.path(position), prefix) {
 				return true
 			}
 		}
@@ -565,12 +558,12 @@ func (store *Store) QueryRows(
 		}
 
 		sum := sha256.Sum256([]byte(content))
-		current := stored.rows[position]
+		current := stored.table.rows.at(position)
 		rows = append(
 			rows,
 			collection.StoredRow{
-				ID:                current.id,
-				RelativePath:      current.relativePath,
+				ID:                stored.table.id(position),
+				RelativePath:      stored.table.path(position),
 				Content:           content,
 				SplitPart:         current.splitPart,
 				SplitPartRecorded: current.splitRecorded,
@@ -635,7 +628,7 @@ func (store *Store) BackfillScalars(
 	changed, orphans := 0, 0
 	records := make([]rowRecord, 0)
 
-	for position := range stored.rows {
+	for position := range stored.table.count() {
 		record, outcome := stored.backfillRow(position, backfill)
 		switch outcome {
 		case backfillOrphan:
@@ -703,7 +696,7 @@ func (stored *codeCollection) backfillRow(
 		itemID = cell.Value.String
 	}
 
-	values, streamed := backfill.ItemValues(itemID, stored.rows[position].relativePath)
+	values, streamed := backfill.ItemValues(itemID, stored.table.path(position))
 	if !streamed {
 		return unchanged, backfillOrphan
 	}
