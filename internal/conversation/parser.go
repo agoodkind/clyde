@@ -106,6 +106,17 @@ type MultiConversationScanState struct {
 	CompleteOffset int64     `json:"complete_offset"`
 }
 
+// Equal reports whether both states end at the same position of the same file
+// content.
+//
+// Two states that are equal, although the times use different zones:
+//
+//	{"stamp": {"size": 31, "mtime": "2026-12-01T09:00:00Z"}, "complete_offset": 29}
+//	{"stamp": {"size": 31, "mtime": "2026-12-01T10:00:00+01:00"}, "complete_offset": 29}
+func (state MultiConversationScanState) Equal(other MultiConversationScanState) bool {
+	return state.Stamp.Equal(other.Stamp) && state.CompleteOffset == other.CompleteOffset
+}
+
 // LoadOptions configures how [Parser.Stream] reads a single artifact.
 type LoadOptions struct {
 	IncludeSystemPrompts  bool
@@ -198,27 +209,7 @@ type MultiConversationParser interface {
 func CollectMessages(
 	stream iter.Seq2[transcript.Message, error],
 ) (collected []transcript.Message, err error) {
-	defer func() {
-		recovered := recover()
-		if recovered == nil {
-			return
-		}
-
-		err = fmt.Errorf("collect conversation messages: parser panicked: %v", recovered)
-		slog.Error(
-			"conversation.collect_panic",
-			"concern",
-			slogger.ConcernConversationLoad,
-			"component",
-			"conversation",
-			"collected",
-			len(collected),
-			"err",
-			err,
-			"stack",
-			string(debug.Stack()),
-		)
-	}()
+	defer containParserPanic(&collected, &err)
 
 	for message, streamErr := range stream {
 		if streamErr != nil {
@@ -229,4 +220,28 @@ func CollectMessages(
 	}
 
 	return collected, nil
+}
+
+// containParserPanic converts a parser panic into an error. A caller must
+// defer it directly because recover works only in the deferred function.
+func containParserPanic(collected *[]transcript.Message, failure *error) {
+	recovered := recover()
+	if recovered == nil {
+		return
+	}
+
+	*failure = fmt.Errorf("collect conversation messages: parser panicked: %v", recovered)
+	slog.Error(
+		"conversation.collect_panic",
+		"concern",
+		slogger.ConcernConversationLoad,
+		"component",
+		"conversation",
+		"collected",
+		len(*collected),
+		"err",
+		*failure,
+		"stack",
+		string(debug.Stack()),
+	)
 }

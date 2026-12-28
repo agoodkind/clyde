@@ -7,17 +7,15 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
-	"path/filepath"
 	"slices"
 	"sort"
 )
 
 const (
+	// Earlier versions store the complete history in this JSON file. The index
+	// imports the file and never changes it.
 	observedRequestsFilename      = "observed-requests.json"
 	observedRequestsFormatVersion = 1
-	observedRequestsDirMode       = 0o700
-	observedRequestsFileMode      = 0o600
-	observedRequestsTempPattern   = ".observed-requests-*.tmp"
 )
 
 var errUnsupportedObservedRequestsVersion = errors.New(
@@ -119,148 +117,6 @@ func readObservedRequests(path string) (observedRequestMap, error) {
 	return observed, nil
 }
 
-func writeObservedRequests(path string, observed observedRequestMap) error {
-	if path == "" {
-		return nil
-	}
-
-	entries := encodeObservedRequestEntries(observed)
-	content, err := json.Marshal(observedRequestsFile{
-		Version: observedRequestsFormatVersion,
-		Entries: entries,
-	})
-	if err != nil {
-		slog.Warn(
-			"conversation.observed_requests.write_failed",
-			"concern",
-			"conversation.index",
-			"component",
-			"conversation",
-			"path",
-			path,
-			"err",
-			err,
-		)
-
-		return fmt.Errorf("encode observed requests: %w", err)
-	}
-
-	if err := writeAtomicObservedFile(path, content); err != nil {
-		return err
-	}
-
-	slog.Debug(
-		"conversation.observed_requests.written",
-		"concern",
-		"conversation.index",
-		"component",
-		"conversation",
-		"path",
-		path,
-		"entries",
-		len(entries),
-	)
-
-	return nil
-}
-
-func writeAtomicObservedFile(path string, content []byte) error {
-	logFailure := func(err error) error {
-		slog.Warn(
-			"conversation.observed_requests.write_failed",
-			"concern",
-			"conversation.index",
-			"component",
-			"conversation",
-			"path",
-			path,
-			"err",
-			err,
-		)
-
-		return err
-	}
-
-	directory := filepath.Dir(path)
-	if err := os.MkdirAll(directory, observedRequestsDirMode); err != nil {
-		return logFailure(fmt.Errorf("create observed requests directory %s: %w", directory, err))
-	}
-
-	temp, err := os.CreateTemp(directory, observedRequestsTempPattern)
-	if err != nil {
-		return logFailure(fmt.Errorf("create temporary file in %s: %w", directory, err))
-	}
-
-	tempPath := temp.Name()
-	if _, err := temp.Write(content); err != nil {
-		_ = temp.Close()
-		_ = os.Remove(tempPath)
-
-		return logFailure(
-			fmt.Errorf("write temporary observed requests file %s: %w", tempPath, err),
-		)
-	}
-
-	if err := temp.Sync(); err != nil {
-		_ = temp.Close()
-		_ = os.Remove(tempPath)
-
-		return logFailure(fmt.Errorf("sync temporary observed requests file %s: %w", tempPath, err))
-	}
-
-	if err := temp.Close(); err != nil {
-		_ = os.Remove(tempPath)
-
-		return logFailure(
-			fmt.Errorf("close temporary observed requests file %s: %w", tempPath, err),
-		)
-	}
-
-	if err := os.Chmod(tempPath, observedRequestsFileMode); err != nil {
-		_ = os.Remove(tempPath)
-
-		return logFailure(
-			fmt.Errorf("set mode of temporary observed requests file %s: %w", tempPath, err),
-		)
-	}
-
-	if err := os.Rename(tempPath, path); err != nil {
-		_ = os.Remove(tempPath)
-
-		return logFailure(fmt.Errorf("replace observed requests file %s: %w", path, err))
-	}
-
-	return nil
-}
-
-func encodeObservedRequestEntries(observed observedRequestMap) []observedRequest {
-	entries := make([]observedRequest, 0, len(observed))
-	for requestID, conversationIDs := range observed {
-		if requestID == "" || len(conversationIDs) == 0 {
-			continue
-		}
-
-		copied := slices.Clone(conversationIDs)
-		sort.Strings(copied)
-		entries = append(
-			entries,
-			observedRequest{
-				RequestID:       requestID,
-				ConversationIDs: copied,
-			},
-		)
-	}
-
-	sort.Slice(
-		entries,
-		func(i, j int) bool {
-			return entries[i].RequestID < entries[j].RequestID
-		},
-	)
-
-	return entries
-}
-
 func cloneObservedRequests(observed observedRequestMap) observedRequestMap {
 	cloned := make(observedRequestMap, len(observed))
 	for requestID, conversationIDs := range observed {
@@ -296,12 +152,15 @@ func addObservedRequestInPlace(
 	return observed
 }
 
+// mergeObservedRecords returns the history with the current request of each
+// record, and the pairs that existing does not contain. It never changes
+// existing, because a lookup can read it at the same time.
 func mergeObservedRecords(
 	existing observedRequestMap,
 	groups ...[]Record,
-) (observedRequestMap, bool) {
+) (observedRequestMap, []observedPair) {
 	updated := existing
-	changed := false
+	var added []observedPair
 
 	for _, group := range groups {
 		for _, record := range group {
@@ -314,36 +173,16 @@ func mergeObservedRecords(
 				continue
 			}
 
-			if !changed {
+			if len(added) == 0 {
 				updated = cloneObservedRequests(existing)
-				changed = true
 			}
 
 			updated = addObservedRequestInPlace(updated, requestID, record.ID)
+			added = append(added, observedPair{requestID: requestID, conversationID: record.ID})
 		}
 	}
 
-	return updated, changed
-}
-
-func addObservedRequest(
-	existing observedRequestMap,
-	requestID string,
-	conversationID string,
-) (observedRequestMap, bool) {
-	requestID = normalizeRequestID(requestID)
-	if requestID == "" || conversationID == "" {
-		return existing, false
-	}
-
-	if slices.Contains(existing[requestID], conversationID) {
-		return existing, false
-	}
-
-	updated := cloneObservedRequests(existing)
-	updated = addObservedRequestInPlace(updated, requestID, conversationID)
-
-	return updated, true
+	return updated, added
 }
 
 // recordByRequestID matches a provider request id against each record's current
@@ -427,14 +266,6 @@ func recordByExactID(records []Record, id string) (Record, bool) {
 	return emptyRecord(), false
 }
 
-func (idx *Index) observedRequestsPath() string {
-	if idx.retainedPath == "" {
-		return ""
-	}
-
-	return filepath.Join(filepath.Dir(idx.retainedPath), observedRequestsFilename)
-}
-
 func (idx *Index) recordByIndexedRequestID(records []Record, requestID string) (Record, int) {
 	idx.mu.Lock()
 	observed := idx.observedRequests
@@ -448,20 +279,12 @@ func (idx *Index) recordObservedRequest(
 	requestID string,
 	conversationID string,
 ) {
-	idx.mu.Lock()
-	updated, changed := addObservedRequest(idx.observedRequests, requestID, conversationID)
-	path := idx.observedRequestsPath()
-	if changed {
-		idx.observedRequests = updated
-	}
+	record := emptyRecord()
+	record.ID = conversationID
+	record.LatestRequestID = requestID
+	idx.observeRecords([]Record{record})
 
-	idx.mu.Unlock()
-
-	if !changed || path == "" {
-		return
-	}
-
-	if err := writeObservedRequests(path, updated); err != nil {
+	if err := idx.saveObservedRequests(ctx); err != nil {
 		slog.WarnContext(
 			ctx,
 			"conversation.observed_requests.persist_after_resolve_failed",

@@ -149,6 +149,8 @@ func (s *Store) PutWireHealRule(ctx context.Context, rule WireHealRule) error {
 		return fmt.Errorf("capture: upsert wire_heal_rules: %w", err)
 	}
 
+	s.noteWrite()
+
 	return nil
 }
 

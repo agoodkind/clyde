@@ -241,6 +241,10 @@ type Store struct {
 	wg                   sync.WaitGroup
 	lastOverLimitReport  time.Time
 	deleteFailureReports map[string]time.Time
+	// writes counts the commits that can change the size of the capture files.
+	writes atomic.Uint64
+	// settled is the last retention pass that left no work.
+	settled settledPass
 }
 
 // Open opens the state and legacy state read-only pools and allocates the
@@ -409,6 +413,8 @@ func newStore(
 		wg:                   sync.WaitGroup{},
 		lastOverLimitReport:  time.Time{},
 		deleteFailureReports: map[string]time.Time{},
+		writes:               atomic.Uint64{},
+		settled:              unsettledPass(),
 	}
 }
 
@@ -658,9 +664,9 @@ func (s *Store) writeLoop(ctx context.Context) {
 	for {
 		select {
 		case rec := <-s.records:
-			s.insertWaiting(ctx, rec)
+			s.insertWaitingRecord(ctx, rec)
 		case shape := <-s.shapes:
-			s.insertShape(ctx, shape)
+			s.insertWaitingShape(ctx, shape)
 		case check := <-s.checks:
 			s.insertCheck(ctx, check)
 		case <-s.done:
@@ -674,9 +680,9 @@ func (s *Store) drain(ctx context.Context) {
 	for {
 		select {
 		case rec := <-s.records:
-			s.insertWaiting(ctx, rec)
+			s.insertWaitingRecord(ctx, rec)
 		case shape := <-s.shapes:
-			s.insertShape(ctx, shape)
+			s.insertWaitingShape(ctx, shape)
 		case check := <-s.checks:
 			s.insertCheck(ctx, check)
 		default:
@@ -712,6 +718,8 @@ func (s *Store) insert(ctx context.Context, batch []queuedRecord) bool {
 
 		return false
 	}
+
+	s.noteWrite()
 
 	if s.committed != nil {
 		for index, queued := range batch {
@@ -988,28 +996,6 @@ func (s *Store) Close(ctx context.Context, reason string) error {
 	return nil
 }
 
-// insertWaiting writes a record and all records that already wait behind it. One
-// transaction writes each changed page once for all of them.
-func (s *Store) insertWaiting(ctx context.Context, first queuedRecord) {
-	var batch []queuedRecord
-
-	for _, queued := range s.waitingRecords(first) {
-		if hour, changed := s.needsSegment(); changed {
-			// The earlier records belong to the file of the previous hour.
-			s.insertBatch(ctx, batch)
-			batch = nil
-
-			if !s.openNextSegment(ctx, queued.record, hour) {
-				continue
-			}
-		}
-
-		batch = append(batch, queued)
-	}
-
-	s.insertBatch(ctx, batch)
-}
-
 func (s *Store) insertBatch(ctx context.Context, batch []queuedRecord) {
 	if len(batch) == 0 {
 		return
@@ -1026,47 +1012,6 @@ func (s *Store) insertBatch(ctx context.Context, batch []queuedRecord) {
 	for index := range batch {
 		s.pieces.finish(s.insert(ctx, batch[index:index+1]))
 	}
-}
-
-// waitingRecords collects the records that arrive during the save delay. It
-// stops early at the size limits and when the store closes.
-func (s *Store) waitingRecords(first queuedRecord) []queuedRecord {
-	batch := []queuedRecord{first}
-	size := first.storedBytes()
-
-	timer := time.NewTimer(s.saveDelay)
-	defer timer.Stop()
-
-	waiting := s.saveDelay > 0
-
-	for len(batch) < s.cfg.QueueDepth && size < maximumBatchBytes {
-		var next queuedRecord
-
-		if waiting {
-			select {
-			case next = <-s.records:
-			case <-timer.C:
-				waiting = false
-
-				continue
-			case <-s.done:
-				waiting = false
-
-				continue
-			}
-		} else {
-			select {
-			case next = <-s.records:
-			default:
-				return batch
-			}
-		}
-
-		batch = append(batch, next)
-		size += next.storedBytes()
-	}
-
-	return batch
 }
 
 func (s *Store) insertExchange(

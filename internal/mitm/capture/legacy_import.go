@@ -612,6 +612,8 @@ func (r *legacyImportRun) importHour(
 		return 0, fmt.Errorf("capture: commit legacy import into %s: %w", r.targetPath, err)
 	}
 
+	r.store.noteWrite()
+
 	return present, nil
 }
 
@@ -804,6 +806,8 @@ func (s *Store) saveLegacyImportProgress(ctx context.Context, progress legacyImp
 
 		return fmt.Errorf("capture: save legacy import progress: %w", err)
 	}
+
+	s.noteWrite()
 
 	return nil
 }

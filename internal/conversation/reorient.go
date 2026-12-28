@@ -133,7 +133,7 @@ func (idx *Index) buildReorientSnapshot(
 		return reorientSnapshot{}, err
 	}
 
-	return idx.renderReorientSnapshot(current, options)
+	return idx.reusedReorientSnapshot(current, options)
 }
 
 // renderReorientSnapshot renders one already-resolved Record into the recovered
@@ -277,7 +277,7 @@ func reorientFingerprint(messages []transcript.Message) string {
 }
 
 // ReorientPage builds the recovered transcript snapshot and returns one bounded
-// page of it. The snapshot is rebuilt on each call, but it is the pre-compaction
+// page of it. A later call can rebuild the snapshot, but it is the pre-compaction
 // history, which does not change as the live thread keeps writing after the
 // compaction point, so the byte offset in the cursor addresses the same content
 // on every call.

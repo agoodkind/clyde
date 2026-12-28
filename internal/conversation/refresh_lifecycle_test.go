@@ -114,13 +114,13 @@ func TestRefreshPersistsMetadataProgressAndRemovals(t *testing.T) {
 	}
 
 	cache, _, err := readCache(idx.cachePath)
-	if err != nil || len(cache.Records) != 1 || cache.Records[0].Title != "renamed" ||
-		!cache.Records[0].Archived ||
-		cache.MultiStates[path].CompleteOffset != 8 {
+	if err != nil || len(cache.records) != 1 || cache.records[0].Title != "renamed" ||
+		!cache.records[0].Archived ||
+		cache.multiStates[path].CompleteOffset != 8 {
 		t.Fatalf(
 			"metadata was not persisted: records=%+v states=%+v err=%v",
-			cache.Records,
-			cache.MultiStates,
+			cache.records,
+			cache.multiStates,
 			err,
 		)
 	}
@@ -133,8 +133,8 @@ func TestRefreshPersistsMetadataProgressAndRemovals(t *testing.T) {
 	}
 
 	cache, _, err = readCache(idx.cachePath)
-	if err != nil || cache.MultiStates[path].CompleteOffset != 12 {
-		t.Fatalf("append progress was not persisted: states=%+v err=%v", cache.MultiStates, err)
+	if err != nil || cache.multiStates[path].CompleteOffset != 12 {
+		t.Fatalf("append progress was not persisted: states=%+v err=%v", cache.multiStates, err)
 	}
 
 	reloaded := testIndex(t, scan, parser)
@@ -154,8 +154,8 @@ func TestRefreshPersistsMetadataProgressAndRemovals(t *testing.T) {
 	}
 
 	cache, _, err = readCache(idx.cachePath)
-	if err != nil || len(cache.Records) != 0 || len(cache.Stamps) != 0 ||
-		len(cache.MultiStates) != 0 {
+	if err != nil || len(cache.records) != 0 || len(cache.stamps) != 0 ||
+		len(cache.multiStates) != 0 {
 		t.Fatalf("removed source remained in cache: cache=%+v err=%v", cache, err)
 	}
 }
@@ -256,15 +256,15 @@ func TestIndexStartWaitsUntilCompletedCacheIsDue(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		if len(cache.Records) != len(records) {
-			t.Fatalf("installed records = %d, want %d", len(cache.Records), len(records))
+		if len(cache.records) != len(records) {
+			t.Fatalf("installed records = %d, want %d", len(cache.records), len(records))
 		}
 
 		if err := writeCache(
 			installed.cachePath,
-			cache.Records,
-			cache.Stamps,
-			cache.MultiStates,
+			cache.records,
+			cache.stamps,
+			cache.multiStates,
 			clock.Now().Add(-150*time.Millisecond),
 		); err != nil {
 			t.Fatal(err)
@@ -320,14 +320,8 @@ func TestIndexStartCacheAgeControlsFirstRefresh(t *testing.T) {
 			name: "legacy",
 			write: func(t *testing.T, path string) {
 				t.Helper()
-				if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-					t.Fatal(err)
-				}
-
 				body := []byte(`{"version":5,"records":[],"stamps":{}}`)
-				if err := os.WriteFile(path, body, 0o600); err != nil {
-					t.Fatal(err)
-				}
+				writeFixtureFile(t, legacyCachePath(path), body)
 			},
 			immediate: false,
 		},

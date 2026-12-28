@@ -112,28 +112,70 @@ func BuildSemanticConversationDocuments(
 	messages []transcript.Message,
 	kinds conversation.ContentKindSet,
 ) (SemanticConversationDocuments, error) {
-	parentConversationID := ""
-	if derivedParentID, ok := conversation.ParentConversationID(record); ok {
-		parentConversationID = derivedParentID
-	}
-
-	loadRules := conversation.LoadRulesTag(kinds)
-
 	built := SemanticConversationDocuments{
 		Docs:             make([]semsearch.SemDoc, 0, len(messages)),
 		PolicySkipped:    0,
 		InjectedStripped: 0,
 		SystemStripped:   0,
 	}
-	for i, message := range messages {
-		if i > int(maxSemanticMessageIndex) {
-			return SemanticConversationDocuments{
-					Docs:             nil,
-					PolicySkipped:    0,
-					InjectedStripped: 0,
-					SystemStripped:   0,
-				},
-				fmt.Errorf("message index %d exceeds semantic search int32 limit", i)
+	projection := newSemanticProjection(record, kinds)
+	if err := projection.appendMessages(&built, 0, messages, kinds); err != nil {
+		return emptySemanticDocuments(), err
+	}
+
+	return built, nil
+}
+
+func emptySemanticDocuments() SemanticConversationDocuments {
+	return SemanticConversationDocuments{
+		Docs:             nil,
+		PolicySkipped:    0,
+		InjectedStripped: 0,
+		SystemStripped:   0,
+	}
+}
+
+// semanticProjection contains every record field and load rule that each
+// document of a conversation repeats. The feeder reuses built documents only
+// while this value is unchanged.
+type semanticProjection struct {
+	conversationID       string
+	parentConversationID string
+	workspaceRoot        string
+	archived             bool
+	loadRules            string
+}
+
+func newSemanticProjection(
+	record conversation.Record,
+	kinds conversation.ContentKindSet,
+) semanticProjection {
+	parentConversationID := ""
+	if derivedParentID, ok := conversation.ParentConversationID(record); ok {
+		parentConversationID = derivedParentID
+	}
+
+	return semanticProjection{
+		conversationID:       record.ID,
+		parentConversationID: parentConversationID,
+		workspaceRoot:        record.WorkspaceRoot,
+		archived:             record.Archived,
+		loadRules:            conversation.LoadRulesTag(kinds),
+	}
+}
+
+// appendMessages adds the documents of messages to built. firstIndex is the
+// position of the first message in the whole conversation.
+func (projection semanticProjection) appendMessages(
+	built *SemanticConversationDocuments,
+	firstIndex int,
+	messages []transcript.Message,
+	kinds conversation.ContentKindSet,
+) error {
+	for position, message := range messages {
+		i := firstIndex + position
+		if i < 0 || i > int(maxSemanticMessageIndex) {
+			return fmt.Errorf("message index %d exceeds semantic search int32 limit", i)
 		}
 
 		// A control record is the harness talking to itself rather than
@@ -189,22 +231,22 @@ func BuildSemanticConversationDocuments(
 		built.Docs = append(
 			built.Docs,
 			semsearch.SemDoc{
-				ConversationID:       record.ID,
-				ParentConversationID: parentConversationID,
+				ConversationID:       projection.conversationID,
+				ParentConversationID: projection.parentConversationID,
 				MessageIndex:         int32(i),
 				Role:                 message.Role,
 				TimestampUnix:        message.Timestamp.Unix(),
 				Text:                 text,
 				Tools:                tools,
 				Thinking:             thinking,
-				WorkspaceRoot:        record.WorkspaceRoot,
-				Archived:             record.Archived,
-				LoadRules:            loadRules,
+				WorkspaceRoot:        projection.workspaceRoot,
+				Archived:             projection.archived,
+				LoadRules:            projection.loadRules,
 			},
 		)
 	}
 
-	return built, nil
+	return nil
 }
 
 // semanticToolCalls projects a message's tool calls at the selected detail level.

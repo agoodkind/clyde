@@ -36,10 +36,10 @@ func TestLiveConversationIndexSurvivesOrdinaryReload(t *testing.T) {
 	if err != nil || !strings.Contains(before, loadRulesFixtureSession) {
 		t.Fatalf("initial conversation: %q, %v", before, err)
 	}
-	cachePath := filepath.Join(harness.cacheRoot, "clyde", "conversation-index.json")
-	marker := time.Unix(100, 0)
-	if err := os.Chtimes(cachePath, marker, marker); err != nil {
-		t.Fatal(err)
+	cachePath := filepath.Join(harness.cacheRoot, "clyde", "conversation-index.db")
+	revision, err := readCacheValue(cachePath, readCacheRevisionSQL)
+	if err != nil || revision == "" {
+		t.Fatalf("cache revision = %q, %v", revision, err)
 	}
 	oldPID := harness.latestWorkerPid()
 	if oldPID == 0 {
@@ -57,9 +57,9 @@ func TestLiveConversationIndexSurvivesOrdinaryReload(t *testing.T) {
 	if err != nil || before != after {
 		t.Fatalf("conversation changed across reload: before=%q after=%q err=%v", before, after, err)
 	}
-	info, err := os.Stat(cachePath)
-	if err != nil || !info.ModTime().Equal(marker) {
-		t.Fatalf("unchanged reload rewrote cache: %v", err)
+	reloaded, err := readCacheValue(cachePath, readCacheRevisionSQL)
+	if err != nil || reloaded != revision {
+		t.Fatalf("unchanged reload wrote cache revision %q after %q: %v", reloaded, revision, err)
 	}
 	t.Logf("ordinary reload retained conversation and cache; worker %d -> %d", oldPID, harness.latestWorkerPid())
 }

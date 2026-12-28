@@ -35,10 +35,13 @@ func TestLiveHarnessKeepsInheritedConversationCacheUntouched(t *testing.T) {
 	}
 	harness.boot(t)
 	harness.waitForConversationDiscovery(t, home, 10*time.Second)
-	cachePath := filepath.Join(harness.cacheRoot, "clyde", "conversation-index.json")
-	cache, err := os.ReadFile(cachePath)
-	if err != nil || !strings.Contains(string(cache), loadRulesConversationID) {
+	cachePath := filepath.Join(harness.cacheRoot, "clyde", "conversation-index.db")
+	cached, err := readCacheValue(cachePath, listCachedIDsSQL)
+	if err != nil || !strings.Contains(cached, loadRulesConversationID) {
 		t.Errorf("child did not persist the fixture inside its cache: %s, %v", cachePath, err)
+	}
+	if _, err := os.Stat(filepath.Join(inheritedRoot, "clyde", "conversation-index.db")); !os.IsNotExist(err) {
+		t.Errorf("child created a database in the inherited cache: %v", err)
 	}
 	inherited, err := os.ReadFile(inheritedCache)
 	if err != nil || string(inherited) != sentinel {
