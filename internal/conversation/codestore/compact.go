@@ -65,7 +65,7 @@ func (stored *codeCollection) compact() error {
 	identityErr := stored.recordHeaderIdentity()
 
 	for position, offset := range offsets {
-		stored.rows[position].dataOffset = offset
+		stored.table.rows.at(position).dataOffset = offset
 	}
 
 	deadRecords := stored.dead
@@ -81,7 +81,7 @@ func (stored *codeCollection) compact() error {
 		"dir",
 		stored.dir,
 		"rows",
-		len(stored.rows),
+		stored.table.count(),
 		"dead_records",
 		deadRecords,
 		"generation",
@@ -110,11 +110,11 @@ func (stored *codeCollection) writeCompacted(
 ) ([]int64, int64, error) {
 	rowsWriter := bufio.NewWriterSize(rowsOut, bufferBytes)
 	dataWriter := bufio.NewWriterSize(dataOut, bufferBytes)
-	offsets := make([]int64, len(stored.rows))
+	offsets := make([]int64, stored.table.count())
 	var dataOffset int64
 	frame := make([]byte, 0, 512)
 
-	for position := range stored.rows {
+	for position := range stored.table.count() {
 		record := stored.recordOf(position)
 		blob := make([]byte, record.dataLength)
 		if _, err := stored.dataFile.ReadAt(blob, record.dataOffset); err != nil {

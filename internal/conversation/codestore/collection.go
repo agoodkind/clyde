@@ -8,15 +8,16 @@ import (
 	"errors"
 	"fmt"
 	"hash/crc32"
+	"hash/maphash"
 	"io"
 	"log/slog"
 	"math"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 
-	"goodkind.io/clyde/internal/conversation/staticembed"
 	"goodkind.io/lm-semantic-search/collection"
 )
 
@@ -88,18 +89,24 @@ func (stored *codeCollection) dataPath(generation int64) string {
 // Dictionary ID 0 represents an absent column value.
 type dictionary struct {
 	values []collection.ScalarValue
-	ids    map[collection.ScalarValue]uint32
+	seed   maphash.Seed
+	index  slotIndex
 }
 
 func newDictionary() *dictionary {
 	return &dictionary{
 		values: []collection.ScalarValue{collection.EmptyScalar()},
-		ids:    make(map[collection.ScalarValue]uint32),
+		seed:   maphash.MakeSeed(),
+		index:  slotIndex{slots: nil, used: 0},
 	}
 }
 
 func (values *dictionary) intern(value collection.ScalarValue) (uint32, error) {
-	if id, found := values.ids[value]; found {
+	hash := maphash.Comparable(values.seed, value)
+	if id, found := values.index.find(
+		hash,
+		func(number uint32) bool { return values.values[number] == value },
+	); found {
 		return id, nil
 	}
 
@@ -110,19 +117,15 @@ func (values *dictionary) intern(value collection.ScalarValue) (uint32, error) {
 
 	id := uint32(next)
 	values.values = append(values.values, value)
-	values.ids[value] = id
+	values.index.add(
+		hash,
+		id,
+		func(saved uint32) uint64 {
+			return maphash.Comparable(values.seed, values.values[saved])
+		},
+	)
 
 	return id, nil
-}
-
-type row struct {
-	id            string
-	relativePath  string
-	splitPart     int32
-	splitRecorded bool
-	dataOffset    int64
-	dataLength    int64
-	cells         []uint32
 }
 
 // Lock mutex before reading or changing collection state. The directory path
@@ -133,12 +136,13 @@ type codeCollection struct {
 	header       collectionHeader
 	columnIndex  map[string]int
 	dictionaries []*dictionary
-	rows         []row
-	codes        []staticembed.Code
-	byID         map[string]int
-	rowsFile     *os.File
-	dataFile     *os.File
-	dataSize     int64
+	table        *rowTable
+	// cellBuffer and scratch are for changes under the exclusive lock.
+	cellBuffer []uint32
+	scratch    recordScratch
+	rowsFile   *os.File
+	dataFile   *os.File
+	dataSize   int64
 	// logSize stores the row log size that the state in memory includes.
 	logSize int64
 	// headerInfo stores the header file identity that the state in memory includes.
@@ -347,9 +351,9 @@ func loadCollection(dir string) (*codeCollection, error) {
 		header:       header,
 		columnIndex:  nil,
 		dictionaries: nil,
-		rows:         nil,
-		codes:        nil,
-		byID:         make(map[string]int),
+		table:        newRowTable(len(header.Declaration.Scalars)),
+		cellBuffer:   nil,
+		scratch:      recordScratch{payload: nil, cells: nil, texts: nil},
 		rowsFile:     nil,
 		dataFile:     nil,
 		dataSize:     0,
@@ -521,7 +525,7 @@ func (stored *codeCollection) replay() error {
 			)
 		}
 
-		payload := make([]byte, length)
+		payload := stored.scratch.payloadOf(int(length))
 		if _, err := io.ReadFull(reader, payload); err != nil {
 			return failed(fmt.Sprintf("read row log in %s at offset %d", stored.dir, offset), err)
 		}
@@ -570,7 +574,7 @@ func (stored *codeCollection) checkRecord(
 		)
 	}
 
-	record, err := decodeRecord(payload, stored.header.Declaration.Scalars)
+	record, err := stored.scratch.decode(payload, stored.header.Declaration.Scalars)
 	if err != nil {
 		// Replay returns decode failures without truncating the row log. A checksum match does not prove that the payload is decodable.
 		return record, true, failed(
@@ -748,13 +752,16 @@ func (stored *codeCollection) truncateRows(offset int64, cause error) error {
 
 func (stored *codeCollection) apply(record rowRecord) error {
 	if record.kind == recordDelete {
-		stored.remove(record.id)
+		stored.table.remove(record.id)
 		stored.dead++
 
 		return nil
 	}
 
-	cells := make([]uint32, len(stored.header.Declaration.Scalars))
+	cells := slices.Grow(stored.cellBuffer[:0], stored.table.columns)[:stored.table.columns]
+	clear(cells)
+
+	stored.cellBuffer = cells
 	for _, cell := range record.cells {
 		id, err := stored.dictionaries[cell.column].intern(cell.value)
 		if err != nil {
@@ -764,46 +771,16 @@ func (stored *codeCollection) apply(record rowRecord) error {
 		cells[cell.column] = id
 	}
 
-	next := row{
-		id:            record.id,
-		relativePath:  record.relativePath,
-		splitPart:     record.splitPart,
-		splitRecorded: record.splitRecorded,
-		dataOffset:    record.dataOffset,
-		dataLength:    record.dataLength,
-		cells:         cells,
+	replaced, err := stored.table.put(record, cells)
+	if err != nil {
+		return failed("store a row of "+stored.dir, err)
 	}
-	if position, found := stored.byID[record.id]; found {
-		stored.rows[position] = next
-		stored.codes[position] = record.code
+
+	if replaced {
 		stored.dead++
-
-		return nil
 	}
-
-	stored.byID[record.id] = len(stored.rows)
-	stored.rows = append(stored.rows, next)
-	stored.codes = append(stored.codes, record.code)
 
 	return nil
-}
-
-func (stored *codeCollection) remove(id string) {
-	position, found := stored.byID[id]
-	if !found {
-		return
-	}
-
-	last := len(stored.rows) - 1
-	if position != last {
-		stored.rows[position] = stored.rows[last]
-		stored.codes[position] = stored.codes[last]
-		stored.byID[stored.rows[position].id] = position
-	}
-
-	stored.rows = stored.rows[:last]
-	stored.codes = stored.codes[:last]
-	delete(stored.byID, id)
 }
 
 // write syncs new data before appending its offsets to the row log.
@@ -869,7 +846,7 @@ func (stored *codeCollection) write(records []rowRecord, blobs [][]byte) error {
 		}
 	}
 
-	if stored.dead > compactMinimumDead && stored.dead > len(stored.rows) {
+	if stored.dead > compactMinimumDead && stored.dead > stored.table.count() {
 		// write has already synced and applied the records.
 		_ = stored.compact()
 	}
@@ -878,17 +855,18 @@ func (stored *codeCollection) write(records []rowRecord, blobs [][]byte) error {
 }
 
 func (stored *codeCollection) recordOf(position int) rowRecord {
-	current := stored.rows[position]
-	record := emptyRecord(recordUpsert, current.id)
-	record.code = stored.codes[position]
-	record.relativePath = current.relativePath
+	current := stored.table.rows.at(position)
+	record := emptyRecord(recordUpsert, stored.table.id(position))
+	record.code = *stored.table.codes.at(position)
+	record.relativePath = stored.table.path(position)
 	record.splitPart = current.splitPart
 	record.splitRecorded = current.splitRecorded
 	record.dataOffset = current.dataOffset
 	record.dataLength = current.dataLength
 
-	record.cells = make([]storedCell, 0, len(current.cells))
-	for column, id := range current.cells {
+	record.cells = make([]storedCell, 0, stored.table.columns)
+	for column := range stored.table.columns {
+		id := stored.table.cell(position, column)
 		if id == 0 {
 			continue
 		}
@@ -903,15 +881,15 @@ func (stored *codeCollection) recordOf(position int) rowRecord {
 }
 
 func (stored *codeCollection) readBlob(position int) (string, string, error) {
-	current := stored.rows[position]
+	current := stored.table.rows.at(position)
 	blob := make([]byte, current.dataLength)
 	if _, err := stored.dataFile.ReadAt(blob, current.dataOffset); err != nil {
-		return "", "", failed("read data of row "+current.id, err)
+		return "", "", failed("read data of row "+stored.table.id(position), err)
 	}
 
 	content, metadata, err := decodeBlob(blob)
 	if err != nil {
-		return "", "", failed("decode data of row "+current.id, err)
+		return "", "", failed("decode data of row "+stored.table.id(position), err)
 	}
 
 	return content, metadata, nil
@@ -926,7 +904,7 @@ func (stored *codeCollection) cell(
 		return collection.AbsentCell(column.Name)
 	}
 
-	id := stored.rows[position].cells[index]
+	id := stored.table.cell(position, index)
 	if id == 0 {
 		return collection.AbsentCell(column.Name)
 	}

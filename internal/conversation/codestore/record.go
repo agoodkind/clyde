@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"hash/crc32"
 	"math"
+	"slices"
 
 	"goodkind.io/clyde/internal/conversation/staticembed"
 	"goodkind.io/lm-semantic-search/collection"
@@ -155,6 +156,37 @@ type decoder struct {
 	err  error
 }
 
+// recordScratch has buffers that the records of one replay use in turn. A
+// decoded record is valid until the next one.
+type recordScratch struct {
+	payload []byte
+	cells   []storedCell
+	// texts has the texts of the columns, because most rows repeat them.
+	texts map[string]string
+}
+
+func (scratch *recordScratch) payloadOf(length int) []byte {
+	scratch.payload = slices.Grow(scratch.payload[:0], length)[:length]
+
+	return scratch.payload
+}
+
+func (scratch *recordScratch) decode(
+	payload []byte,
+	columns []collection.ScalarColumn,
+) (rowRecord, error) {
+	if scratch.texts == nil {
+		scratch.texts = make(map[string]string)
+	}
+
+	record, err := decodeRecord(payload, columns, scratch)
+	if record.cells != nil {
+		scratch.cells = record.cells
+	}
+
+	return record, err
+}
+
 func (reader *decoder) byteValue() byte {
 	if reader.err != nil || len(reader.data) == 0 {
 		reader.err = errMalformedRecord
@@ -215,7 +247,31 @@ func (reader *decoder) stringValue() string {
 	return value
 }
 
-func decodeRecord(payload []byte, columns []collection.ScalarColumn) (rowRecord, error) {
+func (reader *decoder) knownText(texts map[string]string) string {
+	length := reader.count(int64(len(reader.data)))
+	if reader.err != nil {
+		return ""
+	}
+
+	value := reader.data[:length]
+	reader.data = reader.data[length:]
+
+	// This lookup does not copy the bytes.
+	if known, found := texts[string(value)]; found {
+		return known
+	}
+
+	text := string(value)
+	texts[text] = text
+
+	return text
+}
+
+func decodeRecord(
+	payload []byte,
+	columns []collection.ScalarColumn,
+	scratch *recordScratch,
+) (rowRecord, error) {
 	reader := &decoder{data: payload, err: nil}
 	kind := reader.byteValue()
 	record := emptyRecord(kind, reader.stringValue())
@@ -246,11 +302,7 @@ func decodeRecord(payload []byte, columns []collection.ScalarColumn) (rowRecord,
 		return record, errMalformedRecord
 	}
 
-	if cellCount > 0 {
-		record.cells = make([]storedCell, 0, len(columns))
-	} else {
-		record.cells = []storedCell{}
-	}
+	record.cells = scratch.cells[:0]
 
 	for range cellCount {
 		column := reader.count(int64(len(columns) - 1))
@@ -273,7 +325,7 @@ func decodeRecord(payload []byte, columns []collection.ScalarColumn) (rowRecord,
 			cell.value.Null = false
 			switch columnType {
 			case collection.ScalarTypeString:
-				cell.value.String = reader.stringValue()
+				cell.value.String = reader.knownText(scratch.texts)
 			case collection.ScalarTypeBool:
 				cell.value.Bool = reader.byteValue() == 1
 			case collection.ScalarTypeInt64:

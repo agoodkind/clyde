@@ -51,11 +51,11 @@ func (stored *codeCollection) compareCandidates(left, right candidate) int {
 		return left.distance - right.distance
 	}
 
-	return strings.Compare(stored.rows[left.position].id, stored.rows[right.position].id)
+	return strings.Compare(stored.table.id(left.position), stored.table.id(right.position))
 }
 
 func (stored *codeCollection) groupKey(position int, column int) uint32 {
-	key := stored.rows[position].cells[column]
+	key := stored.table.cell(position, column)
 	if key != 0 && stored.dictionaries[column].values[key].Null {
 		return 0
 	}
@@ -136,8 +136,8 @@ func (stored *codeCollection) rank(
 	matches predicate,
 	walk rankingWalk,
 ) ([]candidate, error) {
-	workers := max(min(runtime.GOMAXPROCS(0), len(stored.rows)/rankingWorkerRows), 1)
-	chunk := (len(stored.rows) + workers - 1) / workers
+	workers := max(min(runtime.GOMAXPROCS(0), stored.table.count()/rankingWorkerRows), 1)
+	chunk := (stored.table.count() + workers - 1) / workers
 	partials := make([]*selection, workers)
 	var panicked atomic.Bool
 	var group sync.WaitGroup
@@ -161,13 +161,13 @@ func (stored *codeCollection) rank(
 			best := stored.newSelection(walk)
 			start := worker * chunk
 
-			end := min(start+chunk, len(stored.rows))
+			end := min(start+chunk, stored.table.count())
 			for position := start; position < end; position++ {
 				if matches(position) != truthTrue {
 					continue
 				}
 
-				distance := query.Distance(stored.codes[position])
+				distance := query.Distance(*stored.table.codes.at(position))
 				if distance > walk.maxDistance {
 					continue
 				}

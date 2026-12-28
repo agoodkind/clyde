@@ -270,9 +270,7 @@ func (stored *codeCollection) reload() error {
 	stored.headerInfo = fresh.headerInfo
 	stored.columnIndex = fresh.columnIndex
 	stored.dictionaries = fresh.dictionaries
-	stored.rows = fresh.rows
-	stored.codes = fresh.codes
-	stored.byID = fresh.byID
+	stored.table = fresh.table
 	stored.rowsFile = fresh.rowsFile
 	stored.dataFile = fresh.dataFile
 	stored.dataSize = fresh.dataSize
