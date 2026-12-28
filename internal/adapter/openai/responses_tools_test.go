@@ -404,3 +404,59 @@ func TestExtractDiscoveredToolsFromInputIncludesAdditionalTools(t *testing.T) {
 		t.Fatalf("tools = %+v, want [extra_tool apply_patch]", tools)
 	}
 }
+
+func TestResponsesCallLessToolOutputMapsToUserMessage(t *testing.T) {
+	t.Parallel()
+
+	delegation := `<codex_delegation>` +
+		`<source_thread_id>01a2bee3-6ff2-7f50-a607-11bacd1c8950</source_thread_id>` +
+		`<input>MAPLE-472</input></codex_delegation>`
+
+	cases := []struct {
+		name string
+		raw  string
+	}{
+		{
+			name: "function_call_output without call_id",
+			raw: `{"type":"function_call_output","id":"fco_1",` +
+				`"name":"send_message_to_thread","namespace":"codex_tui",` +
+				`"output":"` + delegation + `"}`,
+		},
+		{
+			name: "custom_tool_call_output with blank call_id",
+			raw: `{"type":"custom_tool_call_output","call_id":"   ",` +
+				`"output":"` + delegation + `"}`,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(
+			tc.name,
+			func(t *testing.T) {
+				t.Parallel()
+
+				var item ResponsesInputMessage
+				if err := json.Unmarshal([]byte(tc.raw), &item); err != nil {
+					t.Fatalf("unmarshal input: %v", err)
+				}
+
+				msg, ok, err := item.ToolMessage()
+				if err != nil || !ok {
+					t.Fatalf("ToolMessage() = (%+v, %v, %v), want ok with nil error", msg, ok, err)
+				}
+
+				if msg.Role != "user" {
+					t.Fatalf("Role = %q, want %q", msg.Role, "user")
+				}
+
+				if msg.ToolCallID != "" {
+					t.Fatalf("ToolCallID = %q, want empty", msg.ToolCallID)
+				}
+
+				if got := FlattenContent(msg.Content); got != delegation {
+					t.Fatalf("Content = %q, want %q", got, delegation)
+				}
+			},
+		)
+	}
+}
