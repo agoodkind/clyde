@@ -49,13 +49,26 @@ type metadataWithChannel struct {
 type Parser struct {
 	mu         sync.Mutex
 	discovered map[string]discoveredThread
+	// snapshots stores the threads of the last Discover for each database path.
+	snapshots map[string]threadSnapshot
+	// readThreadRows reads every thread row of one data root. The result is
+	// false when the read failed.
+	readThreadRows func(context.Context, zedstore.DataRoot) ([]zedstore.ThreadRow, bool)
+	// parseThread decodes one stored thread payload.
+	parseThread func(zedstore.DataType, []byte) (zedstore.ThreadDocument, error)
 }
 
 var _ conversation.Parser = (*Parser)(nil)
 
 // New returns a Zed conversation parser.
 func New() *Parser {
-	return &Parser{mu: sync.Mutex{}, discovered: make(map[string]discoveredThread)}
+	return &Parser{
+		mu:             sync.Mutex{},
+		discovered:     make(map[string]discoveredThread),
+		snapshots:      make(map[string]threadSnapshot),
+		readThreadRows: readThreadRowsForRoot,
+		parseThread:    zedstore.ParseThreadDocument,
+	}
 }
 
 // Provider reports that this parser handles Zed artifacts.
@@ -64,7 +77,8 @@ func (*Parser) Provider() providerid.Provider {
 }
 
 // Discover resolves local Zed data roots, reads thread rows plus sidebar
-// metadata, and returns native Zed thread candidates.
+// metadata, and returns native Zed thread candidates. It reuses the threads of
+// the last Discover while the threads database file is unchanged.
 func (p *Parser) Discover(
 	ctx context.Context,
 	_ map[string]conversation.Record,
@@ -85,77 +99,27 @@ func (p *Parser) Discover(
 
 	candidates := make([]conversation.ScanCandidate, 0)
 	discovered := make(map[string]discoveredThread)
+	snapshots := make(map[string]threadSnapshot, len(roots))
+
+	p.mu.Lock()
+	priorSnapshots := p.snapshots
+	p.mu.Unlock()
 
 	for _, root := range roots {
-		rows, err := readThreadRowsForRoot(ctx, root)
-		if err != nil {
-			return nil, err
-		}
-
+		snapshot := p.loadThreadSnapshot(ctx, root, priorSnapshots[root.ThreadsDBPath])
+		snapshots[root.ThreadsDBPath] = snapshot
 		terminalMetadata := readTerminalMetadataForRoot(ctx, root)
-		if len(rows) == 0 && len(terminalMetadata) == 0 {
+		if len(snapshot.threads) == 0 && len(terminalMetadata) == 0 {
 			continue
 		}
 
 		metadataByThread := readMetadataForRoot(ctx, root)
 		rootHash := RootHash(root.RootDir)
 
-		for _, row := range rows {
-			// A thread whose sidebar metadata names an agent is a subagent thread.
-			// Discovery admits it and ScanRecord classifies it, so the one
-			// conversation setting decides whether it is served. Dropping it here
-			// instead would be a second, always-on skip the setting could not reach.
-			metadata, ok := metadataByThread[row.ThreadID]
-			if !ok {
-				continue
-			}
-
-			thread, err := zedstore.ParseThreadDocument(row.DataType, row.Data)
-			if err != nil {
-				slog.WarnContext(
-					ctx,
-					"providers.zed.parser.discover_parse_thread_payload_failed",
-					"concern",
-					concern,
-					"component",
-					"zed",
-					"path",
-					root.ThreadsDBPath,
-					"thread_id",
-					row.ThreadID,
-					"data_type",
-					string(row.DataType),
-					"err",
-					err,
-				)
-				continue
-			}
-
-			path := buildVirtualPathFromRootHash(rootHash, metadata.Channel, row.ThreadID)
-			if path == "" {
-				continue
-			}
-
-			candidates = append(
-				candidates,
-				conversation.ScanCandidate{
-					MetadataChanged: false,
-					Path:            path,
-					Selector:        "",
-					Stamp: conversation.FileStamp{
-						Size:  int64(len(row.Data)),
-						Mtime: row.UpdatedAt,
-					},
-				},
-			)
-			discovered[path] = newNativeDiscoveredThread(
-				row,
-				thread,
-				metadata.Metadata,
-				root.RootDir,
-				metadata.Channel,
-			)
-		}
+		candidates = append(
+			candidates,
+			p.nativeCandidates(ctx, root, snapshot, metadataByThread, discovered)...,
+		)
 
 		for _, terminal := range terminalMetadata {
 			path := buildVirtualPathFromRootHash(
@@ -193,6 +157,7 @@ func (p *Parser) Discover(
 
 	p.mu.Lock()
 	p.discovered = discovered
+	p.snapshots = snapshots
 	p.mu.Unlock()
 
 	return candidates, nil
@@ -368,13 +333,15 @@ func emptyMessage() transcript.Message {
 	}
 }
 
+// readThreadRowsForRoot reads every thread row of one data root. A missing
+// database and a failed read both return false, and only a failure logs.
 func readThreadRowsForRoot(
 	ctx context.Context,
 	root zedstore.DataRoot,
-) ([]zedstore.ThreadRow, error) {
+) ([]zedstore.ThreadRow, bool) {
 	if _, err := os.Stat(root.ThreadsDBPath); err != nil {
 		if os.IsNotExist(err) {
-			return nil, nil
+			return nil, false
 		}
 
 		slog.WarnContext(
@@ -388,7 +355,7 @@ func readThreadRowsForRoot(
 			err,
 		)
 
-		return nil, nil
+		return nil, false
 	}
 
 	db, err := zedstore.OpenReadOnlyDatabase(ctx, root.ThreadsDBPath)
@@ -404,7 +371,7 @@ func readThreadRowsForRoot(
 			err,
 		)
 
-		return nil, nil
+		return nil, false
 	}
 
 	defer func() { _ = db.Close() }()
@@ -422,10 +389,10 @@ func readThreadRowsForRoot(
 			err,
 		)
 
-		return nil, nil
+		return nil, false
 	}
 
-	return rows, nil
+	return rows, true
 }
 
 func readMetadataForRoot(
