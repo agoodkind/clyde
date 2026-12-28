@@ -74,6 +74,9 @@ classified".
 - Cached records re-derive only when the artifact stamp changes or
   `cacheFormatVersion` is raised. A parser classification change without a
   version bump leaves stale classifications in place indefinitely.
+- The `conversation.index.cache_written` event reports `changed_rows`, the number
+  of rows that a refresh wrote. The `conversation.database.replaced` event reports
+  a damaged database that the refresh replaced.
 - Origin classification separates user conversations from subagent machinery;
   the skip counters in the daemon log say how many were withheld and why.
 - Duplicate-artifact id collisions resolve to one record; a conversation you

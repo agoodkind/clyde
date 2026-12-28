@@ -106,6 +106,17 @@ type MultiConversationScanState struct {
 	CompleteOffset int64     `json:"complete_offset"`
 }
 
+// Equal reports whether both states end at the same position of the same file
+// content.
+//
+// Two states that are equal, although the times use different zones:
+//
+//	{"stamp": {"size": 31, "mtime": "2026-12-01T09:00:00Z"}, "complete_offset": 29}
+//	{"stamp": {"size": 31, "mtime": "2026-12-01T10:00:00+01:00"}, "complete_offset": 29}
+func (state MultiConversationScanState) Equal(other MultiConversationScanState) bool {
+	return state.Stamp.Equal(other.Stamp) && state.CompleteOffset == other.CompleteOffset
+}
+
 // LoadOptions configures how [Parser.Stream] reads a single artifact.
 type LoadOptions struct {
 	IncludeSystemPrompts  bool

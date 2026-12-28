@@ -2,7 +2,6 @@ package conversation
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -15,7 +14,7 @@ import (
 func staleIndexServingCache(t *testing.T, cacheBody string, includeSubagents bool) *Index {
 	t.Helper()
 	cachePath := filepath.Join(t.TempDir(), cacheFilename)
-	if err := os.WriteFile(cachePath, []byte(cacheBody), 0o600); err != nil {
+	if err := os.WriteFile(legacyCachePath(cachePath), []byte(cacheBody), 0o600); err != nil {
 		t.Fatalf("write conversation cache: %v", err)
 	}
 
@@ -71,10 +70,9 @@ func TestListKeepsUnclassifiedCachedRecordsVisible(t *testing.T) {
 	}
 }
 
-// TestWrittenCacheRoundTripsOriginAndVersion proves a cache this binary writes
-// carries both the origin of each conversation and the format version, which is
-// what lets the setting be flipped without deleting the cache.
-func TestWrittenCacheRoundTripsOriginAndVersion(t *testing.T) {
+// TestWrittenCacheRoundTripsOrigin proves that the cache stores the origin of
+// each conversation. A changed setting needs no new scan.
+func TestWrittenCacheRoundTripsOrigin(t *testing.T) {
 	t.Parallel()
 	cachePath := filepath.Join(t.TempDir(), cacheFilename)
 	written := []Record{
@@ -100,47 +98,21 @@ func TestWrittenCacheRoundTripsOriginAndVersion(t *testing.T) {
 		t.Fatalf("write conversation cache: %v", err)
 	}
 
-	data, err := os.ReadFile(cachePath)
-	if err != nil {
-		t.Fatalf("read conversation cache: %v", err)
-	}
-
-	var cache cacheFile
-	if err := json.Unmarshal(data, &cache); err != nil {
-		t.Fatalf("decode conversation cache: %v", err)
-	}
-
-	if cache.Version != cacheFormatVersion {
-		t.Fatalf("version = %d, want %d", cache.Version, cacheFormatVersion)
-	}
-
-	if !cache.RefreshCompletedAt.Equal(completedAt) {
-		t.Fatalf("refresh completed at = %v, want %v", cache.RefreshCompletedAt, completedAt)
-	}
-
-	if len(cache.Records) != 1 || cache.Records[0].Origin != OriginSubagent {
-		t.Fatalf("cached records = %#v, want one subagent-origin record", cache.Records)
-	}
-
 	roundTripped, present, err := readCache(cachePath)
 	if err != nil {
 		t.Fatalf("re-read conversation cache: %v", err)
 	}
 
-	if len(roundTripped.Stamps) != 0 {
-		t.Fatalf("stamps = %v, want none; none were written", roundTripped.Stamps)
+	if len(roundTripped.stamps) != 0 {
+		t.Fatalf("stamps = %v, want none; none were written", roundTripped.stamps)
 	}
 
-	if !present || !roundTripped.RefreshCompletedAt.Equal(completedAt) {
-		t.Fatalf(
-			"cache metadata = present %t completed %v",
-			present,
-			roundTripped.RefreshCompletedAt,
-		)
+	if !present || !roundTripped.completedAt.Equal(completedAt) {
+		t.Fatalf("cache metadata = present %t completed %v", present, roundTripped.completedAt)
 	}
 
-	if len(roundTripped.Records) != 1 || !roundTripped.Records[0].IsSubagent() {
-		t.Fatalf("re-read records = %#v, want the subagent origin preserved", roundTripped.Records)
+	if len(roundTripped.records) != 1 || !roundTripped.records[0].IsSubagent() {
+		t.Fatalf("re-read records = %#v, want the subagent origin preserved", roundTripped.records)
 	}
 }
 
@@ -151,12 +123,12 @@ func TestReadCacheRejectsUnsupportedFormat(t *testing.T) {
 		t.Fatalf("WriteFile: %v", err)
 	}
 
-	cache, _, err := readCache(path)
-	if err == nil || len(cache.Records) != 0 || len(cache.Stamps) != 0 {
+	cache, _, err := readLegacyCache(t.Context(), path)
+	if err == nil || len(cache.records) != 0 || len(cache.stamps) != 0 {
 		t.Fatalf(
 			"unsupported cache returned records=%v stamps=%v err=%v",
-			cache.Records,
-			cache.Stamps,
+			cache.records,
+			cache.stamps,
 			err,
 		)
 	}

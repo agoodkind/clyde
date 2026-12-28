@@ -100,16 +100,7 @@ func TestConversationLookupErrorsAreConcise(t *testing.T) {
 				exportProbeSizingRollout,
 				exportProbeTextBody(exportProbeSizingRollout, "refresh probe"),
 			)
-			cachePath := filepath.Join(d.roots.Cache, "clyde", "conversation-index.json")
-			if err := os.Chmod(cachePath, 0o400); err != nil {
-				t.Fatal(err)
-			}
-
-			t.Cleanup(func() {
-				if err := os.Chmod(cachePath, 0o600); err != nil {
-					t.Error(err)
-				}
-			})
+			blockCacheWrites(t, d.roots)
 			assertLookupProbeMiss(t, d, "stale-missing-501")
 		},
 	)
@@ -148,9 +139,7 @@ func TestConversationLookupErrorsAreConcise(t *testing.T) {
 			})
 			cache := filepath.Join(roots.Cache, "clyde", "conversation-index.json")
 			installLocalProofTranscript(t, cache, "{")
-			if err := os.Chmod(cache, 0o400); err != nil {
-				t.Fatal(err)
-			}
+			blockCacheWrites(t, roots)
 
 			broken := startLocalProofDaemon(t, binaryPath, home, "--root", roots.Base)
 			deadline := time.Now().Add(sandboxStartTimeout)
@@ -176,6 +165,28 @@ func TestConversationLookupErrorsAreConcise(t *testing.T) {
 			assertLookupProbeFailure(t, broken, conversationID, "decode conversation cache")
 		},
 	)
+}
+
+// blockCacheWrites replaces the writer lock with a link to itself, which no
+// process can open. File permissions do not stop a daemon that already opened
+// the database.
+func blockCacheWrites(t *testing.T, roots sandbox.Roots) {
+	t.Helper()
+
+	lockPath := filepath.Join(roots.Cache, "clyde", "conversation-index.db.lock")
+	if err := os.Remove(lockPath); err != nil && !errors.Is(err, os.ErrNotExist) {
+		t.Fatal(err)
+	}
+
+	if err := os.Symlink(lockPath, lockPath); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Cleanup(func() {
+		if err := os.Remove(lockPath); err != nil {
+			t.Error(err)
+		}
+	})
 }
 
 func assertLookupProbeMiss(t *testing.T, d *localProofDaemon, selector string) {

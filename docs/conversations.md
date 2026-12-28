@@ -38,9 +38,21 @@ conversation metadata in a debounced background worker. Cached listing and statu
 reads do not start scans. Explicit refreshes wait for any refresh already running.
 
 A command can read stale cache data while a refresh is running. Unchanged passes
-skip cache encoding and writing. Changes to records, metadata, source membership,
-or saved append progress update the cache. Refreshes do not change provider files,
-and daemon shutdown and reload cancel and join the worker.
+do not write to the cache. A changed pass writes only the changed records, file
+stamps, and append positions, in one transaction. Refreshes do not change provider
+files, and daemon shutdown and reload cancel and join the worker.
+
+The cache and the history of observed request ids are two SQLite databases. The
+history is in the state folder, and a hard reset does not delete it. A power
+failure can lose the last writes of both databases without damaging them. When a
+database is damaged, the next refresh replaces it. Clyde rebuilds the cache from
+the provider files. It renames a damaged history database, which adds `.damaged`
+to the file name.
+
+Earlier versions store both in JSON files. Clyde imports these files and does not
+change or delete them. After a downgrade, the earlier version starts from its JSON
+files as they were at the upgrade and scans the transcripts that changed since
+then. The next upgrade imports request ids that the earlier version added.
 
 Cursor parent transcripts reuse decoded headers and resume links in memory. A
 normal append reads from the last complete record; an unfinished final line waits

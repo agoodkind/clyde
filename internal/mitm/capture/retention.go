@@ -76,6 +76,13 @@ func (s *Store) pruneHourFiles(ctx context.Context) error {
 		return nil
 	}
 
+	pass := s.newRetentionPass()
+	if s.settled.covers(pass, s.cfg.Now()) {
+		return nil
+	}
+
+	s.settled = unsettledPass()
+
 	files, err := listHourFiles(s.cfg.Dir, s.log)
 	if err != nil {
 		return err
@@ -93,7 +100,10 @@ func (s *Store) pruneHourFiles(ctx context.Context) error {
 		return err
 	}
 
+	pass.nextExpiry = s.nextHourFileExpiry(candidates)
 	if s.cfg.RetentionMaxBytes <= 0 {
+		s.settled = pass
+
 		return nil
 	}
 
@@ -104,7 +114,7 @@ func (s *Store) pruneHourFiles(ctx context.Context) error {
 
 	for _, file := range candidates {
 		if total <= s.cfg.RetentionMaxBytes {
-			return nil
+			break
 		}
 
 		deletedBytes, err := s.deleteHourFile(ctx, file, "max_bytes")
@@ -117,7 +127,11 @@ func (s *Store) pruneHourFiles(ctx context.Context) error {
 
 	if total > s.cfg.RetentionMaxBytes {
 		s.reportCurrentFileOverLimit(ctx, openPath, total)
+
+		return nil
 	}
+
+	s.settled = pass
 
 	return nil
 }
@@ -305,6 +319,10 @@ func (s *Store) deleteExpiredDriftChecks(ctx context.Context) (int64, error) {
 		s.log.WarnContext(ctx, "mitm.capture.retention_operation_failed", "err", err)
 
 		return 0, fmt.Errorf("count expired drift checks: %w", err)
+	}
+
+	if deleted > 0 {
+		s.noteWrite()
 	}
 
 	return deleted, nil

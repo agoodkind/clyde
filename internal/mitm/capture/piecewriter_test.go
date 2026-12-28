@@ -236,8 +236,11 @@ func TestCollectsRecordsUntilTheStoreCloses(t *testing.T) {
 	close(store.done)
 
 	first := queuedRecord{record: Record{RequestID: "first"}}
-	if batch := store.waitingRecords(first); len(batch) != 3 {
-		t.Errorf("batch has %d records, want 3", len(batch))
+	batch := newWaitingWrites()
+	batch.addRecord(first)
+	store.collectWaiting(&batch)
+	if len(batch.records) != 3 {
+		t.Errorf("batch has %d records, want 3", len(batch.records))
 	}
 }
 
@@ -246,7 +249,10 @@ func TestLargeRecordEndsTheBatch(t *testing.T) {
 	store.saveDelay = 24 * time.Hour
 
 	first := queuedRecord{record: Record{RequestBody: make([]byte, maximumBatchBytes)}}
-	if batch := store.waitingRecords(first); len(batch) != 1 {
-		t.Errorf("batch has %d records, want 1", len(batch))
+	batch := newWaitingWrites()
+	batch.addRecord(first)
+	store.collectWaiting(&batch)
+	if len(batch.records) != 1 {
+		t.Errorf("batch has %d records, want 1", len(batch.records))
 	}
 }

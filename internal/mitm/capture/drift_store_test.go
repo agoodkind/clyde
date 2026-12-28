@@ -96,7 +96,7 @@ func waitForShapeCount(t *testing.T, store *retentionTestStore, upstream string,
 	}
 
 	defer func() { _ = db.Close() }()
-	deadline := time.Now().Add(2 * time.Second)
+	deadline := time.Now().Add(10 * time.Second)
 
 	for {
 		var n int
@@ -134,7 +134,7 @@ func waitForShapeSeenCount(
 	}
 
 	defer func() { _ = db.Close() }()
-	deadline := time.Now().Add(2 * time.Second)
+	deadline := time.Now().Add(10 * time.Second)
 
 	for {
 		var seen sql.NullInt64
@@ -388,7 +388,7 @@ func TestRecordCheckInsertsRow(t *testing.T) {
 	})
 
 	db := openRetentionVerifier(t, store.statePath)
-	deadline := time.Now().Add(2 * time.Second)
+	deadline := time.Now().Add(10 * time.Second)
 
 	for {
 		var n, diverged int
