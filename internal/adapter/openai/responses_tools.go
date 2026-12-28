@@ -586,6 +586,7 @@ func (item ResponsesInputMessage) HasDiscoveredTools() bool {
 const (
 	assistantRole = "assistant"
 	toolRole      = "tool"
+	userRole      = "user"
 )
 
 type customToolInputPayload struct {
@@ -701,14 +702,22 @@ func (item ResponsesInputMessage) ToolMessage() (ChatMessage, bool, error) {
 				},
 			},
 		}
-	case "function_call_output":
+	case "function_call_output", ResponsesInputTypeCustomToolCallOutput:
 		content, err := NormalizeResponsesContent(item.Output)
 		if err != nil {
 			return message, true, err
 		}
 
-		message.Role = toolRole
-		message.ToolCallID = item.CallID
+		// Call-less tool outputs carry injected cross-thread deliveries
+		// without a preceding tool call in this conversation. Convert them to
+		// user messages so providers do not reject an unmatched tool result.
+		if strings.TrimSpace(item.CallID) == "" {
+			message.Role = userRole
+		} else {
+			message.Role = toolRole
+			message.ToolCallID = item.CallID
+		}
+
 		message.Content = content
 	case ResponsesInputTypeCustomToolCall:
 		message.Role = assistantRole
@@ -723,15 +732,6 @@ func (item ResponsesInputMessage) ToolMessage() (ChatMessage, bool, error) {
 				},
 			},
 		}
-	case ResponsesInputTypeCustomToolCallOutput:
-		content, err := NormalizeResponsesContent(item.Output)
-		if err != nil {
-			return message, true, err
-		}
-
-		message.Role = toolRole
-		message.ToolCallID = item.CallID
-		message.Content = content
 	case ResponsesInputTypeToolSearchCall:
 		message.Role = assistantRole
 		message.ToolCalls = []ToolCall{

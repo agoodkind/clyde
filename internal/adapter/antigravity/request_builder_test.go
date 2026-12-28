@@ -728,3 +728,45 @@ func TestBuildGenerateContentDefaultsEmptyToolCallArguments(t *testing.T) {
 		}
 	}
 }
+
+func TestBuildGenerateContentAcceptsCallLessResponsesToolOutput(t *testing.T) {
+	t.Parallel()
+
+	raw := `{"type":"function_call_output","id":"fco_1",` +
+		`"name":"send_message_to_thread","namespace":"codex_tui",` +
+		`"output":"<codex_delegation><source_thread_id>t1</source_thread_id>` +
+		`<input>MAPLE-472</input></codex_delegation>"}`
+
+	var item openai.ResponsesInputMessage
+	if err := json.Unmarshal([]byte(raw), &item); err != nil {
+		t.Fatalf("unmarshal input: %v", err)
+	}
+
+	delivered, ok, err := item.ToolMessage()
+	if err != nil || !ok {
+		t.Fatalf("ToolMessage() = (%+v, %v, %v), want ok with nil error", delivered, ok, err)
+	}
+
+	var request resolver.ResolvedRequest
+	request.Model = "gemini-fixture"
+	request.OpenAI.Messages = []openai.ChatMessage{
+		{Role: "user", Content: json.RawMessage(`"Reply READY now."`)},
+		{Role: "assistant", Content: json.RawMessage(`"READY"`)},
+		delivered,
+	}
+
+	body, err := antigravity.BuildGenerateContent(request, false)
+	if err != nil {
+		t.Fatalf("BuildGenerateContent: %v", err)
+	}
+
+	if len(body.Contents) != 3 {
+		t.Fatalf("got %d contents, want 3", len(body.Contents))
+	}
+
+	last := body.Contents[2]
+	if last.Role != "user" || len(last.Parts) != 1 || last.Parts[0].Text == nil ||
+		!strings.Contains(*last.Parts[0].Text, "MAPLE-472") {
+		t.Fatalf("unexpected delivered turn: %+v", last)
+	}
+}
