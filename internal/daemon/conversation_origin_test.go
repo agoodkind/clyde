@@ -2,7 +2,6 @@ package daemon
 
 import (
 	"context"
-	"encoding/json"
 	"os"
 	"path/filepath"
 	"testing"
@@ -524,27 +523,21 @@ func TestSkippedSubagentConversationStaysInTheCache(t *testing.T) {
 		)
 	}
 
-	cachePath := filepath.Join(config.GlobalCacheDir(), "conversation-index.json")
-	data, err := os.ReadFile(cachePath)
+	reloaded := conversation.NewIndex(newConversationRegistry(), config.ConversationConfig{})
+
+	cached, err := reloaded.List(t.Context())
 	if err != nil {
 		t.Fatalf("read conversation cache: %v", err)
 	}
 
-	var cache struct {
-		Records []conversation.Record `json:"records"`
-	}
-	if err := json.Unmarshal(data, &cache); err != nil {
-		t.Fatalf("decode conversation cache: %v", err)
-	}
-
-	if !containsArtifactFilename(cache.Records, originTestSubagentFilename) {
+	if !containsArtifactFilename(cached, originTestSubagentFilename) {
 		t.Fatalf(
 			"cached artifacts = %v, want the hidden subagent conversation retained",
-			artifactFilenames(cache.Records),
+			artifactFilenames(cached),
 		)
 	}
 
-	for _, record := range cache.Records {
+	for _, record := range cached {
 		if filepath.Base(record.ArtifactPath) != originTestSubagentFilename {
 			continue
 		}

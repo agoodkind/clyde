@@ -110,13 +110,7 @@ func scan(ctx context.Context, registry *Registry, prior scanCache) (scanResult,
 			func(a, b Record) bool { return reflect.DeepEqual(a, b) },
 		) ||
 		!maps.EqualFunc(prior.stamps, stamps, FileStamp.Equal) ||
-		!maps.EqualFunc(
-			prior.multiStates,
-			multiStates,
-			func(a, b MultiConversationScanState) bool {
-				return a.Stamp.Equal(b.Stamp) && a.CompleteOffset == b.CompleteOffset
-			},
-		)
+		!maps.EqualFunc(prior.multiStates, multiStates, MultiConversationScanState.Equal)
 
 	return scanResult{changed: changed, records: out, stamps: stamps, multiStates: multiStates}, nil
 }
@@ -309,10 +303,13 @@ func recordsForArtifact(records map[string]Record, path string) []Record {
 	return grouped
 }
 
+// recordKeySeparator cannot occur in a file path.
+const recordKeySeparator = "\x00"
+
 func recordKey(path string, selector string) string {
 	if selector == "" {
 		return path
 	}
 
-	return path + "\x00" + selector
+	return path + recordKeySeparator + selector
 }

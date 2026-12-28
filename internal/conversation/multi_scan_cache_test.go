@@ -31,13 +31,13 @@ func TestMultiConversationScanStateRoundTripsCache(t *testing.T) {
 		t.Fatalf("read cache: %v", err)
 	}
 
-	if len(cache.Records) != 2 {
-		t.Fatalf("records = %+v, want %+v", cache.Records, records)
+	if len(cache.records) != 2 {
+		t.Fatalf("records = %+v, want %+v", cache.records, records)
 	}
 
 	var agentSelector string
 
-	for _, record := range cache.Records {
+	for _, record := range cache.records {
 		if record.ID == "copilot:agent" {
 			agentSelector = record.Selector
 		}
@@ -47,19 +47,19 @@ func TestMultiConversationScanStateRoundTripsCache(t *testing.T) {
 		t.Fatalf("agent selector = %q, want agent-1", agentSelector)
 	}
 
-	if !cache.Stamps[recordKey(artifactPath, "agent-1")].Equal(stamp) {
+	if !cache.stamps[recordKey(artifactPath, "agent-1")].Equal(stamp) {
 		t.Fatalf(
 			"agent stamp = %+v, want %+v",
-			cache.Stamps[recordKey(artifactPath, "agent-1")],
+			cache.stamps[recordKey(artifactPath, "agent-1")],
 			stamp,
 		)
 	}
 
-	if cache.MultiStates[artifactPath].CompleteOffset != 29 ||
-		!cache.MultiStates[artifactPath].Stamp.Equal(stamp) {
+	if cache.multiStates[artifactPath].CompleteOffset != 29 ||
+		!cache.multiStates[artifactPath].Stamp.Equal(stamp) {
 		t.Fatalf(
 			"scan state = %+v, want offset 29 and stamp %+v",
-			cache.MultiStates[artifactPath],
+			cache.multiStates[artifactPath],
 			stamp,
 		)
 	}

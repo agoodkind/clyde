@@ -373,7 +373,18 @@ func TestHardResetDefaultInventoryIncludesHooksLogsAndLocks(t *testing.T) {
 		capture.StatePath(cfg.MITM.CaptureDir) + "-wal",
 		capture.StatePath(cfg.MITM.CaptureDir) + "-shm",
 		capture.SegmentDirectory(cfg.MITM.CaptureDir),
+		filepath.Join(config.GlobalCacheDir(), "conversation-index.db"),
+		filepath.Join(config.GlobalCacheDir(), "conversation-index.db-wal"),
+		filepath.Join(config.GlobalCacheDir(), "conversation-index.json"),
 	}
+	history := filepath.Dir(conversation.RetainedPath())
+
+	for _, target := range targets {
+		if target.Path == history || filepath.Dir(target.Path) == history {
+			t.Fatalf("reset deletes the conversation history: %s", target.Path)
+		}
+	}
+
 	for _, path := range want {
 		found := false
 

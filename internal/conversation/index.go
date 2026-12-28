@@ -4,12 +4,9 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
-	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -22,9 +19,10 @@ import (
 )
 
 const (
-	cacheFilename   = "conversation-index.json"
 	refreshDebounce = 30 * time.Second
-	// Only the current format is supported; operators reset derived state on upgrade.
+	// cacheFormatVersion covers the database and the JSON file of earlier
+	// versions, because both store the same record shape. A new number makes
+	// both unreadable, and the next background refresh replaces the database.
 	cacheFormatVersion = 5
 )
 
@@ -39,9 +37,20 @@ type Index struct {
 	registry         *Registry
 	records          []Record
 	// retained lists records of conversations with deleted transcripts. The index reads and writes these records at retainedPath.
-	retained         []Record
-	retainedPath     string
+	retained     []Record
+	retainedPath string
+	// stored is the state that the last load or write of this index found in the
+	// cache database. A write compares the new state with it.
+	stored           cacheState
+	cacheDatabase    databaseFile
 	observedRequests observedRequestMap
+	// unsavedRequests lists the pairs that the database does not contain yet.
+	unsavedRequests  map[observedPair]bool
+	observedDatabase databaseFile
+	// observedStale is true until a write imports the JSON file or repairs the
+	// database.
+	observedStale    bool
+	observedLoaded   bool
 	prevRecords      map[string]Record
 	prevStamps       map[string]FileStamp
 	prevMultiStates  map[string]MultiConversationScanState
@@ -71,7 +80,13 @@ func NewIndex(registry *Registry, conversationConfig config.ConversationConfig) 
 		records:          nil,
 		retained:         nil,
 		retainedPath:     RetainedPath(),
+		stored:           emptyCacheState(),
+		cacheDatabase:    newDatabaseFile(),
 		observedRequests: nil,
+		unsavedRequests:  nil,
+		observedDatabase: newDatabaseFile(),
+		observedStale:    false,
+		observedLoaded:   false,
 		prevRecords:      nil,
 		prevStamps:       nil,
 		prevMultiStates:  nil,
@@ -99,11 +114,6 @@ func NewIndex(registry *Registry, conversationConfig config.ConversationConfig) 
 	}
 }
 
-// CachePath returns the owned conversation records and scan-offset cache.
-func CachePath() string {
-	return filepath.Join(config.GlobalCacheDir(), cacheFilename)
-}
-
 // Start runs a periodic debounced cache refresh until ctx is canceled.
 func (idx *Index) Start(ctx context.Context, interval time.Duration) {
 	if interval <= 0 {
@@ -112,7 +122,7 @@ func (idx *Index) Start(ctx context.Context, interval time.Duration) {
 
 	// Load cached records and stamps before scheduling the first refresh. The
 	// worker can then reuse unchanged transcripts when the cache becomes due.
-	if err := idx.loadOnce(); err != nil {
+	if err := idx.loadOnce(ctx); err != nil {
 		slog.WarnContext(
 			ctx,
 			"conversation.index.start_load_failed",
@@ -135,6 +145,8 @@ func (idx *Index) Start(ctx context.Context, interval time.Duration) {
 	}
 
 	idx.mu.Unlock()
+	idx.cacheDatabase.retain()
+	idx.observedDatabase.retain()
 	defer func() {
 		idx.mu.Lock()
 		run := idx.refreshRun
@@ -142,6 +154,9 @@ func (idx *Index) Start(ctx context.Context, interval time.Duration) {
 		if run != nil {
 			<-run.done
 		}
+
+		idx.cacheDatabase.release(ctx, idx.cachePath)
+		idx.observedDatabase.release(ctx, idx.observedDatabasePath())
 	}()
 	timer := time.NewTimer(firstRefreshDelay)
 	defer timer.Stop()
@@ -159,7 +174,7 @@ func (idx *Index) Start(ctx context.Context, interval time.Duration) {
 
 // List returns the cached records without starting a refresh.
 func (idx *Index) List(ctx context.Context) ([]Record, error) {
-	if err := idx.loadOnce(); err != nil {
+	if err := idx.loadOnce(ctx); err != nil {
 		return nil, err
 	}
 
@@ -541,7 +556,7 @@ func (idx *Index) resolve(
 		return Record{}, errors.New("conversation selector is required")
 	}
 
-	if err := idx.loadOnce(); err != nil {
+	if err := idx.loadOnce(ctx); err != nil {
 		return Record{}, err
 	}
 
@@ -573,7 +588,7 @@ func (idx *Index) resolve(
 
 func (idx *Index) refreshWithReason(ctx context.Context, reason RefreshReason) (err error) {
 	defer trace.Op(ctx, "conversation.index.refresh")(&err)
-	if err := idx.loadOnce(); err != nil {
+	if err := idx.loadOnce(ctx); err != nil {
 		return err
 	}
 
@@ -668,12 +683,12 @@ func (idx *Index) refresh(ctx context.Context, prior scanCache, reason RefreshRe
 	}
 
 	sortRecords(result.records)
-	retained, observed, completedAt, err := idx.persistRefreshState(ctx, result)
+	retained, stored, completedAt, err := idx.persistRefreshState(ctx, result)
 	if err != nil {
 		return err
 	}
 
-	idx.installRefreshResult(result, retained, observed, completedAt)
+	idx.installRefreshResult(result, retained, stored, completedAt)
 	cacheChanged = result.changed
 	if result.changed {
 		idx.reportSkippedSubagents(ctx, result.records)
@@ -685,11 +700,11 @@ func (idx *Index) refresh(ctx context.Context, prior scanCache, reason RefreshRe
 func (idx *Index) persistRefreshState(
 	ctx context.Context,
 	result scanResult,
-) ([]Record, observedRequestMap, time.Time, error) {
+) ([]Record, cacheState, time.Time, error) {
 	idx.mu.Lock()
 	previous := idx.records
 	retainedBefore := idx.retained
-	observedBefore := idx.observedRequests
+	stored := idx.stored
 	idx.mu.Unlock()
 
 	// Save retained records before writing the cache. If the cache write fails,
@@ -702,7 +717,7 @@ func (idx *Index) persistRefreshState(
 	)
 	if retainedChanged {
 		if err := writeRetained(idx.retainedPath, retained); err != nil {
-			return nil, nil, time.Time{}, err
+			return nil, emptyCacheState(), time.Time{}, err
 		}
 
 		slog.InfoContext(
@@ -719,27 +734,32 @@ func (idx *Index) persistRefreshState(
 		)
 	}
 
-	observed, observedChanged := mergeObservedRecords(observedBefore, result.records, retained)
-	if observedChanged {
-		if err := writeObservedRequests(idx.observedRequestsPath(), observed); err != nil {
-			return nil, nil, time.Time{}, err
-		}
+	idx.observeRecords(result.records, retained)
+	if err := idx.saveObservedRequests(ctx); err != nil {
+		return nil, emptyCacheState(), time.Time{}, err
 	}
 
 	completedAt := clock.Now()
-	if result.changed {
-		if err := writeCache(
-			idx.cachePath,
-			result.records,
-			result.stamps,
-			result.multiStates,
-			completedAt,
-		); err != nil {
-			return nil, nil, time.Time{}, err
-		}
+	if !result.changed && stored.revision != "" {
+		return retained, stored, completedAt, nil
 	}
 
-	return retained, observed, completedAt, nil
+	refreshed := cacheState{
+		records:     result.records,
+		stamps:      result.stamps,
+		multiStates: result.multiStates,
+		completedAt: completedAt,
+		revision:    "",
+	}
+
+	revision, err := idx.saveCache(ctx, stored, refreshed)
+	if err != nil {
+		return nil, emptyCacheState(), time.Time{}, err
+	}
+
+	refreshed.revision = revision
+
+	return retained, refreshed, completedAt, nil
 }
 
 func (idx *Index) refreshProviderLabel() string {
@@ -844,20 +864,31 @@ func (idx *Index) waitForRefresh(ctx context.Context, run *refreshRun) error {
 func (idx *Index) installRefreshResult(
 	result scanResult,
 	retained []Record,
-	observed observedRequestMap,
+	stored cacheState,
 	completedAt time.Time,
 ) {
+	records := result.records
+	if slices.EqualFunc(records, stored.records, sameArtifact) {
+		// An unchanged scan returns an equal copy. The index keeps one copy.
+		records = stored.records
+	}
+
 	idx.mu.Lock()
 	defer idx.mu.Unlock()
-	idx.records = result.records
+	idx.records = records
 	idx.retained = retained
-	idx.observedRequests = observed
-	idx.prevRecords = recordsByPath(result.records)
-	idx.prevStamps = result.stamps
-	idx.prevMultiStates = result.multiStates
+	idx.stored = stored
+	idx.prevRecords = recordsByPath(records)
+	idx.prevStamps = stored.stamps
+	idx.prevMultiStates = stored.multiStates
 	idx.loaded = true
 	idx.lastRefresh = completedAt
 	idx.cachePresent = true
+}
+
+func sameArtifact(left Record, right Record) bool {
+	return left.ID == right.ID && left.ArtifactPath == right.ArtifactPath &&
+		left.Selector == right.Selector
 }
 
 // reportSkippedSubagents reports how many subagent transcripts the setting
@@ -894,39 +925,38 @@ func (idx *Index) reportSkippedSubagents(ctx context.Context, records []Record) 
 	)
 }
 
-func (idx *Index) loadOnce() error {
+// loadOnce reads the retained records and the observed requests even if the
+// cache is unreadable. The following refresh rebuilds only the cache.
+func (idx *Index) loadOnce(ctx context.Context) error {
 	idx.mu.Lock()
 	defer idx.mu.Unlock()
 	if idx.loaded {
 		return nil
 	}
 
-	cache, present, err := readCache(idx.cachePath)
-	if err != nil {
+	// The result serves later callers too. One canceled caller must not end it.
+	ctx = context.WithoutCancel(ctx)
+	idx.loadObservedRequests(ctx)
+
+	retained, retainedErr := readRetained(idx.retainedPath)
+	if retainedErr == nil {
+		idx.retained = retained
+	}
+
+	cache, present, cacheErr := loadCache(ctx, idx.cachePath)
+	if err := errors.Join(cacheErr, retainedErr); err != nil {
 		return err
 	}
 
-	retained, err := readRetained(idx.retainedPath)
-	if err != nil {
-		return err
-	}
-
-	observed, err := readObservedRequests(idx.observedRequestsPath())
-	if err != nil {
-		return err
-	}
-
-	observed, _ = mergeObservedRecords(observed, cache.Records, retained)
-
-	idx.records = cache.Records
-	idx.retained = retained
-	idx.observedRequests = observed
-	idx.prevRecords = recordsByPath(cache.Records)
-	idx.prevStamps = cache.Stamps
-	idx.prevMultiStates = cache.MultiStates
-	idx.lastRefresh = cache.RefreshCompletedAt
+	idx.records = cache.records
+	idx.stored = cache
+	idx.prevRecords = recordsByPath(cache.records)
+	idx.prevStamps = cache.stamps
+	idx.prevMultiStates = cache.multiStates
+	idx.lastRefresh = cache.completedAt
 	idx.cachePresent = present
 	idx.loaded = true
+	idx.queueObservedRecords(cache.records, retained)
 
 	return nil
 }
@@ -989,152 +1019,6 @@ func (idx *Index) refreshAsync(ctx context.Context, reasons ...RefreshReason) {
 			return
 		}
 	}()
-}
-
-// cacheFile is the on-disk index cache. It persists the successful refresh time
-// and per-file stamps beside the records. A freshly started worker waits
-// until the cache is due and then re-parses only changed transcripts.
-type cacheFile struct {
-	// Version is the record shape the writing binary used. A file written before
-	// the field existed decodes to zero, which is older than every real version.
-	Version            int                                   `json:"version"`
-	Records            []Record                              `json:"records"`
-	Stamps             map[string]FileStamp                  `json:"stamps"`
-	MultiStates        map[string]MultiConversationScanState `json:"multi_conversation_scan_states,omitempty"`
-	RefreshCompletedAt time.Time                             `json:"refresh_completed_at,omitzero"`
-}
-
-func readCache(path string) (cacheFile, bool, error) {
-	var empty cacheFile
-	data, err := os.ReadFile(path)
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return empty, false, nil
-		}
-
-		slog.Warn(
-			"conversation.index.cache_read_failed",
-			"concern",
-			"conversation.index",
-			"component",
-			"conversation",
-			"path",
-			path,
-			"err",
-			err,
-		)
-
-		return empty, false, fmt.Errorf("read conversation cache: %w", err)
-	}
-
-	var cache cacheFile
-	if err := json.Unmarshal(data, &cache); err != nil {
-		slog.Warn(
-			"conversation.index.cache_decode_failed",
-			"concern",
-			"conversation.index",
-			"component",
-			"conversation",
-			"path",
-			path,
-			"err",
-			err,
-		)
-
-		return empty, false, fmt.Errorf("decode conversation cache: %w", err)
-	}
-
-	if cache.Version != cacheFormatVersion {
-		return empty, false, fmt.Errorf(
-			"unsupported conversation cache format %d: run clyde daemon hard-reset",
-			cache.Version,
-		)
-	}
-
-	sortRecords(cache.Records)
-
-	return cache, true, nil
-}
-
-func writeCache(
-	path string,
-	records []Record,
-	stamps map[string]FileStamp,
-	multiStates map[string]MultiConversationScanState,
-	refreshCompletedAt time.Time,
-) error {
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		slog.Warn(
-			"conversation.index.cache_mkdir_failed",
-			"concern",
-			"conversation.index",
-			"component",
-			"conversation",
-			"path",
-			filepath.Dir(path),
-			"err",
-			err,
-		)
-
-		return fmt.Errorf("create conversation cache dir: %w", err)
-	}
-
-	data, err := json.MarshalIndent(
-		cacheFile{
-			Version:            cacheFormatVersion,
-			Records:            records,
-			Stamps:             stamps,
-			MultiStates:        multiStates,
-			RefreshCompletedAt: refreshCompletedAt,
-		},
-		"",
-		"  ",
-	)
-	if err != nil {
-		slog.Warn(
-			"conversation.index.cache_encode_failed",
-			"concern",
-			"conversation.index",
-			"component",
-			"conversation",
-			"path",
-			path,
-			"err",
-			err,
-		)
-
-		return fmt.Errorf("encode conversation cache: %w", err)
-	}
-
-	if err := os.WriteFile(path, append(data, '\n'), 0o600); err != nil {
-		slog.Warn(
-			"conversation.index.cache_write_failed",
-			"concern",
-			"conversation.index",
-			"component",
-			"conversation",
-			"path",
-			path,
-			"err",
-			err,
-		)
-
-		return fmt.Errorf("write conversation cache: %w", err)
-	}
-
-	slog.Debug(
-		"conversation.index.cache_written",
-		"concern",
-		"conversation.index",
-		"component",
-		"conversation",
-		"path",
-		path,
-		"records",
-		len(records),
-	)
-
-	return nil
 }
 
 // DerivedID returns the stable conversation id for an artifact: the provider

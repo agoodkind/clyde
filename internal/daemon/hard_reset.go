@@ -349,7 +349,13 @@ func hardResetTargetsForScope(
 	}
 
 	fallbackLogRoot := filepath.Join(home, "Library", "Logs")
-	cacheTargets := []resetTarget{resetFileTarget(conversation.CachePath(), cache)}
+
+	cacheTargets := make([]resetTarget, 0)
+
+	for _, path := range conversation.CacheFilePaths() {
+		cacheTargets = append(cacheTargets, resetFileTarget(path, cache))
+	}
+
 	stateTargets := stateResetTargets(state, runtime, fallbackLogRoot)
 	rotatedLogs, err := readRotatedLogTargets(state)
 	if err != nil {
