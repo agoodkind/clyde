@@ -402,7 +402,8 @@ func TestRefreshReasonValuesAndLifecycleFields(t *testing.T) {
 
 	var output bytes.Buffer
 	previous := slog.Default()
-	slog.SetDefault(slog.New(slog.NewJSONHandler(&output, nil)))
+	debug := &slog.HandlerOptions{Level: slog.LevelDebug}
+	slog.SetDefault(slog.New(slog.NewJSONHandler(&output, debug)))
 	t.Cleanup(func() { slog.SetDefault(previous) })
 
 	parser := &cachedRefreshParser{discoveries: &atomic.Int64{}, record: nil}
@@ -447,7 +448,8 @@ func TestRefreshReasonValuesAndLifecycleFields(t *testing.T) {
 func TestRefreshPanicEmitsFailedFinishAndPreservesRecovery(t *testing.T) {
 	var output bytes.Buffer
 	previous := slog.Default()
-	slog.SetDefault(slog.New(slog.NewJSONHandler(&output, nil)))
+	debug := &slog.HandlerOptions{Level: slog.LevelDebug}
+	slog.SetDefault(slog.New(slog.NewJSONHandler(&output, debug)))
 	t.Cleanup(func() { slog.SetDefault(previous) })
 
 	started := make(chan struct{})

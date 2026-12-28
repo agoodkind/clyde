@@ -79,6 +79,11 @@ func (c *sseAggregateCollector) Log(
 	status string,
 	errText string,
 ) {
+	// The summary hashes the full response text.
+	if !slog.Default().Enabled(ctx, slog.LevelDebug) {
+		return
+	}
+
 	if logCtx.Transport == "" {
 		logCtx.Transport = "responses_websocket"
 	}
@@ -140,7 +145,7 @@ func (c *sseAggregateCollector) Log(
 	attrs = append(attrs, c.Reasoning.toSlogAttrs()...)
 	logCodexEventWithConcern(
 		ctx,
-		slog.LevelInfo,
+		slog.LevelDebug,
 		"adapter.codex.upstream_sse.aggregate",
 		slogger.ConcernAdapterProviderCodexWS,
 		attrs,

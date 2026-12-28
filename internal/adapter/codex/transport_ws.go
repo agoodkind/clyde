@@ -378,7 +378,7 @@ func writeAndParseWebsocketRequest(
 			slog.Bool("warmup", warmup),
 		}
 		attrs = append(attrs, corr.Attrs()...)
-		logCodexEvent(ctx, slog.LevelInfo, "adapter.codex.response.received", attrs)
+		logCodexEvent(ctx, slog.LevelDebug, "adapter.codex.response.received", attrs)
 	}
 
 	if websocket.IsCloseError(err, websocket.CloseNormalClosure, websocket.CloseGoingAway) {

@@ -225,7 +225,7 @@ func (s *Server) dispatchAnthropicProviderStream(
 	result.UsageNotices = notices
 	s.log.LogAttrs(
 		ctx,
-		slog.LevelInfo,
+		slog.LevelDebug,
 		"adapter.chat.anthropic_stream_finalized",
 		slog.String("concern", "adapter.providers.anthropic.sse"),
 		slog.String("backend", "anthropic"),

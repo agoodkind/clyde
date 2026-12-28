@@ -9,12 +9,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
 	"net/http"
 	"os"
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"syscall"
@@ -834,8 +836,7 @@ func (check *updateCheck) printDiagnostics() {
 	}
 
 	fmt.Fprintln(check.stderr, "daemon structured log:")
-	structuredLog := filepath.Join(check.stateRoot, "clyde", "clyde-daemon.jsonl")
-	lines, err = tailLines(structuredLog, diagnosticLineCount)
+	lines, err = tailStructuredLogs(filepath.Join(check.stateRoot, "clyde"), diagnosticLineCount)
 	if err != nil {
 		fmt.Fprintf(check.stderr, "(unavailable: %v)\n", err)
 	} else {
@@ -853,6 +854,63 @@ func (check *updateCheck) printDiagnostics() {
 	}
 
 	_, _ = check.stderr.Write(content)
+}
+
+// tailStructuredLogs merges the process log and the concern logs by time.
+func tailStructuredLogs(root string, count int) ([]string, error) {
+	type record struct {
+		Time time.Time `json:"time"`
+		line string
+	}
+
+	var records []record
+	if err := filepath.WalkDir(
+		root,
+		func(path string, entry fs.DirEntry, err error) error {
+			if err != nil || entry.IsDir() || !strings.HasSuffix(path, ".jsonl") {
+				return err
+			}
+
+			lines, err := tailLines(path, count)
+			if err != nil {
+				return err
+			}
+
+			for _, line := range lines {
+				parsed := record{Time: time.Time{}, line: line}
+				if json.Unmarshal([]byte(line), &parsed) == nil {
+					records = append(records, parsed)
+				}
+			}
+
+			return nil
+		},
+	); err != nil {
+		slog.Warn(
+			"ci.auto_update.diagnostic_walk_failed",
+			"component",
+			"ci.auto_update",
+			"path",
+			root,
+			"err",
+			err,
+		)
+
+		return nil, fmt.Errorf("read structured logs under %s: %w", root, err)
+	}
+
+	slices.SortStableFunc(
+		records,
+		func(left, right record) int { return left.Time.Compare(right.Time) },
+	)
+	records = records[max(0, len(records)-count):]
+	lines := make([]string, 0, len(records))
+
+	for _, parsed := range records {
+		lines = append(lines, parsed.line)
+	}
+
+	return lines, nil
 }
 
 func tailLines(path string, count int) ([]string, error) {

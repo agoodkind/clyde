@@ -38,9 +38,12 @@ type ConcernPolicy struct {
 type SetupPolicy struct {
 	// ActivityRoot selects the daemon worker's private state directory.
 	// Other commands leave it empty.
-	ActivityRoot     string
-	Level            slog.Level
-	ProcessSink      FileSinkPolicy
+	ActivityRoot string
+	Level        slog.Level
+	ProcessSink  FileSinkPolicy
+	// ProcessMessages lists messages that the process log stores even when
+	// they have a concern. A reader of the process log declares them.
+	ProcessMessages  []string
 	ConcernRoot      string
 	ConcernPolicies  map[string]ConcernPolicy
 	TranscriptPolicy TranscriptPolicy

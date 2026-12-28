@@ -592,7 +592,7 @@ func (idx *Index) refresh(ctx context.Context, prior scanCache, reason RefreshRe
 	provider := idx.refreshProviderLabel()
 	result := scanResult{changed: false, records: nil, stamps: nil, multiStates: nil}
 	cacheChanged := false
-	slog.InfoContext(
+	slog.DebugContext(
 		ctx,
 		"conversation.index.refresh_started",
 		"concern",
@@ -615,12 +615,15 @@ func (idx *Index) refresh(ctx context.Context, prior scanCache, reason RefreshRe
 	defer func() {
 		recovered := recover()
 		outcome := "success"
+		level := slog.LevelDebug
 		if err != nil || recovered != nil {
 			outcome = "failed"
+			level = slog.LevelInfo
 		}
 
-		slog.InfoContext(
+		slog.Log(
 			ctx,
+			level,
 			"conversation.index.refresh_finished",
 			"concern",
 			"conversation.index",

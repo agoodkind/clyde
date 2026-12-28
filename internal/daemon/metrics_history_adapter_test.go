@@ -14,8 +14,10 @@ import (
 	"time"
 
 	"goodkind.io/clyde/internal/adapter"
+	adapterruntime "goodkind.io/clyde/internal/adapter/runtime"
 	"goodkind.io/clyde/internal/clydeingress"
 	"goodkind.io/clyde/internal/config"
+	"goodkind.io/clyde/internal/slogger"
 )
 
 func TestAdapterHandlerIOLogFeedsMetricsHistory(t *testing.T) {
@@ -330,5 +332,54 @@ func TestAdapterHandlerHistorySeparatesRepeatedExternalRequestID(t *testing.T) {
 
 	if metricInt(report.Metrics.Requests.Delta) != 2 {
 		t.Fatalf("request delta = %v, want 2", report.Metrics.Requests.Delta)
+	}
+}
+
+func TestProcessLogFeedsMetricsHistory(t *testing.T) {
+	root := t.TempDir()
+	logPath := filepath.Join(root, "clyde-daemon.jsonl")
+	previous := slog.Default()
+	defer slog.SetDefault(previous)
+	t.Setenv("XDG_STATE_HOME", root)
+	policy := slogger.SetupPolicy{
+		Level:       slog.LevelInfo,
+		ProcessSink: slogger.FileSinkPolicy{Enabled: true, Path: logPath},
+		ConcernRoot: filepath.Join(root, "logs"),
+	}
+	ConfigureWorkerLogs(&policy)
+	closer, err := slogger.SetupWithPolicy(policy)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	started := adapterruntime.StartedAttrs{Provider: "codex", RequestID: "req-1", Stream: true}
+	adapterruntime.LogStarted(slog.Default(), t.Context(), nil, started)
+	adapterruntime.LogStreamOpened(slog.Default(), t.Context(), nil, started)
+	adapterruntime.LogTerminal(
+		slog.Default(),
+		t.Context(),
+		nil,
+		adapterruntime.RequestEvent{
+			Stage:     adapterruntime.RequestStageCompleted,
+			Provider:  "codex",
+			RequestID: "req-1",
+			TokensIn:  4,
+			TokensOut: 6,
+		},
+	)
+	if err := closer.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	now := time.Now()
+	report := BuildMetricsHistory(MetricsHistoryInput{
+		Since:   now.Add(-time.Minute),
+		Now:     now.Add(time.Minute),
+		LogPath: logPath,
+	})
+	if metricInt(report.Metrics.Requests.Delta) != 1 ||
+		metricInt(report.Metrics.InputTokens.Delta) != 4 ||
+		metricInt(report.Metrics.OutputTokens.Delta) != 6 {
+		t.Fatalf("metrics = %+v, want 1 request, 4 input tokens, 6 output tokens", report.Metrics)
 	}
 }

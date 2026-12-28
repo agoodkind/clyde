@@ -11,6 +11,7 @@ import (
 
 	"goodkind.io/clyde/internal/cli"
 	"goodkind.io/clyde/internal/config"
+	"goodkind.io/clyde/internal/daemon"
 	"goodkind.io/clyde/internal/logpolicy"
 	"goodkind.io/clyde/internal/response"
 	"goodkind.io/clyde/internal/slogger"
@@ -70,7 +71,7 @@ func Run() int {
 	}
 
 	if findErr == nil && command.CommandPath() == "clyde daemon worker" {
-		setupPolicy.ActivityRoot = config.DefaultStateDir()
+		daemon.ConfigureWorkerLogs(&setupPolicy)
 	}
 
 	closer, err := slogger.SetupWithPolicyContext(rootCtx, setupPolicy)

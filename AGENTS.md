@@ -247,9 +247,9 @@ Use structured `log/slog` logging for production diagnostics. Prefer context-awa
 
 Default log paths are under `$XDG_STATE_HOME/clyde`; when `XDG_STATE_HOME` is unset, use `~/.local/state/clyde`.
 
-- Main daemon log: `clyde-daemon.jsonl`.
+- Main daemon log: `clyde-daemon.jsonl`. It stores records without a concern, and the request records that daemon metrics read.
 - Main CLI log: `clyde-cli.jsonl`.
-- Concern logs: `logs/<concern-path>.jsonl`.
+- Concern logs: `logs/<concern-path>.jsonl`. Clyde stores a record with a concern only here.
 - Dedicated Codex sidecar log: `codex.jsonl`, unless `CLYDE_CODEX_LOG_PATH` overrides it.
 - MITM capture store: `mitm/capture.db` (SQLite; full decoded request/response bodies plus per-request metadata, one row per exchange with a side table for bodies; each row is tagged by `client` (the listener id, or `adapter.<provider>` for in-code BYOK egress) and an autoclassified `concern`).
 - MITM wire legs: `logs/providers/mitm/wire.jsonl` via the `providers.mitm.wire` concern; join to capture.db rows on `request_id`/`trace_id`.

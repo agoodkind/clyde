@@ -209,15 +209,19 @@ func (e responseEvent) toSlogAttrs() []slog.Attr {
 	return attrs
 }
 
-// logResponse writes the event to both [slog.Default]() and the
-// dedicated anthropic JSONL file. The dedicated file is best effort;
-// a missing log dir never blocks API traffic. The concern attr is
-// injected at the wrapper boundary so the per-concern router routes
-// every Anthropic response event into the request file.
-func logResponse(ctx context.Context, level slog.Level, event string, e responseEvent) {
+// logResponse writes the event to both [slog.Default]() and the dedicated
+// anthropic JSONL file. Both follow the configured log level. The dedicated
+// file is best effort; a missing log dir never blocks API traffic. The concern
+// attr is injected at the wrapper boundary, which lets the concern router write
+// every Anthropic response event to the request file.
+func logResponse(ctx context.Context, level slog.Level, event string, response responseEvent) {
+	if !slog.Default().Enabled(ctx, level) {
+		return
+	}
+
 	attrs := append(
 		[]slog.Attr{slog.String("concern", "adapter.providers.anthropic.request")},
-		e.toSlogAttrs()...,
+		response.toSlogAttrs()...,
 	)
 	slog.Default().LogAttrs(ctx, level, event, attrs...)
 	if l := dedicatedLogger(); l != nil {

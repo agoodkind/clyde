@@ -137,7 +137,7 @@ func (s *Server) logChatResolved(
 	resolveAttrs = append(resolveAttrs, corr.Attrs()...)
 	slogger.WithConcern(s.log, slogger.ConcernAdapterModelsResolve).LogAttrs(
 		ctx,
-		slog.LevelInfo,
+		slog.LevelDebug,
 		"adapter.model.resolved",
 		append(
 			[]slog.Attr{
@@ -197,7 +197,7 @@ func (s *Server) logResolverOutcome(
 	resolverAttrs = append(resolverAttrs, corr.Attrs()...)
 	slogger.WithConcern(s.log, slogger.ConcernAdapterModelsResolve).LogAttrs(
 		ctx,
-		slog.LevelInfo,
+		slog.LevelDebug,
 		"adapter.resolver.resolved",
 		append([]slog.Attr{slog.String("concern", "adapter.models.resolve")}, resolverAttrs...)...,
 	)
@@ -229,7 +229,7 @@ func (s *Server) logChatReceived(
 	attrs = append(attrs, corr.Attrs()...)
 	slogger.WithConcern(s.log, slogger.ConcernAdapterChatDispatch).LogAttrs(
 		ctx,
-		slog.LevelInfo,
+		slog.LevelDebug,
 		"adapter.chat.received",
 		append(
 			[]slog.Attr{

@@ -341,7 +341,7 @@ func (r *Registry[M]) Register(
 	}
 
 	r.mu.Unlock()
-	r.emitSessionEvent(ctx, slog.LevelInfo, "livetrack.session.registered", sess, "")
+	r.emitSessionEvent(ctx, slog.LevelDebug, "livetrack.session.registered", sess, "")
 
 	return sess, nil
 }
@@ -383,7 +383,7 @@ func (r *Registry[M]) Release(ctx context.Context, s *Session[M], reason string)
 	}
 
 	r.mu.Unlock()
-	r.emitSessionEvent(ctx, slog.LevelInfo, "livetrack.session.released", s, reason)
+	r.emitSessionEvent(ctx, slog.LevelDebug, "livetrack.session.released", s, reason)
 }
 
 // Snapshot returns a copy of every currently tracked session. Callers

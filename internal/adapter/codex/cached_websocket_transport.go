@@ -148,7 +148,7 @@ func logCachedFrameSent(
 	payload ResponseCreateWsRequest,
 	fullInputCount int,
 ) {
-	log.InfoContext(
+	log.DebugContext(
 		ctx,
 		"adapter.codex.frame.sent",
 		"concern",
@@ -185,7 +185,7 @@ func storeCachedSession(
 	session.LastInputItems = cloneInputItems(fullInput)
 	session.FrameCount++
 	cfg.SessionCache.Put(ctx, session)
-	log.InfoContext(
+	log.DebugContext(
 		ctx,
 		"adapter.codex.ws_session.put",
 		"concern",
@@ -220,7 +220,7 @@ func acquireCachedSession(
 		return nil, payload, false
 	}
 
-	log.InfoContext(
+	log.DebugContext(
 		ctx,
 		"adapter.codex.ws_session.taken",
 		"concern",
@@ -323,7 +323,7 @@ func openSessionAndWarmup(
 		InvalidationReason: "",
 	}
 	if log != nil {
-		log.InfoContext(
+		log.DebugContext(
 			ctx,
 			"adapter.codex.ws_session.opened",
 			"concern",

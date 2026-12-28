@@ -30,6 +30,14 @@ Cursor identity fields differ by surface, so match the field shape to the traffi
 
 For Cursor chat issues, identify whether the traffic is adapter BYOK or MITM IDE backend traffic, then apply the rule for that traffic surface. Adapter BYOK uses the OpenAI-compatible adapter route family. Cursor IDE backend traffic traverses the MITM proxy. See `request-paths.md` for the shared logging leg model.
 
+Search the main process log and the concern logs together, because each record is in only one of them. This command finds the warnings in all logs:
+
+```bash
+grep -r '"level":"WARN"' ~/.local/state/clyde --include='*.jsonl'
+```
+
+Clyde records each connection, each conversation refresh, and each step of a successful request at the debug level. Set `level = "debug"` under `[logging]` or under one `[logging.concerns.<name>]` table to store them.
+
 For missing logs, check for `logging.request.incomplete`. That event names the required legs, observed legs, missing legs, and last observed phase in the JSON fields `expected_legs`, `observed_legs`, `missing_legs`, and `last_phase`.
 
 For sensitive data review, full request and response bodies live only in the SQLite capture store at `mitm/capture.db`; the wire logs carry metadata. Keep raw prompts, tokens, cookies, credentials, and response bodies out of tickets and chat.

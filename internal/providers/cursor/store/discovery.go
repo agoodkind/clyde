@@ -626,7 +626,7 @@ func logComposerStockRefresh(
 	projectionDuration time.Duration,
 	stats composerStockRefreshStats,
 ) {
-	discoveryReadLogger(ctx).InfoContext(
+	discoveryReadLogger(ctx).DebugContext(
 		ctx,
 		"providers.cursor.store.composer_stock_refresh_completed",
 		"concern",

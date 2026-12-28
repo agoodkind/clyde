@@ -448,8 +448,9 @@ func ResolveSloggerSetup(cfg config.Config, role slogger.ProcessRole) (slogger.S
 
 	concernSink := policies.Sinks[SinkConcerns]
 	setupPolicy := slogger.SetupPolicy{
-		ActivityRoot: "",
-		Level:        levelToSlog(processSink.Level),
+		ActivityRoot:    "",
+		ProcessMessages: nil,
+		Level:           levelToSlog(processSink.Level),
 		ProcessSink: slogger.FileSinkPolicy{
 			Enabled: processSink.Enabled,
 			Path:    slogger.DefaultProcessPath(cfg.Logging, role),

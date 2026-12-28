@@ -515,7 +515,7 @@ func (m *AuthManager) selectFromStore(
 	}
 
 	m.cacheSelectedCredential(selected)
-	authLog().InfoContext(
+	authLog().DebugContext(
 		ctx,
 		"adapter.claude.auth.credentials_selected",
 		"concern",

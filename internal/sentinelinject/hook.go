@@ -441,7 +441,7 @@ func (t responseReplaceTransformer) TransformResponse(
 		return resp, nil
 	}
 
-	slog.InfoContext(
+	slog.DebugContext(
 		ctx,
 		"mitm.sentinel_inject.matched",
 		"component",

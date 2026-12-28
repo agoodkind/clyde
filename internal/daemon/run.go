@@ -307,7 +307,7 @@ func startReadyWorkers(
 	startCaptureWriter(ctx, runtime, cfg, log)
 	log.InfoContext(
 		ctx,
-		"daemon.worker.ready",
+		metricsWorkerReady,
 		"concern",
 		"process.daemon.lifecycle",
 		"component",

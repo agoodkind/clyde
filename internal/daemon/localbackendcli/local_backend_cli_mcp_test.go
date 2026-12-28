@@ -58,7 +58,7 @@ const (
 	localProofVisibleUserRows = localProofVisibleRows / localProofMessagesPerTurn
 	localProofVisibleSessions = localProofClaudeSessions + 1
 	localProofAllSessions     = localProofVisibleSessions + 1
-	localProofDaemonLogName   = "clyde-daemon.jsonl"
+	localProofSemanticLogName = "semantic.jsonl"
 
 	localProofRawTextSessions         = 2
 	localProofUnreachableMilvusConfig = `[conversation.semantic]

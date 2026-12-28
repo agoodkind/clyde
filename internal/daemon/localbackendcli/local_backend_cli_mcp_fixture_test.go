@@ -622,7 +622,7 @@ func readLocalProofUpserts(
 					return err
 				}
 
-				if entry.IsDir() || entry.Name() != localProofDaemonLogName {
+				if entry.IsDir() || entry.Name() != localProofSemanticLogName {
 					return nil
 				}
 
@@ -656,7 +656,7 @@ func readLocalProofUpserts(
 			},
 		)
 		if walkErr != nil {
-			t.Fatalf("read daemon logs under %s: %v", stateRoot, walkErr)
+			t.Fatalf("read semantic logs under %s: %v", stateRoot, walkErr)
 		}
 	}
 

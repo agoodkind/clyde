@@ -10,7 +10,7 @@ import (
 
 func TestLogTransportPreparedIncludesParityFields(t *testing.T) {
 	var buf bytes.Buffer
-	log := slog.New(slog.NewJSONHandler(&buf, nil))
+	log := slog.New(slog.NewJSONHandler(&buf, &slog.HandlerOptions{Level: slog.LevelDebug}))
 
 	LogTransportPrepared(
 		context.Background(),
@@ -59,7 +59,7 @@ func TestLogTransportPreparedIncludesParityFields(t *testing.T) {
 
 func TestLogUsageTelemetryDistinguishesExplicitZeroCachedTokens(t *testing.T) {
 	var buf bytes.Buffer
-	log := slog.New(slog.NewJSONHandler(&buf, nil))
+	log := slog.New(slog.NewJSONHandler(&buf, &slog.HandlerOptions{Level: slog.LevelDebug}))
 
 	LogUsageTelemetry(
 		context.Background(),
@@ -106,7 +106,7 @@ func TestLogUsageTelemetryDistinguishesExplicitZeroCachedTokens(t *testing.T) {
 
 func TestLogUsageTelemetryDistinguishesOmittedInputTokenDetails(t *testing.T) {
 	var buf bytes.Buffer
-	log := slog.New(slog.NewJSONHandler(&buf, nil))
+	log := slog.New(slog.NewJSONHandler(&buf, &slog.HandlerOptions{Level: slog.LevelDebug}))
 
 	LogUsageTelemetry(
 		context.Background(),

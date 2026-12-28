@@ -184,7 +184,7 @@ func (s *Server) logAnthropicNativeIngress(
 	attrs = append(attrs, corr.Attrs()...)
 	s.log.LogAttrs(
 		ctx,
-		slog.LevelInfo,
+		slog.LevelDebug,
 		"adapter.anthropic.ingress",
 		append(
 			[]slog.Attr{

@@ -368,7 +368,7 @@ func (s *Server) logCodexProviderCompletion(
 	completedAttrs = append(completedAttrs, corr.Attrs()...)
 	s.log.LogAttrs(
 		ctx,
-		slog.LevelInfo,
+		slog.LevelDebug,
 		"adapter.chat.completed",
 		append([]slog.Attr{slog.String("concern", "adapter.chat.render")}, completedAttrs...)...,
 	)

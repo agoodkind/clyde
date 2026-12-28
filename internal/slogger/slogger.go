@@ -127,7 +127,11 @@ func SetupWithPolicyContext(ctx context.Context, policy SetupPolicy) (io.Closer,
 
 		lockedFile := gklog.NewLockedWriteCloser(path, file)
 		handlers := []slog.Handler{
-			slog.NewJSONHandler(lockedFile, &slog.HandlerOptions{Level: policy.Level}),
+			newHomeHandler(
+				policy,
+				slog.NewJSONHandler(lockedFile, &slog.HandlerOptions{Level: policy.Level}),
+				true,
+			),
 		}
 		disabledRotation := RotationPolicy{
 			Enabled:    false,
@@ -143,7 +147,11 @@ func SetupWithPolicyContext(ctx context.Context, policy SetupPolicy) (io.Closer,
 	}
 
 	handlers := []slog.Handler{
-		gklog.FileJSON(path, policy.Level, rotationConfig(policy.ProcessSink.Rotation)),
+		newHomeHandler(
+			policy,
+			gklog.FileJSON(path, policy.Level, rotationConfig(policy.ProcessSink.Rotation)),
+			true,
+		),
 	}
 	handlers = appendSharedPolicyHandlers(handlers, policy, policy.ProcessSink.Rotation)
 
@@ -159,7 +167,12 @@ func appendSharedPolicyHandlers(
 		handlers = append(handlers, newActivityHandler(policy.ActivityRoot, policy.Level))
 	}
 
-	handlers = append(handlers, buildConcernRouter(policy, rotation))
+	concernRouter := buildConcernRouter(policy, rotation)
+	if policy.ProcessSink.Enabled {
+		concernRouter = newHomeHandler(policy, concernRouter, false)
+	}
+
+	handlers = append(handlers, concernRouter)
 	if inventoryHandler := buildInventoryIndexHandler(
 		policy.InventoryPolicy,
 		policy.ConcernRoot,
@@ -181,7 +194,7 @@ func appendSharedPolicyHandlers(
 // concern root via [ConcernRelPath], and applies any per-concern level override
 // from the policy. Records that carry no concern attr resolve to the
 // "unrouted" fallback, which [routerPathForConcern] keeps out of every concern
-// file so they land only on the process log (a sibling handler in the tee).
+// file. The process log is a sibling handler in the tee and stores them.
 // The router's combined sink is discarded here because the process log is its
 // own handler in the tee.
 func buildConcernRouter(policy SetupPolicy, rotation RotationPolicy) slog.Handler {
@@ -231,16 +244,22 @@ func routerMinLevel(defaultLevel slog.Level, policies map[string]ConcernPolicy) 
 // still letting the process-log sibling handler record them.
 func routerPathForConcern(policies map[string]ConcernPolicy) func(string) string {
 	return func(concern string) string {
-		if concern == routerFallbackConcern {
-			return ""
-		}
-
-		if policy, ok := policies[concern]; ok && policy.Enabled != nil && !*policy.Enabled {
+		if !concernHasFile(policies, concern) {
 			return ""
 		}
 
 		return ConcernRelPath(concern)
 	}
+}
+
+func concernHasFile(policies map[string]ConcernPolicy, concern string) bool {
+	if concern == routerFallbackConcern {
+		return false
+	}
+
+	policy, ok := policies[concern]
+
+	return !ok || policy.Enabled == nil || *policy.Enabled
 }
 
 // routerLevelForConcern returns the file router's per-concern level resolver.
@@ -271,10 +290,22 @@ func buildPolicyAsyncLogger(ctx context.Context, handlers []slog.Handler) io.Clo
 	asyncChildren := make([]slog.Handler, len(handlers))
 
 	closers := make([]io.Closer, 0, len(handlers))
-	for i, handler := range handlers {
+	for index, handler := range handlers {
+		// A home handler selects its records before they enter the queue.
+		home, selective := handler.(*homeHandler)
+		if selective {
+			handler = home.next
+		}
+
 		async := newAsyncHandler(ctx, handler, sinkCloser(handler))
-		asyncChildren[i] = async
+		asyncChildren[index] = async
 		closers = append(closers, async)
+
+		if selective {
+			queued := *home
+			queued.next = async
+			asyncChildren[index] = &queued
+		}
 	}
 
 	rootHandler := correlation.SlogHandler(

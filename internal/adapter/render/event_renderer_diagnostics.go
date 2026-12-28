@@ -61,6 +61,12 @@ func (r *EventRenderer) LogAssistantTextSummary(
 	}
 
 	r.assistantTextLogged = true
+
+	// The summary hashes the full response text.
+	if !r.log.Enabled(ctx, slog.LevelDebug) {
+		return
+	}
+
 	summary := r.assistantText.summary()
 	attrs := []slog.Attr{
 		slog.String("component", "adapter"),
@@ -106,7 +112,7 @@ func (r *EventRenderer) LogAssistantTextSummary(
 
 	r.log.LogAttrs(
 		ctx,
-		slog.LevelInfo,
+		slog.LevelDebug,
 		"adapter.render.assistant_text_summary",
 		append([]slog.Attr{slog.String("concern", "adapter.chat.render")}, attrs...)...,
 	)

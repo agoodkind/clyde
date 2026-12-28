@@ -181,7 +181,7 @@ func (p *Proxy) handleWebsocket(
 	}
 
 	queueBaselineRefresh(ctx, p.store, cfg, provider, p.log)
-	p.log.Info(
+	p.log.Debug(
 		"mitm.ws.closed",
 		"concern",
 		"providers.mitm.wire",
@@ -357,7 +357,7 @@ func (p *Proxy) handleProviderInterceptedWebsocket(
 	}
 
 	queueBaselineRefresh(ctx, p.store, cfg, providerID, p.log)
-	p.log.InfoContext(
+	p.log.DebugContext(
 		ctx,
 		"mitm.provider.ws.closed",
 		"concern",

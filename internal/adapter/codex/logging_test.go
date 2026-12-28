@@ -52,7 +52,7 @@ func TestLogCodexEventDoubleWritesToDedicatedSink(t *testing.T) {
 		slog.String("model", "gpt-5"),
 		slog.Int("input_count", 1),
 	}
-	logCodexEvent(context.Background(), slog.LevelDebug, "adapter.codex.telemetry_probe", attrs)
+	logCodexEvent(context.Background(), slog.LevelInfo, "adapter.codex.telemetry_probe", attrs)
 
 	got, err := os.ReadFile(sinkPath)
 	if err != nil {
@@ -98,7 +98,7 @@ func TestDedicatedCodexLoggerRotatesByVolume(t *testing.T) {
 			slog.String("model", "gpt-5"),
 			slog.String("probe", largeField),
 		}
-		logCodexEvent(context.Background(), slog.LevelDebug, "adapter.codex.rotation_probe", attrs)
+		logCodexEvent(context.Background(), slog.LevelInfo, "adapter.codex.rotation_probe", attrs)
 	}
 
 	if codexFileCloser != nil {
@@ -169,4 +169,23 @@ func entryNames(entries []os.DirEntry) []string {
 	}
 
 	return names
+}
+
+func TestDedicatedCodexLogFollowsConfiguredLevel(t *testing.T) {
+	sinkPath := filepath.Join(t.TempDir(), "codex.jsonl")
+	t.Setenv("CLYDE_CODEX_LOG_PATH", sinkPath)
+	resetDedicatedCodexLoggerForTest(t)
+
+	logCodexEvent(context.Background(), slog.LevelDebug, "adapter.codex.debug_probe", nil)
+	logCodexEvent(context.Background(), slog.LevelInfo, "adapter.codex.info_probe", nil)
+
+	got, err := os.ReadFile(sinkPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if strings.Contains(string(got), "debug_probe") ||
+		!strings.Contains(string(got), "info_probe") {
+		t.Fatalf("codex.jsonl = %s, want only the info event", got)
+	}
 }

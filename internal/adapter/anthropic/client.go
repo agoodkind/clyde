@@ -615,7 +615,7 @@ func (c *Client) doWithOptions(
 		return nil, c.upstreamStatusError(ctx, resp, base, ex)
 	}
 
-	logResponse(ctx, slog.LevelInfo, "anthropic.messages.connected", base)
+	logResponse(ctx, slog.LevelDebug, "anthropic.messages.connected", base)
 	if req.OnHeaders != nil {
 		req.OnHeaders(resp.Header.Clone())
 	}
