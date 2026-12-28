@@ -758,7 +758,8 @@ func (stored *codeCollection) apply(record rowRecord) error {
 		return nil
 	}
 
-	cells := slices.Grow(stored.cellBuffer[:0], stored.table.columns)[:stored.table.columns]
+	columnCount := len(stored.table.columns)
+	cells := slices.Grow(stored.cellBuffer[:0], columnCount)[:columnCount]
 	clear(cells)
 
 	stored.cellBuffer = cells
@@ -864,7 +865,7 @@ func (stored *codeCollection) recordOf(position int) rowRecord {
 	record.dataOffset = current.dataOffset
 	record.dataLength = current.dataLength
 
-	record.cells = make([]storedCell, 0, stored.table.columns)
+	record.cells = make([]storedCell, 0, len(stored.table.columns))
 	for column := range stored.table.columns {
 		id := stored.table.cell(position, column)
 		if id == 0 {

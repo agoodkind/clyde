@@ -18,24 +18,25 @@ type rowTable struct {
 	paths *textTable
 	rows  paged[row]
 	codes paged[staticembed.Code]
-	// cells has one dictionary ID for each column of each row.
-	cells   paged[uint32]
-	columns int
+	// columns has the dictionary IDs of the rows, one list for each column.
+	columns []*cellColumn
 	// positions has the position plus one for each number in ids. Zero marks a
 	// deleted row.
 	positions paged[uint32]
 }
 
 func newRowTable(columns int) *rowTable {
-	return &rowTable{
+	table := &rowTable{
 		ids:       newTextTable(),
 		paths:     newTextTable(),
 		rows:      paged[row]{pages: nil, length: 0},
 		codes:     paged[staticembed.Code]{pages: nil, length: 0},
-		cells:     paged[uint32]{pages: nil, length: 0},
-		columns:   columns,
+		columns:   nil,
 		positions: paged[uint32]{pages: nil, length: 0},
 	}
+	table.widen(columns)
+
+	return table
 }
 
 func (table *rowTable) count() int {
@@ -51,7 +52,7 @@ func (table *rowTable) path(position int) string {
 }
 
 func (table *rowTable) cell(position int, column int) uint32 {
-	return *table.cells.at(position*table.columns + column)
+	return table.columns[column].get(position)
 }
 
 func (table *rowTable) find(id string) (int, bool) {
@@ -96,7 +97,7 @@ func (table *rowTable) put(record rowRecord, cells []uint32) (bool, error) {
 		*table.codes.at(position) = record.code
 
 		for column, cell := range cells {
-			*table.cells.at(position*table.columns + column) = cell
+			table.columns[column].set(position, cell)
 		}
 
 		return true, nil
@@ -110,8 +111,8 @@ func (table *rowTable) put(record rowRecord, cells []uint32) (bool, error) {
 	table.rows.add(content)
 	table.codes.add(record.code)
 
-	for _, cell := range cells {
-		table.cells.add(cell)
+	for column, cell := range cells {
+		table.columns[column].add(cell)
 	}
 
 	*table.positions.at(int(number)) = position + 1
@@ -135,8 +136,8 @@ func (table *rowTable) remove(id string) {
 		*table.rows.at(position) = *table.rows.at(last)
 		*table.codes.at(position) = *table.codes.at(last)
 
-		for column := range table.columns {
-			*table.cells.at(position*table.columns + column) = table.cell(last, column)
+		for _, column := range table.columns {
+			column.set(position, column.get(last))
 		}
 
 		*table.positions.at(int(table.rows.at(position).id)) = saved
@@ -144,23 +145,15 @@ func (table *rowTable) remove(id string) {
 
 	table.rows.truncate(last)
 	table.codes.truncate(last)
-	table.cells.truncate(last * table.columns)
+
+	for _, column := range table.columns {
+		column.truncate(last)
+	}
 }
 
-// widen adds empty cells for new columns at the end of each row.
+// widen adds columns with empty cells until the table has the given number.
 func (table *rowTable) widen(columns int) {
-	previous, width := table.cells, table.columns
-	table.cells = paged[uint32]{pages: nil, length: 0}
-	table.columns = columns
-
-	for position := range table.rows.length {
-		for column := range columns {
-			cell := uint32(0)
-			if column < width {
-				cell = *previous.at(position*width + column)
-			}
-
-			table.cells.add(cell)
-		}
+	for len(table.columns) < columns {
+		table.columns = append(table.columns, newCellColumn(table.rows.length))
 	}
 }
