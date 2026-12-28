@@ -1,8 +1,8 @@
 package parser
 
 import (
-	"bufio"
 	"crypto/sha256"
+	"errors"
 	"fmt"
 	"hash"
 	"io"
@@ -141,15 +141,15 @@ func loadLines(
 		IncludeInjected:       opts.IncludeInjected,
 		Tally:                 &loaded.CompleteStrips,
 	}
-	reader := bufio.NewReaderSize(file, resumeReadBytes)
+	lines := newTranscriptLines(file, path, resumeReadBytes, 0)
 
 	for {
-		line, readErr := reader.ReadBytes('\n')
+		line := lines.next()
 		if len(line) > 0 {
 			loaded.ParsedLines++
 		}
 
-		if readErr == io.EOF {
+		if errors.Is(lines.err, io.EOF) {
 			parseOpts.Tally = &loaded.TrailingStrips
 			loaded.Trailing = appendLineMessage(loaded.Trailing, line, parseOpts)
 			loaded.Next = conversation.ResumePoint{
@@ -161,10 +161,10 @@ func loadLines(
 			return loaded, nil
 		}
 
-		if readErr != nil {
+		if lines.err != nil {
 			var empty conversation.ResumedMessages
 
-			return empty, resumeReadFailure(path, readErr)
+			return empty, resumeReadFailure(path, lines.err)
 		}
 
 		loaded.Complete = appendLineMessage(loaded.Complete, line, parseOpts)
