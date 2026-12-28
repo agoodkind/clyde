@@ -32,6 +32,8 @@ type Store struct {
 	mutex       sync.Mutex
 	closed      bool
 	collections map[string]*codeCollection
+	loads       *collectionLoads
+	open        func(ctx context.Context, dir string) (*codeCollection, error)
 }
 
 var _ collection.Store = (*Store)(nil)
@@ -53,6 +55,8 @@ func Open(root string, model string) (*Store, error) {
 		mutex:       sync.Mutex{},
 		closed:      false,
 		collections: make(map[string]*codeCollection),
+		loads:       newCollectionLoads(),
+		open:        openCollection,
 	}, nil
 }
 
@@ -114,57 +118,6 @@ func (store *Store) lockedCollection(
 	}
 
 	return stored, unlock, nil
-}
-
-func (store *Store) cachedCollection(name string) (*codeCollection, error) {
-	store.mutex.Lock()
-	defer store.mutex.Unlock()
-	if store.closed {
-		return nil, ErrStoreClosed
-	}
-
-	return store.collections[name], nil
-}
-
-// openedCollection returns a cached collection or opens it without the store mutex.
-// After opening, it takes the store mutex and checks the store again. If Close ran
-// during the open, it closes the new handle and returns ErrStoreClosed. If another
-// request cached the collection, it closes the new handle and returns the cached one.
-func (store *Store) openedCollection(ctx context.Context, name string) (*codeCollection, error) {
-	cached, err := store.cachedCollection(name)
-	if err != nil {
-		return nil, err
-	}
-
-	if cached != nil {
-		return cached, nil
-	}
-
-	dir, err := store.directory(name)
-	if err != nil {
-		return nil, err
-	}
-
-	opened, err := openCollection(ctx, dir)
-	if err != nil {
-		return nil, err
-	}
-
-	store.mutex.Lock()
-	defer store.mutex.Unlock()
-	if store.closed {
-		opened.closeFiles()
-		return nil, ErrStoreClosed
-	}
-
-	if existing, found := store.collections[name]; found {
-		opened.closeFiles()
-		return existing, nil
-	}
-
-	store.collections[name] = opened
-
-	return opened, nil
 }
 
 // Load reads a collection into memory and returns its row count.
@@ -349,9 +302,9 @@ func (store *Store) Upsert(
 			records,
 			rowRecord{
 				kind:          recordUpsert,
-				id:            candidate.ID,
+				id:            []byte(candidate.ID),
 				code:          staticembed.CodeOf(candidate.Vector),
-				relativePath:  candidate.RelativePath,
+				relativePath:  []byte(candidate.RelativePath),
 				splitPart:     candidate.SplitPart,
 				splitRecorded: candidate.SplitPartRecorded,
 				dataOffset:    0,
@@ -396,7 +349,7 @@ func (stored *codeCollection) deleteWhere(selected func(position int) bool) (int
 			continue
 		}
 
-		records = append(records, emptyRecord(recordDelete, stored.table.id(position)))
+		records = append(records, emptyRecord(recordDelete, []byte(stored.table.id(position))))
 	}
 
 	if len(records) == 0 {
@@ -432,7 +385,7 @@ func (stored *codeCollection) hit(
 		FileExtension:     "",
 		Metadata:          metadata,
 		SplitPart:         current.splitPart,
-		SplitPartRecorded: current.splitRecorded,
+		SplitPartRecorded: stored.table.splitRecorded(position),
 		Scalars:           stored.cells(position, columns),
 	}, nil
 }
@@ -485,46 +438,9 @@ func (stored *codeCollection) selectSorted(selected func(position int) bool) []i
 		}
 	}
 
-	slices.SortFunc(
-		positions,
-		func(left, right int) int {
-			return strings.Compare(stored.table.id(left), stored.table.id(right))
-		},
-	)
+	slices.SortFunc(positions, stored.table.compareIDs)
 
 	return positions
-}
-
-func (stored *codeCollection) itemSelector(
-	itemColumn string,
-	itemIDs []string,
-	prefixes []string,
-) func(position int) bool {
-	wanted := make(map[string]struct{}, len(itemIDs))
-	for _, id := range itemIDs {
-		wanted[id] = struct{}{}
-	}
-
-	column, declared := stored.columnIndex[itemColumn]
-
-	return func(position int) bool {
-		if declared {
-			if id := stored.table.cell(position, column); id != 0 {
-				value := stored.dictionaries[column].values[id]
-				if _, found := wanted[value.String]; found && !value.Null {
-					return true
-				}
-			}
-		}
-
-		for _, prefix := range prefixes {
-			if prefix != "" && strings.HasPrefix(stored.table.path(position), prefix) {
-				return true
-			}
-		}
-
-		return false
-	}
 }
 
 // QueryRows returns matching items in ascending row ID order.
@@ -566,7 +482,7 @@ func (store *Store) QueryRows(
 				RelativePath:      stored.table.path(position),
 				Content:           content,
 				SplitPart:         current.splitPart,
-				SplitPartRecorded: current.splitRecorded,
+				SplitPartRecorded: stored.table.splitRecorded(position),
 				EmbeddingModel:    stored.header.Model,
 				ContentHash:       hex.EncodeToString(sum[:]),
 				Vector:            nil,
@@ -680,7 +596,7 @@ func (stored *codeCollection) backfillRow(
 		current[column.Name] = value
 	}
 
-	unchanged := emptyRecord(recordUpsert, "")
+	unchanged := emptyRecord(recordUpsert, nil)
 	if !backfill.Needs(current) {
 		return unchanged, backfillUnchanged
 	}

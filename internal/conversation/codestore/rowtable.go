@@ -2,14 +2,21 @@ package codestore
 
 import "goodkind.io/clyde/internal/conversation/staticembed"
 
+const (
+	// splitFlag is the top bit of row.length.
+	splitFlag = 1 << 31
+	// longLength in the other bits marks a length that rowTable.longLengths has.
+	longLength = splitFlag - 1
+)
+
 // row has numbers instead of texts. The garbage collector does not scan it.
 type row struct {
-	id            uint32
-	relativePath  uint32
-	splitPart     int32
-	splitRecorded bool
-	dataOffset    int64
-	dataLength    int64
+	dataOffset   int64
+	id           uint32
+	relativePath uint32
+	splitPart    int32
+	// length has the split flag and the number of data bytes.
+	length uint32
 }
 
 // rowTable stores the rows of a collection.
@@ -18,24 +25,29 @@ type rowTable struct {
 	paths *textTable
 	rows  paged[row]
 	codes paged[staticembed.Code]
-	// cells has one dictionary ID for each column of each row.
-	cells   paged[uint32]
-	columns int
+	// columns has the dictionary IDs of the rows, one list for each column.
+	columns []*cellColumn
+	// longLengths has the data lengths that do not fit in a row. Its keys are
+	// the numbers in ids.
+	longLengths map[uint32]int64
 	// positions has the position plus one for each number in ids. Zero marks a
 	// deleted row.
 	positions paged[uint32]
 }
 
 func newRowTable(columns int) *rowTable {
-	return &rowTable{
-		ids:       newTextTable(),
-		paths:     newTextTable(),
-		rows:      paged[row]{pages: nil, length: 0},
-		codes:     paged[staticembed.Code]{pages: nil, length: 0},
-		cells:     paged[uint32]{pages: nil, length: 0},
-		columns:   columns,
-		positions: paged[uint32]{pages: nil, length: 0},
+	table := &rowTable{
+		ids:         newTextTable(),
+		paths:       newTextTable(),
+		rows:        paged[row]{pages: nil, length: 0},
+		codes:       paged[staticembed.Code]{pages: nil, length: 0},
+		columns:     nil,
+		longLengths: make(map[uint32]int64),
+		positions:   paged[uint32]{pages: nil, length: 0},
 	}
+	table.widen(columns)
+
+	return table
 }
 
 func (table *rowTable) count() int {
@@ -46,15 +58,52 @@ func (table *rowTable) id(position int) string {
 	return table.ids.text(table.rows.at(position).id)
 }
 
+// compareIDs orders two rows by the bytes of their IDs.
+func (table *rowTable) compareIDs(left int, right int) int {
+	return table.ids.compare(table.rows.at(left).id, table.rows.at(right).id)
+}
+
 func (table *rowTable) path(position int) string {
 	return table.paths.text(table.rows.at(position).relativePath)
 }
 
 func (table *rowTable) cell(position int, column int) uint32 {
-	return *table.cells.at(position*table.columns + column)
+	return table.columns[column].get(position)
 }
 
-func (table *rowTable) find(id string) (int, bool) {
+func (table *rowTable) splitRecorded(position int) bool {
+	return table.rows.at(position).length&splitFlag != 0
+}
+
+func (table *rowTable) dataLength(position int) int64 {
+	current := table.rows.at(position)
+	if length := current.length & longLength; length != longLength {
+		return int64(length)
+	}
+
+	return table.longLengths[current.id]
+}
+
+// packLength returns the length field for the row with this ID number. It
+// saves a long length in longLengths and removes the earlier one.
+func (table *rowTable) packLength(number uint32, length int64, splitRecorded bool) uint32 {
+	delete(table.longLengths, number)
+
+	packed := uint32(longLength)
+	if length >= 0 && length < longLength {
+		packed = uint32(length)
+	} else {
+		table.longLengths[number] = length
+	}
+
+	if splitRecorded {
+		packed |= splitFlag
+	}
+
+	return packed
+}
+
+func (table *rowTable) find(id []byte) (int, bool) {
 	number, found := table.ids.find(id)
 	if !found {
 		return 0, false
@@ -83,12 +132,11 @@ func (table *rowTable) put(record rowRecord, cells []uint32) (bool, error) {
 	}
 
 	content := row{
-		id:            number,
-		relativePath:  path,
-		splitPart:     record.splitPart,
-		splitRecorded: record.splitRecorded,
-		dataOffset:    record.dataOffset,
-		dataLength:    record.dataLength,
+		dataOffset:   record.dataOffset,
+		id:           number,
+		relativePath: path,
+		splitPart:    record.splitPart,
+		length:       table.packLength(number, record.dataLength, record.splitRecorded),
 	}
 	if saved := *table.positions.at(int(number)); saved != 0 {
 		position := int(saved) - 1
@@ -96,7 +144,7 @@ func (table *rowTable) put(record rowRecord, cells []uint32) (bool, error) {
 		*table.codes.at(position) = record.code
 
 		for column, cell := range cells {
-			*table.cells.at(position*table.columns + column) = cell
+			table.columns[column].set(position, cell)
 		}
 
 		return true, nil
@@ -110,8 +158,8 @@ func (table *rowTable) put(record rowRecord, cells []uint32) (bool, error) {
 	table.rows.add(content)
 	table.codes.add(record.code)
 
-	for _, cell := range cells {
-		table.cells.add(cell)
+	for column, cell := range cells {
+		table.columns[column].add(cell)
 	}
 
 	*table.positions.at(int(number)) = position + 1
@@ -120,23 +168,26 @@ func (table *rowTable) put(record rowRecord, cells []uint32) (bool, error) {
 }
 
 // remove moves the last row to the position of the removed row.
-func (table *rowTable) remove(id string) {
+func (table *rowTable) remove(id []byte) {
 	position, found := table.find(id)
 	if !found {
 		return
 	}
 
-	removed := table.positions.at(int(table.rows.at(position).id))
+	number := table.rows.at(position).id
+	removed := table.positions.at(int(number))
 	saved := *removed
 	*removed = 0
+
+	delete(table.longLengths, number)
 
 	last := table.rows.length - 1
 	if position != last {
 		*table.rows.at(position) = *table.rows.at(last)
 		*table.codes.at(position) = *table.codes.at(last)
 
-		for column := range table.columns {
-			*table.cells.at(position*table.columns + column) = table.cell(last, column)
+		for _, column := range table.columns {
+			column.set(position, column.get(last))
 		}
 
 		*table.positions.at(int(table.rows.at(position).id)) = saved
@@ -144,23 +195,15 @@ func (table *rowTable) remove(id string) {
 
 	table.rows.truncate(last)
 	table.codes.truncate(last)
-	table.cells.truncate(last * table.columns)
+
+	for _, column := range table.columns {
+		column.truncate(last)
+	}
 }
 
-// widen adds empty cells for new columns at the end of each row.
+// widen adds columns with empty cells until the table has the given number.
 func (table *rowTable) widen(columns int) {
-	previous, width := table.cells, table.columns
-	table.cells = paged[uint32]{pages: nil, length: 0}
-	table.columns = columns
-
-	for position := range table.rows.length {
-		for column := range columns {
-			cell := uint32(0)
-			if column < width {
-				cell = *previous.at(position*width + column)
-			}
-
-			table.cells.add(cell)
-		}
+	for len(table.columns) < columns {
+		table.columns = append(table.columns, newCellColumn(table.rows.length))
 	}
 }

@@ -40,7 +40,7 @@ func (store *Store) UpdateRows(
 
 	blobs := make([][]byte, 0, len(ids))
 	for _, id := range ids {
-		position, found := stored.table.find(id)
+		position, found := stored.table.find([]byte(id))
 		if !found {
 			continue
 		}

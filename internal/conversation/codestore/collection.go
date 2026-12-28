@@ -8,10 +8,8 @@ import (
 	"errors"
 	"fmt"
 	"hash/crc32"
-	"hash/maphash"
 	"io"
 	"log/slog"
-	"math"
 	"os"
 	"path/filepath"
 	"slices"
@@ -86,48 +84,6 @@ func (stored *codeCollection) dataPath(generation int64) string {
 	return filepath.Join(stored.dir, generationFileName(dataFilePrefix, generation))
 }
 
-// Dictionary ID 0 represents an absent column value.
-type dictionary struct {
-	values []collection.ScalarValue
-	seed   maphash.Seed
-	index  slotIndex
-}
-
-func newDictionary() *dictionary {
-	return &dictionary{
-		values: []collection.ScalarValue{collection.EmptyScalar()},
-		seed:   maphash.MakeSeed(),
-		index:  slotIndex{slots: nil, used: 0},
-	}
-}
-
-func (values *dictionary) intern(value collection.ScalarValue) (uint32, error) {
-	hash := maphash.Comparable(values.seed, value)
-	if id, found := values.index.find(
-		hash,
-		func(number uint32) bool { return values.values[number] == value },
-	); found {
-		return id, nil
-	}
-
-	next := len(values.values)
-	if next > math.MaxUint32 {
-		return 0, errors.New("column has more distinct values than a cell ID can name")
-	}
-
-	id := uint32(next)
-	values.values = append(values.values, value)
-	values.index.add(
-		hash,
-		id,
-		func(saved uint32) uint64 {
-			return maphash.Comparable(values.seed, values.values[saved])
-		},
-	)
-
-	return id, nil
-}
-
 // Lock mutex before reading or changing collection state. The directory path
 // is immutable after construction.
 type codeCollection struct {
@@ -160,7 +116,7 @@ func (stored *codeCollection) setDeclaration(declaration collection.Declaration)
 	for position, column := range declaration.Scalars {
 		stored.columnIndex[column.Name] = position
 		if position >= len(stored.dictionaries) {
-			stored.dictionaries = append(stored.dictionaries, newDictionary())
+			stored.dictionaries = append(stored.dictionaries, newDictionary(column.Type))
 		}
 	}
 }
@@ -372,6 +328,8 @@ func loadCollection(dir string) (*codeCollection, error) {
 		return nil, err
 	}
 
+	// The dictionaries have the column texts after the load.
+	stored.scratch.texts = nil
 	stored.removeOtherGenerations()
 
 	return stored, nil
@@ -565,7 +523,7 @@ func (stored *codeCollection) checkRecord(
 	payloadChecksum uint32,
 ) (rowRecord, bool, error) {
 	if len(payload) == 0 || crc32.ChecksumIEEE(payload) != payloadChecksum {
-		return emptyRecord(0, ""), true, stored.rejectRecord(
+		return emptyRecord(0, nil), true, stored.rejectRecord(
 			offset,
 			stored.searchStart(offset, end),
 			logSize,
@@ -758,7 +716,8 @@ func (stored *codeCollection) apply(record rowRecord) error {
 		return nil
 	}
 
-	cells := slices.Grow(stored.cellBuffer[:0], stored.table.columns)[:stored.table.columns]
+	columnCount := len(stored.table.columns)
+	cells := slices.Grow(stored.cellBuffer[:0], columnCount)[:columnCount]
 	clear(cells)
 
 	stored.cellBuffer = cells
@@ -856,15 +815,15 @@ func (stored *codeCollection) write(records []rowRecord, blobs [][]byte) error {
 
 func (stored *codeCollection) recordOf(position int) rowRecord {
 	current := stored.table.rows.at(position)
-	record := emptyRecord(recordUpsert, stored.table.id(position))
+	record := emptyRecord(recordUpsert, []byte(stored.table.id(position)))
 	record.code = *stored.table.codes.at(position)
-	record.relativePath = stored.table.path(position)
+	record.relativePath = []byte(stored.table.path(position))
 	record.splitPart = current.splitPart
-	record.splitRecorded = current.splitRecorded
+	record.splitRecorded = stored.table.splitRecorded(position)
 	record.dataOffset = current.dataOffset
-	record.dataLength = current.dataLength
+	record.dataLength = stored.table.dataLength(position)
 
-	record.cells = make([]storedCell, 0, stored.table.columns)
+	record.cells = make([]storedCell, 0, len(stored.table.columns))
 	for column := range stored.table.columns {
 		id := stored.table.cell(position, column)
 		if id == 0 {
@@ -873,7 +832,7 @@ func (stored *codeCollection) recordOf(position int) rowRecord {
 
 		record.cells = append(
 			record.cells,
-			storedCell{column: column, value: stored.dictionaries[column].values[id]},
+			storedCell{column: column, value: stored.dictionaries[column].value(id)},
 		)
 	}
 
@@ -882,7 +841,7 @@ func (stored *codeCollection) recordOf(position int) rowRecord {
 
 func (stored *codeCollection) readBlob(position int) (string, string, error) {
 	current := stored.table.rows.at(position)
-	blob := make([]byte, current.dataLength)
+	blob := make([]byte, stored.table.dataLength(position))
 	if _, err := stored.dataFile.ReadAt(blob, current.dataOffset); err != nil {
 		return "", "", failed("read data of row "+stored.table.id(position), err)
 	}
@@ -909,7 +868,7 @@ func (stored *codeCollection) cell(
 		return collection.AbsentCell(column.Name)
 	}
 
-	value := stored.dictionaries[index].values[id]
+	value := stored.dictionaries[index].value(id)
 	if value.Null {
 		return collection.NullCell(column.Name)
 	}
