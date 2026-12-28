@@ -20,9 +20,10 @@ type SessionIndexEntry struct {
 }
 
 // SessionIndex holds the latest known thread names from Codex's append-only
-// session index.
+// session index. No method changes an index after the read, and several
+// goroutines can use one index.
 type SessionIndex struct {
-	entriesByID []SessionIndexEntry
+	threadNames map[string]string
 }
 
 // ReadSessionIndex is part of Clyde's typed adapter surface.
@@ -30,7 +31,7 @@ func ReadSessionIndex(ctx context.Context, path string) (SessionIndex, error) {
 	f, err := os.Open(path)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
-			return SessionIndex{entriesByID: nil}, nil
+			return SessionIndex{threadNames: nil}, nil
 		}
 
 		slog.WarnContext(
@@ -49,7 +50,7 @@ func ReadSessionIndex(ctx context.Context, path string) (SessionIndex, error) {
 
 	defer func() { _ = f.Close() }()
 
-	latest := make(map[string]SessionIndexEntry)
+	threadNames := make(map[string]string)
 	scanner := bufio.NewScanner(f)
 	scanner.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
 
@@ -70,33 +71,17 @@ func ReadSessionIndex(ctx context.Context, path string) (SessionIndex, error) {
 			continue
 		}
 
-		latest[entry.ID] = entry
+		threadNames[entry.ID] = entry.ThreadName
 	}
 
 	if err := scanner.Err(); err != nil {
 		return SessionIndex{}, fmt.Errorf("scan codex session index %s: %w", path, err)
 	}
 
-	out := make([]SessionIndexEntry, 0, len(latest))
-	for _, entry := range latest {
-		out = append(out, entry)
-	}
-
-	return SessionIndex{entriesByID: out}, nil
+	return SessionIndex{threadNames: threadNames}, nil
 }
 
 // ThreadName is part of Clyde's typed adapter surface.
 func (idx SessionIndex) ThreadName(id string) string {
-	id = strings.TrimSpace(id)
-	if id == "" {
-		return ""
-	}
-
-	for _, entry := range idx.entriesByID {
-		if entry.ID == id {
-			return entry.ThreadName
-		}
-	}
-
-	return ""
+	return idx.threadNames[strings.TrimSpace(id)]
 }

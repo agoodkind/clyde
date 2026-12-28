@@ -30,12 +30,17 @@ const (
 // per-file ScanRecord can derive the durable thread name and archived flag
 // without re-reading them. The conversation index runs one scan at a time, so
 // the cached snapshot is consistent within a scan; a mutex guards it against the
-// Discover of an overlapping scan generation.
+// Discover of an overlapping scan generation. A later Discover reads the
+// session index again only after a change of its file.
 type Parser struct {
 	mu      sync.Mutex
 	paths   codexstore.StorePaths
 	index   codexstore.SessionIndex
 	indexOK bool
+	// indexStamp is the file state that index was read at.
+	indexStamp sessionIndexStamp
+	// readIndex reads and decodes one session index file.
+	readIndex func(context.Context, string) (codexstore.SessionIndex, error)
 }
 
 var _ conversation.Parser = (*Parser)(nil)
@@ -51,8 +56,10 @@ func New() *Parser {
 			ArchivedSessionsDir: "",
 			SessionIndexPath:    "",
 		},
-		index:   codexstore.SessionIndex{},
-		indexOK: false,
+		index:      codexstore.SessionIndex{},
+		indexOK:    false,
+		indexStamp: unknownSessionIndexStamp(),
+		readIndex:  codexstore.ReadSessionIndex,
 	}
 }
 
@@ -159,7 +166,7 @@ func (p *Parser) Discover(
 		return nil, fmt.Errorf("resolve Codex store paths: %w", err)
 	}
 
-	index, err := codexstore.ReadSessionIndex(ctx, paths.SessionIndexPath)
+	index, indexStamp, err := p.loadSessionIndex(ctx, paths.SessionIndexPath)
 	if err != nil {
 		slog.WarnContext(
 			ctx,
@@ -197,6 +204,7 @@ func (p *Parser) Discover(
 	p.paths = paths
 	p.index = index
 	p.indexOK = true
+	p.indexStamp = indexStamp
 	p.mu.Unlock()
 
 	out := make([]conversation.ScanCandidate, 0, len(candidates))
