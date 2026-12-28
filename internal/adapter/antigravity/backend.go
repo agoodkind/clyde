@@ -254,14 +254,11 @@ func (p *Provider) Execute(
 	var result provider.Result
 	order := p.keepAlives.turnOrder()
 
-	body, syntheticWebSearch, err := buildGenerateContent(ctx, request, p.includeThoughts)
+	body, toolMapper, syntheticWebSearch, err := p.prepareRequestBody(ctx, request)
 	if err != nil {
 		return result, err
 	}
 
-	toolMapper := buildToolNameMapper(p.toolNameMap, body)
-	toolMapper.applyToRequest(&body)
-	applySystemPromptPrefix(&body, p.systemPromptPrefix)
 	p.lastGenerationAt.Store(p.now().UnixNano())
 
 	credentials, err := p.authorize(ctx)
@@ -347,6 +344,26 @@ func (p *Provider) Execute(
 		syntheticWebSearch,
 		request.OpenAI,
 	)
+}
+
+func (p *Provider) prepareRequestBody(
+	ctx context.Context,
+	request resolver.ResolvedRequest,
+) (GenerateContentRequest, toolNameMapper, string, error) {
+	body, syntheticWebSearch, err := buildGenerateContent(ctx, request, p.includeThoughts)
+	if err != nil {
+		return GenerateContentRequest{}, toolNameMapper{}, "", err
+	}
+
+	toolMapper, err := buildToolNameMapper(p.toolNameMap, body)
+	if err != nil {
+		return GenerateContentRequest{}, toolNameMapper{}, "", err
+	}
+
+	toolMapper.applyToRequest(&body)
+	applySystemPromptPrefix(&body, p.systemPromptPrefix)
+
+	return body, toolMapper, syntheticWebSearch, nil
 }
 
 func (p *Provider) executePreparedGeneration(

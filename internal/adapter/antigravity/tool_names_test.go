@@ -2,10 +2,13 @@ package antigravity
 
 import (
 	"encoding/json"
+	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -178,7 +181,11 @@ func TestToolNameMapSkipsSwapWhenTargetAlreadyDeclared(t *testing.T) {
 		},
 	}
 
-	mapper := buildToolNameMapper(map[string]string{"exec_command": "run_command"}, body)
+	mapper, err := buildToolNameMapper(map[string]string{"exec_command": "run_command"}, body)
+	if err != nil {
+		t.Fatalf("buildToolNameMapper: %v", err)
+	}
+
 	mapper.applyToRequest(&body)
 
 	decls := body.Tools[0].FunctionDeclarations
@@ -188,5 +195,113 @@ func TestToolNameMapSkipsSwapWhenTargetAlreadyDeclared(t *testing.T) {
 			decls[0].Name,
 			decls[1].Name,
 		)
+	}
+}
+
+func TestToolNameSanitizationReplacesInvalidCharsTruncatesAndRestores(t *testing.T) {
+	t.Parallel()
+
+	longName := "mcp__very-long-server-name__" + strings.Repeat("a", 50) + "_suffix"
+	wantLong := longName[len(longName)-maxGeminiToolNameLength:]
+	dottedName := "ns.server/tool:v1"
+	wantDotted := "ns_server_tool_v1"
+
+	body := GenerateContentRequest{
+		Tools: []tool{
+			{
+				FunctionDeclarations: []declaration{
+					{Name: longName},
+					{Name: dottedName},
+				},
+			},
+		},
+		ToolConfig: &toolConfig{
+			Calling: callingConfig{
+				Mode:  "ANY",
+				Names: []string{dottedName},
+			},
+		},
+	}
+
+	mapper, err := buildToolNameMapper(nil, body)
+	if err != nil {
+		t.Fatalf("buildToolNameMapper: %v", err)
+	}
+
+	mapper.applyToRequest(&body)
+
+	decls := body.Tools[0].FunctionDeclarations
+	if decls[0].Name != wantLong || decls[1].Name != wantDotted {
+		t.Fatalf(
+			"sanitized declarations = (%q, %q), want (%q, %q)",
+			decls[0].Name,
+			decls[1].Name,
+			wantLong,
+			wantDotted,
+		)
+	}
+
+	if !slices.Equal(body.ToolConfig.Calling.Names, []string{wantDotted}) {
+		t.Fatalf("sanitized toolConfig = %v, want [%q]", body.ToolConfig.Calling.Names, wantDotted)
+	}
+
+	if mapper.inbound(wantLong) != longName || mapper.inbound(wantDotted) != dottedName {
+		t.Fatalf(
+			"restored names = (%q, %q), want (%q, %q)",
+			mapper.inbound(wantLong),
+			mapper.inbound(wantDotted),
+			longName,
+			dottedName,
+		)
+	}
+}
+
+func TestToolNameSanitizationRejectsCollision(t *testing.T) {
+	t.Parallel()
+
+	body := GenerateContentRequest{
+		Tools: []tool{
+			{
+				FunctionDeclarations: []declaration{
+					{Name: "a.b"},
+					{Name: "a/b"},
+				},
+			},
+		},
+	}
+
+	_, err := buildToolNameMapper(nil, body)
+	var invalidErr *InvalidRequestError
+	if !errors.As(err, &invalidErr) {
+		t.Fatalf("error = %v, want InvalidRequestError", err)
+	}
+}
+
+func TestBuildGenerateContentRejectsExcessiveToolDeclarations(t *testing.T) {
+	t.Parallel()
+
+	tools := make([]openai.Tool, maxGeminiFunctionDeclarations+1)
+	for i := range tools {
+		tools[i] = openai.Tool{
+			Type: "function",
+			Function: openai.ToolFunctionSchema{
+				Name:       fmt.Sprintf("tool_%d", i),
+				Parameters: json.RawMessage(`{"type":"object"}`),
+			},
+		}
+	}
+
+	req := resolver.ResolvedRequest{
+		Model: "gemini-4-neon-medium",
+		OpenAI: openai.ChatRequest{
+			Messages: []openai.ChatMessage{{Role: "user", Content: json.RawMessage(`"hi"`)}},
+			Tools:    tools,
+		},
+	}
+
+	_, err := BuildGenerateContent(req, false)
+	var invalidErr *InvalidRequestError
+	if !errors.As(err, &invalidErr) {
+		t.Fatalf("error = %v, want InvalidRequestError", err)
 	}
 }
