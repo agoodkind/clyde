@@ -99,7 +99,7 @@ data stays deleted; correct the reported service error and rerun the command.
 State, logs, caches, adapter records, and MITM captures follow Clyde's XDG path
 resolution. Use `clyde logs --help` for current paths and retention behavior.
 
-Use [daemon metrics history](docs/logging/metrics.md) to inspect retained adapter activity with `clyde daemon status --since 1h`.
+Use [daemon metrics history](docs/logging/metrics.md) to inspect retained adapter activity with `clyde status --since 1h`.
 
 Try a change against a real daemon without disturbing the deployed one:
 

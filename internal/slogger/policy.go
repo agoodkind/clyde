@@ -36,6 +36,9 @@ type ConcernPolicy struct {
 // smaller than config.LoggingConfig so a separate resolver can own schema
 // loading, defaulting, and validation.
 type SetupPolicy struct {
+	// ActivityRoot selects the daemon worker's private state directory.
+	// Other commands leave it empty.
+	ActivityRoot     string
 	Level            slog.Level
 	ProcessSink      FileSinkPolicy
 	ConcernRoot      string

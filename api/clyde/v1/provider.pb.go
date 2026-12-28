@@ -321,6 +321,7 @@ type GetProviderStatsResponse struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Providers     []*ProviderStats       `protobuf:"bytes,1,rep,name=providers,proto3" json:"providers,omitempty"`
 	LoadedAtUnix  int64                  `protobuf:"varint,2,opt,name=loaded_at_unix,json=loadedAtUnix,proto3" json:"loaded_at_unix,omitempty"`
+	EmittedAtUnix int64                  `protobuf:"varint,3,opt,name=emitted_at_unix,json=emittedAtUnix,proto3" json:"emitted_at_unix,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -365,6 +366,13 @@ func (x *GetProviderStatsResponse) GetProviders() []*ProviderStats {
 func (x *GetProviderStatsResponse) GetLoadedAtUnix() int64 {
 	if x != nil {
 		return x.LoadedAtUnix
+	}
+	return 0
+}
+
+func (x *GetProviderStatsResponse) GetEmittedAtUnix() int64 {
+	if x != nil {
+		return x.EmittedAtUnix
 	}
 	return 0
 }
@@ -539,10 +547,11 @@ const file_clyde_v1_daemon_provider_proto_rawDesc = "" +
 	"\x0elast_seen_unix\x18\v \x01(\x03R\flastSeenUnix\x12\x14\n" +
 	"\x05error\x18\f \x01(\tR\x05error\x12A\n" +
 	"\x1dderived_cache_creation_tokens\x18\r \x01(\x03R\x1aderivedCacheCreationTokens\x12'\n" +
-	"\x0fprovider_detail\x18\x0e \x01(\tR\x0eproviderDetail\"w\n" +
+	"\x0fprovider_detail\x18\x0e \x01(\tR\x0eproviderDetail\"\x9f\x01\n" +
 	"\x18GetProviderStatsResponse\x125\n" +
 	"\tproviders\x18\x01 \x03(\v2\x17.clyde.v1.ProviderStatsR\tproviders\x12$\n" +
-	"\x0eloaded_at_unix\x18\x02 \x01(\x03R\floadedAtUnix\"k\n" +
+	"\x0eloaded_at_unix\x18\x02 \x01(\x03R\floadedAtUnix\x12&\n" +
+	"\x0femitted_at_unix\x18\x03 \x01(\x03R\remittedAtUnix\"k\n" +
 	"\x12ProviderStatsEvent\x12-\n" +
 	"\x05stats\x18\x01 \x01(\v2\x17.clyde.v1.ProviderStatsR\x05stats\x12&\n" +
 	"\x0femitted_at_unix\x18\x02 \x01(\x03R\remittedAtUnix\"\x15\n" +

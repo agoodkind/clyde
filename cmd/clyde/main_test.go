@@ -5,11 +5,17 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/spf13/cobra"
 	"goodkind.io/clyde/internal/cli"
+	cliRoot "goodkind.io/clyde/internal/cli/root"
 	"goodkind.io/clyde/internal/config"
 	"goodkind.io/clyde/internal/daemon"
 	"goodkind.io/gklog/version"
 )
+
+func newRoot(f *cli.Factory) *cobra.Command {
+	return cliRoot.New(f)
+}
 
 func TestRootNoArgsShowsHelp(t *testing.T) {
 	factory, stdout, _ := testFactory()
@@ -44,6 +50,16 @@ func TestRootUnknownCommandErrors(t *testing.T) {
 
 	if !strings.Contains(err.Error(), "unknown command") {
 		t.Fatalf("error = %q, want unknown command", err.Error())
+	}
+}
+
+func TestRootRejectsDaemonStatus(t *testing.T) {
+	factory, _, _ := testFactory()
+	root := newRoot(factory)
+	root.SetArgs([]string{"daemon", "status"})
+
+	if err := root.Execute(); err == nil || !strings.Contains(err.Error(), "unknown command") {
+		t.Fatalf("expected the daemon to reject the removed status command, got %v", err)
 	}
 }
 

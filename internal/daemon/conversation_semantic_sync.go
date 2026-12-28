@@ -548,7 +548,7 @@ func (w *conversationSemanticSyncWorker) runPass(ctx context.Context) error {
 		// The engine is configured but not yet reachable: registration has not
 		// succeeded. Skip the pass without reading any transcript from disk and
 		// let the next pass pick the client up once the background retry lands.
-		w.log.DebugContext(
+		w.log.InfoContext(
 			ctx,
 			"daemon.conversation_semantic_sync.pass_skipped_engine_unavailable",
 			"concern",
@@ -566,7 +566,7 @@ func (w *conversationSemanticSyncWorker) runPass(ctx context.Context) error {
 	w.batchBytes = deliveryBatchBytesFor(client)
 	if w.engineBusyWithLastJob(ctx, client) {
 		w.passBlocked = true
-		w.log.DebugContext(
+		w.log.InfoContext(
 			ctx,
 			"daemon.conversation_semantic_sync.pass_skipped_engine_busy",
 			"concern",
@@ -1001,7 +1001,7 @@ func (w *conversationSemanticSyncWorker) sendDocuments(
 	if upsertErr != nil {
 		if isConflictingActiveJob(upsertErr) {
 			w.passBlocked = true
-			w.log.DebugContext(
+			w.log.InfoContext(
 				ctx,
 				"daemon.conversation_semantic_sync.engine_busy",
 				"concern",
@@ -1055,7 +1055,7 @@ func (w *conversationSemanticSyncWorker) sendDocuments(
 	stats.documents = len(docs)
 	w.activeJobID = jobID
 	w.freshness.recordUpsert(client, w.collectionID, jobID, upsertStarted, clock.Now())
-	w.log.DebugContext(
+	w.log.InfoContext(
 		ctx,
 		"daemon.conversation_semantic_sync.upsert_started",
 		"concern",
@@ -1077,14 +1077,8 @@ func isConflictingActiveJob(err error) bool {
 	return err != nil && strings.Contains(err.Error(), "conflicting active job")
 }
 
-// logPass records one pass. policy_skipped and failed_suppressed are reported
-// beside failed rather than folded into it, and a pass that withheld anything is
-// logged at Info, so a feeder skipping most of a corpus is visible rather than
-// buried at Debug.
-//
-// failed_suppressed keeps a shrinking manifest honest. A conversation left out
-// because it failed earlier is content the store does not hold, so a pass that
-// suppresses any is reported at Info even when it did nothing else.
+// logPass reports each pass at the default log level. It counts policy
+// exclusions and prior load failures separately from new failures.
 func (w *conversationSemanticSyncWorker) logPass(
 	ctx context.Context,
 	stats conversationSemanticSyncStats,
@@ -1129,7 +1123,7 @@ func (w *conversationSemanticSyncWorker) logPass(
 		return
 	}
 
-	w.log.DebugContext(
+	w.log.InfoContext(
 		ctx,
 		"daemon.conversation_semantic_sync.pass_completed",
 		"concern",

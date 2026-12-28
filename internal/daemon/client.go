@@ -101,8 +101,8 @@ func RebindDaemon(ctx context.Context) (*clydev1.ReloadDaemonResponse, error) {
 }
 
 // ListConversations asks the running daemon for a filtered conversation page.
-// When the daemon is not reachable it returns a clear error that names the rpc
-// socket and points at `clyde daemon status`.
+// If the daemon does not respond, the error identifies the socket and
+// suggests running clyde status --once.
 func ListConversations(
 	ctx context.Context,
 	options conversation.ListOptions,
@@ -908,7 +908,7 @@ func daemonRPCError(ctx context.Context, operation string, err error) error {
 
 		return &rpcError{
 			message: fmt.Sprintf(
-				"clyde daemon is not running at %s; check `clyde daemon status` (launchd starts the daemon)",
+				"clyde daemon is not running at %s. Check `clyde status --once` (launchd starts the daemon)",
 				target,
 			),
 			cause: err,

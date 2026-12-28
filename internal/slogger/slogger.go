@@ -12,6 +12,7 @@
 package slogger
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"log/slog"
@@ -63,23 +64,34 @@ func DefaultConcernRoot(cfg config.LoggingConfig, role ProcessRole) string {
 // only inside the daemon, on the periodic loop, via RunCleanupOnce. CLI and
 // CLI invocations must not block on filesystem scans during process start.
 func SetupWithPolicy(policy SetupPolicy) (io.Closer, error) {
-	return setupPolicyLogger(policy)
+	return SetupWithPolicyContext(context.Background(), policy)
 }
 
-func setupPolicyLogger(policy SetupPolicy) (io.Closer, error) {
+// SetupWithPolicyContext sets up the process logger with the caller's context.
+//
+// The log writers use the startup context while draining queued records.
+// Close the returned writer to flush all records before shutdown.
+//
+// Example fields from the CLI startup record:
+//
+//	{"level":"INFO","msg":"cli.main.start","component":"cli"}
+func SetupWithPolicyContext(ctx context.Context, policy SetupPolicy) (io.Closer, error) {
 	if !policy.ProcessSink.Enabled {
 		handlers := appendSharedPolicyHandlers(nil, policy, policy.ProcessSink.Rotation)
-		return buildPolicyAsyncLogger(handlers), nil
+
+		return buildPolicyAsyncLogger(ctx, handlers), nil
 	}
 
 	path := policy.ProcessSink.Path
 	if strings.TrimSpace(path) == "" {
-		slog.Warn("slogger.setup.empty_process_path", "component", "slogger")
+		slog.WarnContext(ctx, "slogger.setup.empty_process_path", "component", "slogger")
+
 		return nopCloser{Closed: false}, fmt.Errorf("slogger: process log path is required")
 	}
 
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		slog.Warn(
+		slog.WarnContext(
+			ctx,
 			"slogger.setup.mkdir_failed",
 			"component",
 			"slogger",
@@ -97,7 +109,8 @@ func setupPolicyLogger(policy SetupPolicy) (io.Closer, error) {
 	if !policy.ProcessSink.Rotation.Enabled {
 		file, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
 		if err != nil {
-			slog.Warn(
+			slog.WarnContext(
+				ctx,
 				"slogger.setup.open_json_log_failed",
 				"component",
 				"slogger",
@@ -124,7 +137,7 @@ func setupPolicyLogger(policy SetupPolicy) (io.Closer, error) {
 			Compress:   nil,
 		}
 		handlers = appendSharedPolicyHandlers(handlers, policy, disabledRotation)
-		closer := buildPolicyAsyncLogger(handlers)
+		closer := buildPolicyAsyncLogger(ctx, handlers)
 
 		return newMultiCloser(closer, lockedFile), nil
 	}
@@ -134,7 +147,7 @@ func setupPolicyLogger(policy SetupPolicy) (io.Closer, error) {
 	}
 	handlers = appendSharedPolicyHandlers(handlers, policy, policy.ProcessSink.Rotation)
 
-	return buildPolicyAsyncLogger(handlers), nil
+	return buildPolicyAsyncLogger(ctx, handlers), nil
 }
 
 func appendSharedPolicyHandlers(
@@ -142,6 +155,10 @@ func appendSharedPolicyHandlers(
 	policy SetupPolicy,
 	rotation RotationPolicy,
 ) []slog.Handler {
+	if policy.ActivityRoot != "" && policy.ProcessSink.Enabled {
+		handlers = append(handlers, newActivityHandler(policy.ActivityRoot, policy.Level))
+	}
+
 	handlers = append(handlers, buildConcernRouter(policy, rotation))
 	if inventoryHandler := buildInventoryIndexHandler(
 		policy.InventoryPolicy,
@@ -242,7 +259,7 @@ func routerLevelForConcern(
 	}
 }
 
-func buildPolicyAsyncLogger(handlers []slog.Handler) io.Closer {
+func buildPolicyAsyncLogger(ctx context.Context, handlers []slog.Handler) io.Closer {
 	if len(handlers) == 0 {
 		handlers = append(handlers, slog.DiscardHandler)
 	}
@@ -255,7 +272,7 @@ func buildPolicyAsyncLogger(handlers []slog.Handler) io.Closer {
 
 	closers := make([]io.Closer, 0, len(handlers))
 	for i, handler := range handlers {
-		async := newAsyncHandler(handler, sinkCloser(handler))
+		async := newAsyncHandler(ctx, handler, sinkCloser(handler))
 		asyncChildren[i] = async
 		closers = append(closers, async)
 	}

@@ -1,7 +1,6 @@
 package localbackend_test
 
 import (
-	"bytes"
 	"context"
 	"os"
 	"path/filepath"
@@ -9,11 +8,11 @@ import (
 	"testing"
 	"time"
 
-	clidaemon "goodkind.io/clyde/internal/cli/daemon"
 	"goodkind.io/clyde/internal/clispec"
 	"goodkind.io/clyde/internal/conversation"
 	"goodkind.io/clyde/internal/daemon"
 	"goodkind.io/clyde/internal/daemon/localtest"
+	testcommand "goodkind.io/clyde/internal/testcli/command"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
@@ -75,17 +74,20 @@ func TestLocalBackendIngestsAndSearchesWithoutMilvus(t *testing.T) {
 
 	report := daemon.InspectStatus(context.Background())
 	if report.Runtime == nil {
-		t.Fatalf("daemon status has no runtime snapshot: %s", report.DaemonError)
+		t.Fatalf("clyde status has no runtime snapshot: %s", report.DaemonError)
 	}
 
 	if report.Runtime.Semantic.Backend != "local" {
 		t.Fatalf("semantic status backend = %q, want %q", report.Runtime.Semantic.Backend, "local")
 	}
 
-	var statusText bytes.Buffer
-	clidaemon.WriteRuntimeStatusReport(&statusText, report.Runtime)
-	if !strings.Contains(statusText.String(), "backend=local") {
-		t.Fatalf("status text missing backend=local:\n%s", statusText.String())
+	statusText, err := testcommand.Run(t.Context(), "status", "--once")
+	if err != nil {
+		t.Fatalf("clyde status: %v\n%s", err, statusText)
+	}
+
+	if !strings.Contains(string(statusText), "semantic.backend local") {
+		t.Fatalf("status did not report the local backend:\n%s", statusText)
 	}
 
 	registry := clispec.NewConversationRegistry()

@@ -462,11 +462,11 @@ func (d *localProofDaemon) status(t *testing.T) string {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), localProofCommandTimeout)
 	defer cancel()
-	command := exec.CommandContext(ctx, d.binaryPath, "daemon", "status")
+	command := exec.CommandContext(ctx, d.binaryPath, "status", "--once")
 	command.Env = d.environment
 	output, err := command.CombinedOutput()
 	if err != nil {
-		t.Fatalf("clyde daemon status: %v\n%s", err, output)
+		t.Fatalf("clyde status --once: %v\n%s", err, output)
 	}
 
 	return string(output)
@@ -476,9 +476,9 @@ func (d *localProofDaemon) statusInProcess(t *testing.T) string {
 	t.Helper()
 	restore := useProofProviderEnvironment(t, d.environment)
 	defer restore()
-	output, err := testcommand.Run(t.Context(), "daemon", "status")
+	output, err := testcommand.Run(t.Context(), "status", "--once")
 	if err != nil {
-		t.Fatalf("run daemon status: %v\n%s", err, output)
+		t.Fatalf("run status --once: %v\n%s", err, output)
 	}
 
 	return string(output)

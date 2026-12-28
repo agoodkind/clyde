@@ -8,8 +8,9 @@ import (
 
 // ProviderStatsSnapshot is one live provider-counter generation from the daemon.
 type ProviderStatsSnapshot struct {
-	Providers    []ProviderStats
-	LoadedAtUnix int64
+	Providers     []ProviderStats
+	LoadedAtUnix  int64
+	EmittedAtUnix int64
 }
 
 // CurrentProviderStats reads the daemon's current provider counters once.
@@ -51,7 +52,8 @@ func CurrentProviderStats(ctx context.Context) (ProviderStatsSnapshot, error) {
 	}
 
 	return ProviderStatsSnapshot{
-		Providers:    providers,
-		LoadedAtUnix: response.GetLoadedAtUnix(),
+		Providers:     providers,
+		LoadedAtUnix:  response.GetLoadedAtUnix(),
+		EmittedAtUnix: response.GetEmittedAtUnix(),
 	}, nil
 }

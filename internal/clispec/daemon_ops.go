@@ -1,7 +1,6 @@
 package clispec
 
 import (
-	"bytes"
 	"context"
 	"fmt"
 	"log/slog"
@@ -9,24 +8,9 @@ import (
 	"time"
 
 	daemoncmd "goodkind.io/clyde/internal/cli/daemon"
-	"goodkind.io/clyde/internal/clock"
 	daemonsvc "goodkind.io/clyde/internal/daemon"
 	"goodkind.io/clyde/internal/deploy"
 )
-
-type daemonStatusInput struct {
-	TimeoutSeconds int
-	Since          string
-}
-
-func (daemonStatusInput) isClispecInput() {}
-
-type daemonStatusPayload struct {
-	Timeout time.Duration
-	Since   time.Duration
-}
-
-func (daemonStatusPayload) isClispecPrepared() {}
 
 type daemonFingerprintInput struct {
 	Built bool
@@ -39,46 +23,6 @@ type daemonFingerprintPayload struct {
 }
 
 func (daemonFingerprintPayload) isClispecPrepared() {}
-
-type daemonStatusOutput struct {
-	LaunchdTarget          string                          `json:"launchd_target"`
-	LaunchdError           string                          `json:"launchd_error,omitempty"`
-	SupervisorPID          int                             `json:"supervisor_pid"`
-	DaemonSocketPath       string                          `json:"daemon_socket_path"`
-	DaemonSocketExists     bool                            `json:"daemon_socket_exists"`
-	DaemonResponding       bool                            `json:"daemon_responding"`
-	DaemonError            string                          `json:"daemon_error,omitempty"`
-	SupervisorSocketPath   string                          `json:"supervisor_socket_path"`
-	SupervisorSocketExists bool                            `json:"supervisor_socket_exists"`
-	SupervisorResponding   bool                            `json:"supervisor_responding"`
-	SupervisorError        string                          `json:"supervisor_error,omitempty"`
-	SupervisorFingerprint  string                          `json:"supervisor_fingerprint,omitempty"`
-	WorkerPIDs             []int                           `json:"worker_pids,omitempty"`
-	WorkerError            string                          `json:"worker_error,omitempty"`
-	Runtime                *daemonsvc.RuntimeStatus        `json:"runtime,omitempty"`
-	Window                 *daemonsvc.MetricsWindow        `json:"window,omitempty"`
-	Coverage               *daemonsvc.MetricsCoverage      `json:"coverage,omitempty"`
-	Metrics                *daemonsvc.MetricsValues        `json:"metrics,omitempty"`
-	TimeBreakdown          *daemonsvc.MetricsTimeBreakdown `json:"time_breakdown,omitempty"`
-	UnattributedDurationMS *int64                          `json:"unattributed_duration_ms,omitempty"`
-	Warnings               []string                        `json:"warnings,omitempty"`
-	// Windows carries the default 1h, 1d, and 1w report. It is present when
-	// the caller asked for no explicit window, which is the default path.
-	Windows []daemonsvc.MetricsWindowReport `json:"windows,omitempty"`
-}
-
-func (daemonStatusOutput) isClispecStructuredPayload() {}
-
-type daemonMetricsStatusOutput struct {
-	Window                 daemonsvc.MetricsWindow        `json:"window"`
-	Coverage               daemonsvc.MetricsCoverage      `json:"coverage"`
-	Metrics                daemonsvc.MetricsValues        `json:"metrics"`
-	TimeBreakdown          daemonsvc.MetricsTimeBreakdown `json:"time_breakdown"`
-	UnattributedDurationMS *int64                         `json:"unattributed_duration_ms"`
-	Warnings               []string                       `json:"warnings"`
-}
-
-func (daemonMetricsStatusOutput) isClispecStructuredPayload() {}
 
 type daemonFingerprintOutput struct {
 	Built       bool   `json:"built"`
@@ -142,133 +86,6 @@ var daemonGroup = &Group{
 	Long:    "Manage the background daemon process and its control-plane commands.",
 	Example: "clyde daemon run",
 	Parent:  nil,
-}
-
-func daemonStatusOp() Operation[daemonStatusInput, daemonStatusPayload] {
-	return Operation[daemonStatusInput, daemonStatusPayload]{
-		Name:       Name{Canonical: "daemon_status", CLIOverride: "status"},
-		Group:      daemonGroup,
-		Surfaces:   SurfaceSet{CLI: true, MCP: false},
-		outputKind: resultKindValue,
-		Short:      "Report daemon supervisor and worker status",
-		Long:       "Report whether the launch agent, the supervisor, and the worker are reachable, including the control socket paths the CLI uses to reach them.",
-		Examples:   []string{"clyde daemon status", "clyde daemon status --since 1h"},
-		Args:       nil,
-		Params: []Param[daemonStatusInput]{
-			StringParam(
-				"since",
-				"Report retained daemon metrics for this duration.",
-				"",
-				false,
-				func(in *daemonStatusInput, value string) { in.Since = value },
-			),
-		},
-		New: func() daemonStatusInput {
-			return daemonStatusInput{TimeoutSeconds: 3, Since: ""}
-		},
-		Children:       nil,
-		MCPTaskSupport: "",
-		MCPTaskRun:     nil,
-		mcpTaskResult:  nil,
-		Prepare: func(in daemonStatusInput) (daemonStatusPayload, error) {
-			payload := daemonStatusPayload{
-				Timeout: time.Duration(in.TimeoutSeconds) * time.Second,
-				Since:   0,
-			}
-			if in.Since == "" {
-				return payload, nil
-			}
-
-			since, err := time.ParseDuration(in.Since)
-			if err != nil || since <= 0 {
-				return daemonStatusPayload{}, fmt.Errorf("since must be a positive duration")
-			}
-
-			payload.Since = since
-
-			return payload, nil
-		},
-		Run: nil,
-		runResult: func(ctx context.Context, payload daemonStatusPayload) (Result, error) {
-			statusCtx, cancel := context.WithTimeout(ctx, payload.Timeout)
-			defer cancel()
-			report := daemonsvc.InspectStatus(statusCtx)
-			var body bytes.Buffer
-			daemoncmd.WriteStatusReport(&body, report)
-			output := daemonStatusOutput{
-				LaunchdTarget:          report.LaunchdTarget,
-				LaunchdError:           report.LaunchdError,
-				SupervisorPID:          report.SupervisorPID,
-				DaemonSocketPath:       report.DaemonSocketPath,
-				DaemonSocketExists:     report.DaemonSocketExists,
-				DaemonResponding:       report.DaemonResponding,
-				DaemonError:            report.DaemonError,
-				SupervisorSocketPath:   report.SupervisorSocketPath,
-				SupervisorSocketExists: report.SupervisorSocketExists,
-				SupervisorResponding:   report.SupervisorResponding,
-				SupervisorError:        report.SupervisorError,
-				SupervisorFingerprint:  report.SupervisorFingerprint,
-				WorkerPIDs:             report.WorkerPIDs,
-				WorkerError:            report.WorkerError,
-				Runtime:                report.Runtime,
-				Window:                 nil,
-				Coverage:               nil,
-				Metrics:                nil,
-				TimeBreakdown:          nil,
-				UnattributedDurationMS: nil,
-				Warnings:               nil,
-				Windows:                nil,
-			}
-			if payload.Since > 0 {
-				metrics := daemonsvc.MetricsHistoryFromConfig(payload.Since, clock.Now())
-				snapshot, err := daemonsvc.CurrentProviderStats(statusCtx)
-				if err != nil {
-					metrics.Coverage.Complete = false
-					metrics.Warnings = append(
-						metrics.Warnings,
-						"live provider statistics unavailable",
-					)
-				} else {
-					daemonsvc.ApplyCurrentProviderSnapshot(
-						&metrics,
-						snapshot.Providers,
-						time.Unix(snapshot.LoadedAtUnix, 0),
-					)
-				}
-
-				output.Window = &metrics.Window
-				output.Coverage = &metrics.Coverage
-				output.Metrics = &metrics.Metrics
-				output.TimeBreakdown = &metrics.TimeBreakdown
-				output.UnattributedDurationMS = metrics.UnattributedDurationMS
-				output.Warnings = metrics.Warnings
-				daemoncmd.WriteMetricsHistoryReport(&body, metrics)
-
-				return valueResult{
-					Payload: daemonMetricsStatusOutput{
-						Window:                 metrics.Window,
-						Coverage:               metrics.Coverage,
-						Metrics:                metrics.Metrics,
-						TimeBreakdown:          metrics.TimeBreakdown,
-						UnattributedDurationMS: metrics.UnattributedDurationMS,
-						Warnings:               metrics.Warnings,
-					},
-					Text: body.String(),
-				}, nil
-			}
-
-			// Without an explicit window the command reports the default
-			// windows from the distilled rollup. That store is pre-aggregated,
-			// so this stays fast enough to run on every status invocation,
-			// which is why history no longer has to be asked for.
-			daemoncmd.WriteRuntimeStatusReport(&body, report.Runtime)
-			windows := daemonsvc.MetricsWindowsFromRollup(clock.Now())
-			daemoncmd.WriteMetricsWindowsReport(&body, windows)
-			output.Windows = windows
-
-			return valueResult{Payload: output, Text: body.String()}, nil
-		},
-	}
 }
 
 func daemonFingerprintOp() Operation[daemonFingerprintInput, daemonFingerprintPayload] {

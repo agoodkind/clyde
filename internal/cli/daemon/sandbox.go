@@ -12,8 +12,11 @@ import (
 	"github.com/spf13/cobra"
 
 	"goodkind.io/clyde/internal/cli"
+	"goodkind.io/clyde/internal/config"
 	daemonsvc "goodkind.io/clyde/internal/daemon"
+	"goodkind.io/clyde/internal/logpolicy"
 	"goodkind.io/clyde/internal/sandbox"
+	"goodkind.io/clyde/internal/slogger"
 )
 
 // sandboxCollectionID names the search-engine collection every opted-in sandbox
@@ -224,7 +227,7 @@ type sandboxRootOptions struct {
 // a daemon serving with nothing left to stop it. One process cannot.
 func runSandbox(
 	ctx context.Context,
-	f *cli.Factory,
+	factory *cli.Factory,
 	rootOptions sandboxRootOptions,
 	ingestionEnabled bool,
 	searchEnabled bool,
@@ -299,6 +302,23 @@ func runSandbox(
 	}
 
 	configPath := filepath.Join(roots.Config, "clyde", "config.toml")
+	err = writeSandboxConfig(ctx, configPath, ingestionEnabled, searchEnabled, backendLines)
+	if err != nil {
+		return err
+	}
+
+	writeSandboxBanner(factory, roots, configPath, ingestionEnabled, searchEnabled)
+
+	return runSandboxWorker(ctx, roots)
+}
+
+func writeSandboxConfig(
+	ctx context.Context,
+	configPath string,
+	ingestionEnabled bool,
+	searchEnabled bool,
+	backendLines string,
+) error {
 	if err := os.MkdirAll(filepath.Dir(configPath), 0o700); err != nil {
 		slog.ErrorContext(
 			ctx,
@@ -344,8 +364,10 @@ func runSandbox(
 		return fmt.Errorf("write the sandbox config %s: %w", configPath, err)
 	}
 
-	writeSandboxBanner(f, roots, configPath, ingestionEnabled, searchEnabled)
+	return nil
+}
 
+func runSandboxWorker(ctx context.Context, roots sandbox.Roots) error {
 	// The daemon reads these when it loads its config below, so they have to be
 	// set on this process rather than handed to a child.
 	if err := sandbox.Apply(roots); err != nil {
@@ -362,6 +384,26 @@ func runSandbox(
 
 		return fmt.Errorf("point this process at the sandbox directories: %w", err)
 	}
+
+	cfg, err := config.LoadGlobalOrDefault()
+	if err != nil {
+		return fmt.Errorf("load sandbox logging config: %w", err)
+	}
+
+	policy, err := logpolicy.ResolveSloggerSetup(*cfg, slogger.ProcessRoleDaemon)
+	if err != nil {
+		return fmt.Errorf("resolve sandbox logging policy: %w", err)
+	}
+
+	policy.ActivityRoot = config.DefaultStateDir()
+	previous := slog.Default()
+	closer, err := slogger.SetupWithPolicyContext(ctx, policy)
+	if err != nil {
+		return fmt.Errorf("open sandbox logs: %w", err)
+	}
+
+	defer slog.SetDefault(previous)
+	defer func() { _ = closer.Close() }()
 
 	// A launcher that dies without signalling leaves nothing to stop the daemon,
 	// so watch for that too. RunContext returns when this context is cancelled.

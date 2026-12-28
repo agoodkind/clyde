@@ -289,9 +289,9 @@ func TestRenderCobraGroupsConversationOps(t *testing.T) {
 	if strings.Join(
 		gotChildren,
 		",",
-	) != "deploy,disable,fingerprint,hard-reset,reload,run,status,stop,uninstall,worker" {
+	) != "deploy,disable,fingerprint,hard-reset,reload,run,stop,uninstall,worker" {
 		t.Fatalf(
-			"daemon children: got %v, want [deploy disable fingerprint hard-reset reload run status stop uninstall worker]",
+			"daemon children: got %v, want [deploy disable fingerprint hard-reset reload run stop uninstall worker]",
 			gotChildren,
 		)
 	}

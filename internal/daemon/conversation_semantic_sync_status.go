@@ -17,6 +17,8 @@ type semanticSyncPassCounters struct {
 	failedSuppressed  int64
 	deferred          int64
 	policySkipped     int64
+	injectedStripped  int64
+	systemStripped    int64
 	unchangedPinned   int64
 }
 
@@ -103,6 +105,8 @@ func zeroSemanticSyncPassCounters() semanticSyncPassCounters {
 		failedSuppressed:  0,
 		deferred:          0,
 		policySkipped:     0,
+		injectedStripped:  0,
+		systemStripped:    0,
 		unchangedPinned:   0,
 	}
 }
@@ -119,6 +123,8 @@ func (s *conversationSemanticSyncStatus) recordPass(stats conversationSemanticSy
 		failedSuppressed:  int64(stats.failedSuppressed),
 		deferred:          int64(stats.deferred),
 		policySkipped:     int64(stats.policySkipped),
+		injectedStripped:  int64(stats.injectedStripped),
+		systemStripped:    int64(stats.systemStripped),
 		unchangedPinned:   int64(stats.unchangedPinned),
 	}
 	s.lastPassKnown = true
@@ -129,6 +135,8 @@ func (s *conversationSemanticSyncStatus) recordPass(stats conversationSemanticSy
 	s.totals.failedSuppressed += s.lastPass.failedSuppressed
 	s.totals.deferred += s.lastPass.deferred
 	s.totals.policySkipped += s.lastPass.policySkipped
+	s.totals.injectedStripped += s.lastPass.injectedStripped
+	s.totals.systemStripped += s.lastPass.systemStripped
 	s.totals.unchangedPinned += s.lastPass.unchangedPinned
 }
 
