@@ -98,11 +98,13 @@ func buildGenerateContent(
 	calls := make(map[string]string)
 	visionDisabled := request.VisionCapability != nil && !*request.VisionCapability
 
+	var batch responseCallBatch
 	messages := request.OpenAI.Messages
 
 	for index, message := range messages {
 		if report, ok := request.Agents.Notifications[index]; ok {
-			result.Contents = append(result.Contents, agentMessage(report))
+			batch.base = ""
+			result.appendAgentMessage(report)
 
 			continue
 		}
@@ -112,17 +114,17 @@ func buildGenerateContent(
 			return GenerateContentRequest{}, "", err
 		}
 
+		if request.Responses != nil && batch.mergeCalls(result.Contents, &item) {
+			continue
+		}
+
 		if index > 0 && restoreSignedReply(&messages[index-1], &messages[index], &item) {
 			result.Contents[len(result.Contents)-1] = item
 
 			continue
 		}
 
-		if messageRole(message.Role) == roleTool && index > 0 &&
-			messageRole(messages[index-1].Role) == roleTool {
-			previous := &result.Contents[len(result.Contents)-1]
-			previous.Parts = append(previous.Parts, item.Parts...)
-
+		if messageRole(message.Role) == roleTool && result.mergeToolResult(item) {
 			continue
 		}
 
@@ -179,6 +181,52 @@ func buildGenerateContent(
 	result.GenerationConfig = options
 
 	return result, syntheticWebSearch, nil
+}
+
+func (body *GenerateContentRequest) mergeToolResult(item content) bool {
+	if len(body.Contents) == 0 {
+		return false
+	}
+
+	previous := &body.Contents[len(body.Contents)-1]
+	if !isToolResponseContent(*previous) {
+		return false
+	}
+
+	previous.Parts = append(previous.Parts, item.Parts...)
+
+	return true
+}
+
+// Responses projects each call into a separate message. Gemini expects one
+// group of calls followed by their results, even if a result arrived early.
+type responseCallBatch struct {
+	base  string
+	index int
+}
+
+func (batch *responseCallBatch) mergeCalls(history []content, item *content) bool {
+	if len(item.Parts) == 1 && item.Parts[0].FunctionCall != nil {
+		base := openai.ResponsesCallBase(item.Parts[0].FunctionCall.ID)
+		if base != "" && base == batch.base {
+			calls := &history[batch.index]
+			calls.Parts = append(calls.Parts, item.Parts[0])
+
+			return true
+		}
+
+		batch.base = base
+		batch.index = len(history)
+
+		return false
+	}
+
+	if len(item.Parts) == 0 || item.Parts[0].FunctionResponse == nil ||
+		openai.ResponsesCallBase(item.Parts[0].FunctionResponse.ID) != batch.base {
+		batch.base = ""
+	}
+
+	return false
 }
 
 func buildRequestTools(request openai.ChatRequest) ([]tool, string, error) {
@@ -505,7 +553,7 @@ func hasNonModelTurn(contents []content) bool {
 }
 
 // ensureFunctionCallSignatures populates Google's documented validator-bypass
-// sentinel on the first functionCall part of each contiguous model turn when
+// sentinel on the first functionCall part of each model turn when
 // no real thoughtSignature was saved (such as after a cross-provider switch or
 // thread fork). Subsequent parallel calls in the same model turn keep their
 // existing signature value (empty unless Gemini explicitly supplied one).
@@ -513,7 +561,8 @@ func ensureFunctionCallSignatures(contents []content) {
 	seenFunctionCallInTurn := false
 
 	for contentIndex := range contents {
-		if contents[contentIndex].Role != roleModel {
+		if contents[contentIndex].Role != roleModel ||
+			isToolResponseContent(contents[contentIndex]) {
 			seenFunctionCallInTurn = false
 
 			continue
@@ -579,13 +628,13 @@ func appendReplayParts(
 		return false
 	}
 
-	reasoning := message.ReasoningContent
-	if reasoning == "" {
-		reasoning = message.Reasoning
-	}
-
+	reasoning := cmp.Or(message.ReasoningContent, message.Reasoning)
 	if reasoning != "" {
-		result.Parts = append(result.Parts, textPart(reasoning))
+		if len(result.Parts) == 1 && result.Parts[0].ThoughtSignature != "" {
+			result.Parts = append([]part{thoughtPart(reasoning)}, result.Parts...)
+		} else {
+			result.Parts = append(result.Parts, textPart(reasoning))
+		}
 	}
 
 	return false

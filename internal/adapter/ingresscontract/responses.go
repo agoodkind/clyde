@@ -31,9 +31,10 @@ const (
 
 // AgentNotification records the outcome that an agent reports to its parent.
 type AgentNotification struct {
-	AgentID string
-	Status  AgentStatus
-	Message string
+	SourceConversation string
+	AgentID            string
+	Status             AgentStatus
+	Message            string
 }
 
 // ResponsesThreadKey identifies a thread for replay and generation.

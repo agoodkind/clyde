@@ -120,7 +120,12 @@ func parseSubagentNotification(text string) ingresscontract.AgentNotification {
 		return invalid
 	}
 
-	report := ingresscontract.AgentNotification{AgentID: notice.AgentPath, Status: "", Message: ""}
+	report := ingresscontract.AgentNotification{
+		SourceConversation: ingresscontract.ResponsesThreadKey(notice.AgentPath),
+		AgentID:            notice.AgentPath,
+		Status:             "",
+		Message:            "",
+	}
 
 	if notice.Status.Kind() == '"' {
 		if err := json.Unmarshal(notice.Status, &report.Status); err != nil ||

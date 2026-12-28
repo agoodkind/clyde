@@ -79,11 +79,13 @@ func (p *Provider) prepareGeneration(
 	headers http.Header,
 	metadata EnvelopeMetadata,
 ) (*preparedStream, error) {
+	p.linkAgentReports(ctx, &envelope)
 	initial, err := prepareStream(ctx, token, envelope, headers)
 	if err != nil {
 		return nil, err
 	}
 
+	initial.recordReply = p.childReplyRecorder(ctx, envelope)
 	if limit := envelope.Request.GenerationConfig.MaxOutputTokens; limit != nil {
 		initial.outputLimit = *limit
 	}
@@ -131,6 +133,9 @@ func (p *Provider) runGeneration(
 			}
 
 			progress.updateUsage(&state)
+			if err == nil && initial.recordReply != nil && state.result.FinishReason == "stop" {
+				initial.recordReply(ctx, state.answer.String())
+			}
 
 			return state.result, state.wroteEvent || progress.resumed, err
 		}

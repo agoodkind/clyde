@@ -43,7 +43,7 @@ type responsesStreamWriter struct {
 	seq             int
 	nextOutputIndex int
 
-	reasoningOpen             bool
+	reasoningSummaryOpen      bool
 	reasoningItemID           string
 	reasoningOutputIndex      int
 	reasoningStatus           adapteropenai.ResponsesOutputItemStatus
@@ -129,16 +129,7 @@ func (p *responsesStreamWriter) startNextReasoningItem() string {
 		return "rs_" + p.itemBase
 	}
 
-	p.completedReasoning = append(
-		p.completedReasoning,
-		responsesStreamReasoningItem{
-			itemID:           p.reasoningItemID,
-			outputIndex:      p.reasoningOutputIndex,
-			status:           p.reasoningStatus,
-			text:             p.reasoningText.String(),
-			encryptedContent: p.reasoningEncryptedContent,
-		},
-	)
+	p.completedReasoning = append(p.completedReasoning, p.currentReasoning())
 	p.reasoningText.Reset()
 	p.reasoningEncryptedContent = ""
 
@@ -208,7 +199,7 @@ func newResponsesStreamWriter(
 		onBegin:                   nil,
 		seq:                       0,
 		nextOutputIndex:           0,
-		reasoningOpen:             false,
+		reasoningSummaryOpen:      false,
 		reasoningItemID:           "",
 		reasoningOutputIndex:      0,
 		reasoningStatus:           "",
@@ -437,24 +428,23 @@ func (p *responsesStreamWriter) handleReasoningDelta(text string) error {
 }
 
 func (p *responsesStreamWriter) openReasoning() error {
-	if p.reasoningOpen {
+	if p.reasoningSummaryOpen {
 		return nil
 	}
 
-	p.reasoningOpen = true
+	if err := p.closeReasoning(adapteropenai.ResponsesOutputItemStatusCompleted); err != nil {
+		return err
+	}
+
+	p.reasoningSummaryOpen = true
 	p.reasoningItemID = p.startNextReasoningItem()
 	p.reasoningOutputIndex = p.nextOutputIndex
 	p.reasoningStatus = adapteropenai.ResponsesOutputItemStatusInProgress
 	p.nextOutputIndex++
-	item := adapteropenai.NewResponsesReasoningItem(
-		p.reasoningItemID,
-		p.reasoningStatus,
-		[]adapteropenai.ResponsesSummaryPart{},
-	)
 	if err := p.emitOutputItem(
 		adapteropenai.ResponsesEventOutputItemAdded,
 		p.reasoningOutputIndex,
-		item,
+		p.currentReasoning().outputItem(),
 	); err != nil {
 		return err
 	}
@@ -465,12 +455,33 @@ func (p *responsesStreamWriter) openReasoning() error {
 func (p *responsesStreamWriter) closeReasoning(
 	status adapteropenai.ResponsesOutputItemStatus,
 ) error {
-	if !p.reasoningOpen {
+	if p.reasoningStatus != adapteropenai.ResponsesOutputItemStatusInProgress {
 		return nil
 	}
 
-	p.reasoningOpen = false
+	if !p.reasoningSummaryOpen {
+		status = adapteropenai.ResponsesOutputItemStatusCompleted
+	}
+
+	if err := p.closeReasoningSummary(); err != nil {
+		return err
+	}
+
 	p.reasoningStatus = status
+
+	return p.emitOutputItem(
+		adapteropenai.ResponsesEventOutputItemDone,
+		p.reasoningOutputIndex,
+		p.currentReasoning().outputItem(),
+	)
+}
+
+func (p *responsesStreamWriter) closeReasoningSummary() error {
+	if !p.reasoningSummaryOpen {
+		return nil
+	}
+
+	p.reasoningSummaryOpen = false
 	full := p.reasoningText.String()
 	done := adapteropenai.ResponsesReasoningSummaryDoneEvent{
 		Type:           adapteropenai.ResponsesEventReasoningSummaryDone,
@@ -484,25 +495,7 @@ func (p *responsesStreamWriter) closeReasoning(
 		return err
 	}
 
-	if err := p.emitReasoningSummaryPart(
-		adapteropenai.ResponsesEventReasoningSummaryPartDone,
-		full,
-	); err != nil {
-		return err
-	}
-
-	item := adapteropenai.NewResponsesReasoningItem(
-		p.reasoningItemID,
-		p.reasoningStatus,
-		[]adapteropenai.ResponsesSummaryPart{{Type: responsesPartSummaryText, Text: full}},
-	)
-	item.EncryptedContent = p.reasoningEncryptedContent
-
-	return p.emitOutputItem(
-		adapteropenai.ResponsesEventOutputItemDone,
-		p.reasoningOutputIndex,
-		item,
-	)
+	return p.emitReasoningSummaryPart(adapteropenai.ResponsesEventReasoningSummaryPartDone, full)
 }
 
 func (p *responsesStreamWriter) handleText(text string) error {
@@ -561,12 +554,20 @@ func (p *responsesStreamWriter) handleRefusal(text string) error {
 }
 
 func (p *responsesStreamWriter) openMessage() error {
-	if p.messageOpen {
-		return nil
+	// Replay metadata can arrive after text. Stream the text immediately,
+	// but let the completed reasoning item include the final signature.
+	if p.includeEncryptedReasoning {
+		if err := p.closeReasoningSummary(); err != nil {
+			return err
+		}
+	} else if !p.messageOpen {
+		if err := p.closeReasoning(adapteropenai.ResponsesOutputItemStatusCompleted); err != nil {
+			return err
+		}
 	}
 
-	if err := p.closeReasoning(adapteropenai.ResponsesOutputItemStatusCompleted); err != nil {
-		return err
+	if p.messageOpen {
+		return nil
 	}
 
 	p.messageOpen = true
@@ -903,14 +904,7 @@ func (p *responsesStreamWriter) orderedOutput() []adapteropenai.ResponsesOutputI
 	}
 
 	if p.reasoningItemID != "" {
-		current := responsesStreamReasoningItem{
-			itemID:           p.reasoningItemID,
-			outputIndex:      p.reasoningOutputIndex,
-			status:           p.reasoningStatus,
-			text:             p.reasoningText.String(),
-			encryptedContent: p.reasoningEncryptedContent,
-		}
-		output[p.reasoningOutputIndex] = current.outputItem()
+		output[p.reasoningOutputIndex] = p.currentReasoning().outputItem()
 	}
 
 	for _, index := range p.toolOrder {

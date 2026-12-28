@@ -8,6 +8,16 @@ import (
 	adapterrender "goodkind.io/clyde/internal/adapter/render"
 )
 
+func (p *responsesStreamWriter) currentReasoning() responsesStreamReasoningItem {
+	return responsesStreamReasoningItem{
+		itemID:           p.reasoningItemID,
+		outputIndex:      p.reasoningOutputIndex,
+		status:           p.reasoningStatus,
+		text:             p.reasoningText.String(),
+		encryptedContent: p.reasoningEncryptedContent,
+	}
+}
+
 func (p *responsesStreamWriter) handleReplayMetadata(meta adapterrender.ReplayMetadata) error {
 	if !p.includeEncryptedReasoning || meta.Part.Kind != adapterrender.SyntheticThoughtSignature {
 		return nil
@@ -26,25 +36,12 @@ func (p *responsesStreamWriter) handleReplayMetadata(meta adapterrender.ReplayMe
 	p.reasoningItemID = p.startNextReasoningItem()
 	p.reasoningOutputIndex = p.nextOutputIndex
 	p.nextOutputIndex++
-	p.reasoningStatus = adapteropenai.ResponsesOutputItemStatusCompleted
-	item := adapteropenai.NewResponsesReasoningItem(
-		p.reasoningItemID,
-		p.reasoningStatus,
-		[]adapteropenai.ResponsesSummaryPart{},
-	)
-	item.EncryptedContent = encoded
-	if err := p.emitOutputItem(
-		adapteropenai.ResponsesEventOutputItemAdded,
-		p.reasoningOutputIndex,
-		item,
-	); err != nil {
-		return err
-	}
+	p.reasoningStatus = adapteropenai.ResponsesOutputItemStatusInProgress
 
 	return p.emitOutputItem(
-		adapteropenai.ResponsesEventOutputItemDone,
+		adapteropenai.ResponsesEventOutputItemAdded,
 		p.reasoningOutputIndex,
-		item,
+		p.currentReasoning().outputItem(),
 	)
 }
 
