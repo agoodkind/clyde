@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"database/sql"
-	"strconv"
 	"strings"
 )
 
@@ -25,7 +24,7 @@ func readComposerHeaderInventory(
 		headers: make(map[string]ComposerHeader, len(prior.Headers)),
 		stamps:  make(map[string]composerHeaderStamp, len(prior.headerStamps)),
 	}
-	digest := sha256.New()
+	digest := newFingerprintHasher()
 	failedRows := 0
 	var firstDecodeErr error
 	err := forEachKVRowInKeyRange(
@@ -37,10 +36,10 @@ func readComposerHeaderInventory(
 		func(row KVRow) error {
 			composerID := strings.TrimPrefix(row.Key, composerDataKeyPrefix)
 			stamp := composerHeaderStamp(sha256.Sum256(row.Value))
-			writeFingerprintField(digest, strconv.FormatInt(row.RowID, 10))
-			writeFingerprintField(digest, row.Key)
-			writeFingerprintField(digest, strconv.Itoa(len(row.Value)))
-			_, _ = digest.Write(stamp[:])
+			digest.writeInteger(row.RowID)
+			digest.writeString(row.Key)
+			digest.writeInteger(int64(len(row.Value)))
+			digest.writeRaw(stamp[:])
 			inventory.stamps[composerID] = stamp
 			previousHeader, hasPreviousHeader := prior.Headers[composerID]
 			previousStamp, hasPreviousStamp := prior.headerStamps[composerID]
@@ -76,7 +75,7 @@ func readComposerHeaderInventory(
 		return composerHeaderInventory{headers: nil, stamps: nil}, err
 	}
 
-	copy(signature.composerDigest[:], digest.Sum(nil))
+	signature.composerDigest = digest.sum()
 	if failedRows > 0 {
 		discoveryReadLogger(ctx).WarnContext(
 			ctx,

@@ -6,11 +6,9 @@ import (
 	"database/sql"
 	_ "embed"
 	"fmt"
-	"hash"
 	"log/slog"
 	"slices"
 	"sort"
-	"strconv"
 )
 
 // StreamComposerBubbles passes one composer's conversation to visit in reading
@@ -745,28 +743,19 @@ func newBubbleDigest(bubbleID string, bubble Bubble, writeOrder int64) bubbleDig
 // still arriving. Keeping the first of those and dropping the rest would keep the
 // emptiest copy.
 func fingerprintOf(bubble Bubble) [sha256.Size]byte {
-	hasher := sha256.New()
-	writeFingerprintField(hasher, strconv.Itoa(bubble.Type))
-	writeFingerprintField(hasher, bubble.Text)
-	writeFingerprintField(hasher, bubble.Thinking.Text)
+	hasher := newFingerprintHasher()
+	hasher.writeInteger(int64(bubble.Type))
+	hasher.writeString(bubble.Text)
+	hasher.writeString(bubble.Thinking.Text)
 	if bubble.ToolCall != nil {
-		writeFingerprintField(hasher, bubble.ToolCall.ToolCallID)
-		writeFingerprintField(hasher, bubble.ToolCall.Name)
-		writeFingerprintField(hasher, bubble.ToolCall.RawArgs)
-		writeFingerprintField(hasher, string(bubble.ToolCall.Result))
-		writeFingerprintField(hasher, bubble.ToolCall.Status)
+		hasher.writeString(bubble.ToolCall.ToolCallID)
+		hasher.writeString(bubble.ToolCall.Name)
+		hasher.writeString(bubble.ToolCall.RawArgs)
+		hasher.writeString(string(bubble.ToolCall.Result))
+		hasher.writeString(bubble.ToolCall.Status)
 	}
 
-	var fingerprint [sha256.Size]byte
-	copy(fingerprint[:], hasher.Sum(nil))
-
-	return fingerprint
-}
-
-func writeFingerprintField(hasher hash.Hash, field string) {
-	_, _ = hasher.Write([]byte(strconv.Itoa(len(field))))
-	_, _ = hasher.Write([]byte{':'})
-	_, _ = hasher.Write([]byte(field))
+	return hasher.sum()
 }
 
 // orderedBubble is one entry of a chat's reading order, and whether the composer

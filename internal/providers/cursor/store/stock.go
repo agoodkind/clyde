@@ -7,10 +7,8 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
-	"hash"
 	"maps"
 	"sort"
-	"strconv"
 	"strings"
 )
 
@@ -32,7 +30,7 @@ type bubbleChangeState struct {
 type composerStockBuilder struct {
 	stock     ComposerBubbleStock
 	projected int64
-	hasher    hash.Hash
+	hasher    *fingerprintHasher
 }
 
 type composerBubbleSelector struct {
@@ -42,7 +40,7 @@ type composerBubbleSelector struct {
 
 type composerSelectorBuilder struct {
 	selector composerBubbleSelector
-	hasher   hash.Hash
+	hasher   *fingerprintHasher
 }
 
 type bubbleSelectorInventory struct {
@@ -317,7 +315,7 @@ func readComposerBubbleSelector(
 	}
 
 	defer func() { _ = rows.Close() }()
-	hasher := sha256.New()
+	hasher := newFingerprintHasher()
 
 	for rows.Next() {
 		var key string
@@ -339,9 +337,9 @@ func readComposerBubbleSelector(
 		}
 
 		selector.storedRows++
-		writeFingerprintField(hasher, key)
-		writeFingerprintField(hasher, strconv.FormatInt(rowID, 10))
-		writeFingerprintField(hasher, strconv.FormatInt(valueLength, 10))
+		hasher.writeString(key)
+		hasher.writeInteger(rowID)
+		hasher.writeInteger(valueLength)
 	}
 
 	if err := rows.Err(); err != nil {
@@ -363,7 +361,7 @@ func readComposerBubbleSelector(
 		return selector, false, nil
 	}
 
-	copy(selector.digest[:], hasher.Sum(nil))
+	selector.digest = hasher.sum()
 
 	return selector, true, nil
 }
@@ -408,7 +406,7 @@ func readComposerBubbleSelectors(
 
 	defer func() { _ = rows.Close() }()
 	builders := make(map[string]*composerSelectorBuilder)
-	globalHasher := sha256.New()
+	globalHasher := newFingerprintHasher()
 
 	for rows.Next() {
 		var key string
@@ -423,9 +421,9 @@ func readComposerBubbleSelectors(
 			inventory.bytes += valueLength
 		}
 
-		writeFingerprintField(globalHasher, key)
-		writeFingerprintField(globalHasher, strconv.FormatInt(rowID, 10))
-		writeFingerprintField(globalHasher, strconv.FormatInt(valueLength, 10))
+		globalHasher.writeString(key)
+		globalHasher.writeInteger(rowID)
+		globalHasher.writeInteger(valueLength)
 		id, _, ok := parseBubbleKey(key)
 		if !ok {
 			continue
@@ -434,15 +432,15 @@ func readComposerBubbleSelectors(
 		if builders[id] == nil {
 			builders[id] = &composerSelectorBuilder{
 				selector: composerBubbleSelector{digest: [sha256.Size]byte{}, storedRows: 0},
-				hasher:   sha256.New(),
+				hasher:   newFingerprintHasher(),
 			}
 		}
 
 		builder := builders[id]
 		builder.selector.storedRows++
-		writeFingerprintField(builder.hasher, key)
-		writeFingerprintField(builder.hasher, strconv.FormatInt(rowID, 10))
-		writeFingerprintField(builder.hasher, strconv.FormatInt(valueLength, 10))
+		builder.hasher.writeString(key)
+		builder.hasher.writeInteger(rowID)
+		builder.hasher.writeInteger(valueLength)
 	}
 
 	err = rows.Err()
@@ -451,10 +449,10 @@ func readComposerBubbleSelectors(
 		return inventory, fmt.Errorf("iterate cursor bubble stock selectors: %w", err)
 	}
 
-	copy(inventory.digest[:], globalHasher.Sum(nil))
+	inventory.digest = globalHasher.sum()
 
 	for id, builder := range builders {
-		copy(builder.selector.digest[:], builder.hasher.Sum(nil))
+		builder.selector.digest = builder.hasher.sum()
 		inventory.selectors[id] = builder.selector
 	}
 
@@ -609,9 +607,9 @@ func projectAllComposerBubbleStocks(
 				Conclusive: false,
 			},
 			projected: 0,
-			hasher:    sha256.New(),
+			hasher:    newFingerprintHasher(),
 		}
-		writeFingerprintField(builder.hasher, strconv.FormatInt(storedRows, 10))
+		builder.hasher.writeInteger(storedRows)
 		builders[composerID] = builder
 	}
 
@@ -668,9 +666,9 @@ func projectComposerBubbleStock(
 			Conclusive: false,
 		},
 		projected: 0,
-		hasher:    sha256.New(),
+		hasher:    newFingerprintHasher(),
 	}
-	writeFingerprintField(builder.hasher, strconv.FormatInt(storedRows, 10))
+	builder.hasher.writeInteger(storedRows)
 	bounds := keyRangeForPrefix(bubbleKeyPrefix + composerID + ":")
 	err := forEachComposerBubbleProjection(
 		ctx,
@@ -697,16 +695,16 @@ func projectComposerBubbleStock(
 }
 
 func writeStockFingerprint(
-	hasher hash.Hash,
+	hasher *fingerprintHasher,
 	row bubbleProjection,
 	digest bubbleDigest,
 	bubble Bubble,
 ) {
-	writeFingerprintField(hasher, row.Key)
-	writeFingerprintField(hasher, strconv.FormatInt(row.RowID, 10))
-	writeFingerprintField(hasher, digest.ServerBubbleID)
-	writeFingerprintField(hasher, bubble.CreatedAt)
-	writeFingerprintField(hasher, string(digest.Fingerprint[:]))
+	hasher.writeString(row.Key)
+	hasher.writeInteger(row.RowID)
+	hasher.writeString(digest.ServerBubbleID)
+	hasher.writeString(bubble.CreatedAt)
+	hasher.writeBytes(digest.Fingerprint[:])
 }
 
 // ComposerBubbleStock summarises what one chat holds in its own bubble key range,
@@ -737,8 +735,8 @@ type ComposerBubbleStock struct {
 	Conclusive bool
 }
 
-func revisionFromHasher(hasher hash.Hash) int64 {
-	sum := hasher.Sum(nil)
+func revisionFromHasher(hasher *fingerprintHasher) int64 {
+	sum := hasher.sum()
 	revision := int64(binary.BigEndian.Uint64(sum[:8]) & ((uint64(1) << 63) - 1))
 	if revision == 0 {
 		return 1

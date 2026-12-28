@@ -10,7 +10,6 @@ import (
 	"maps"
 	"os"
 	"slices"
-	"strconv"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -742,7 +741,7 @@ func readComposerMetadataSignature(
 	}
 
 	defer func() { _ = rows.Close() }()
-	digest := sha256.New()
+	digest := newFingerprintHasher()
 
 	for rows.Next() {
 		var rowID, valid int64
@@ -766,14 +765,21 @@ func readComposerMetadataSignature(
 			return fmt.Errorf("scan cursor composer metadata signature: %w", err)
 		}
 
-		for _, field := range []string{
-			strconv.FormatInt(rowID, 10),
+		digest.writeInteger(rowID)
+
+		for _, field := range [...]string{
 			composerID,
 			createdAt,
 			lastUpdatedAt,
 			archived,
 			subagent,
-			strconv.FormatInt(valid, 10),
+		} {
+			digest.writeString(field)
+		}
+
+		digest.writeInteger(valid)
+
+		for _, field := range [...]string{
 			name,
 			subtitle,
 			jsonArchived,
@@ -782,7 +788,7 @@ func readComposerMetadataSignature(
 			configFsPath,
 			configPath,
 		} {
-			writeFingerprintField(digest, field)
+			digest.writeString(field)
 		}
 	}
 
@@ -790,7 +796,7 @@ func readComposerMetadataSignature(
 		return fmt.Errorf("iterate cursor composer metadata signature: %w", err)
 	}
 
-	copy(signature.metadataDigest[:], digest.Sum(nil))
+	signature.metadataDigest = digest.sum()
 
 	return nil
 }
