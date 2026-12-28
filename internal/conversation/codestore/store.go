@@ -510,7 +510,7 @@ func (stored *codeCollection) itemSelector(
 	return func(position int) bool {
 		if declared {
 			if id := stored.table.cell(position, column); id != 0 {
-				value := stored.dictionaries[column].values[id]
+				value := stored.dictionaries[column].value(id)
 				if _, found := wanted[value.String]; found && !value.Null {
 					return true
 				}

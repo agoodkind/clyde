@@ -14,7 +14,7 @@ var errTooManyValues = errors.New("the collection has more values than a number 
 
 // paged is a list in pages of equal size. A slice copies all values when it
 // grows, and it reserves about a quarter more memory. A new page does neither.
-type paged[T row | staticembed.Code | uint8 | uint16 | uint32 | uint64] struct {
+type paged[T row | staticembed.Code | uint8 | uint16 | uint32 | uint64 | int64] struct {
 	pages  [][]T
 	length int
 }

@@ -8,10 +8,8 @@ import (
 	"errors"
 	"fmt"
 	"hash/crc32"
-	"hash/maphash"
 	"io"
 	"log/slog"
-	"math"
 	"os"
 	"path/filepath"
 	"slices"
@@ -86,48 +84,6 @@ func (stored *codeCollection) dataPath(generation int64) string {
 	return filepath.Join(stored.dir, generationFileName(dataFilePrefix, generation))
 }
 
-// Dictionary ID 0 represents an absent column value.
-type dictionary struct {
-	values []collection.ScalarValue
-	seed   maphash.Seed
-	index  slotIndex
-}
-
-func newDictionary() *dictionary {
-	return &dictionary{
-		values: []collection.ScalarValue{collection.EmptyScalar()},
-		seed:   maphash.MakeSeed(),
-		index:  slotIndex{slots: nil, used: 0},
-	}
-}
-
-func (values *dictionary) intern(value collection.ScalarValue) (uint32, error) {
-	hash := maphash.Comparable(values.seed, value)
-	if id, found := values.index.find(
-		hash,
-		func(number uint32) bool { return values.values[number] == value },
-	); found {
-		return id, nil
-	}
-
-	next := len(values.values)
-	if next > math.MaxUint32 {
-		return 0, errors.New("column has more distinct values than a cell ID can name")
-	}
-
-	id := uint32(next)
-	values.values = append(values.values, value)
-	values.index.add(
-		hash,
-		id,
-		func(saved uint32) uint64 {
-			return maphash.Comparable(values.seed, values.values[saved])
-		},
-	)
-
-	return id, nil
-}
-
 // Lock mutex before reading or changing collection state. The directory path
 // is immutable after construction.
 type codeCollection struct {
@@ -160,7 +116,7 @@ func (stored *codeCollection) setDeclaration(declaration collection.Declaration)
 	for position, column := range declaration.Scalars {
 		stored.columnIndex[column.Name] = position
 		if position >= len(stored.dictionaries) {
-			stored.dictionaries = append(stored.dictionaries, newDictionary())
+			stored.dictionaries = append(stored.dictionaries, newDictionary(column.Type))
 		}
 	}
 }
@@ -874,7 +830,7 @@ func (stored *codeCollection) recordOf(position int) rowRecord {
 
 		record.cells = append(
 			record.cells,
-			storedCell{column: column, value: stored.dictionaries[column].values[id]},
+			storedCell{column: column, value: stored.dictionaries[column].value(id)},
 		)
 	}
 
@@ -910,7 +866,7 @@ func (stored *codeCollection) cell(
 		return collection.AbsentCell(column.Name)
 	}
 
-	value := stored.dictionaries[index].values[id]
+	value := stored.dictionaries[index].value(id)
 	if value.Null {
 		return collection.NullCell(column.Name)
 	}

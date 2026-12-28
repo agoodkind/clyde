@@ -56,7 +56,7 @@ func (stored *codeCollection) compareCandidates(left, right candidate) int {
 
 func (stored *codeCollection) groupKey(position int, column int) uint32 {
 	key := stored.table.cell(position, column)
-	if key != 0 && stored.dictionaries[column].values[key].Null {
+	if !stored.dictionaries[column].present(key) {
 		return 0
 	}
 

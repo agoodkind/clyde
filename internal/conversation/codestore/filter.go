@@ -120,13 +120,7 @@ func (stored *codeCollection) compileLeaf(filter *collection.Filter) (predicate,
 		return nil, err
 	}
 
-	values := stored.dictionaries[column].values
-	decisions := make([]truth, len(values))
-	decisions[0] = decide(collection.EmptyScalar(), false)
-
-	for id := 1; id < len(values); id++ {
-		decisions[id] = decide(values[id], !values[id].Null)
-	}
+	decisions := stored.dictionaries[column].decisions(decide)
 
 	return func(position int) truth {
 		return decisions[stored.table.cell(position, column)]
