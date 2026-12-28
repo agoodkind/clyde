@@ -234,6 +234,7 @@ func (s *Store) swapSegment(
 	s.pieces = pieces
 	s.segmentHour = hour
 	s.segmentPath = path
+	s.noteWrite()
 
 	return previous, previousPath
 }

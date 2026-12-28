@@ -140,10 +140,6 @@ func (s *Store) RecordCheck(check DriftCheck) {
 	}
 }
 
-func (s *Store) insertShape(ctx context.Context, shape DriftShape) {
-	_ = s.writeShape(ctx, shape)
-}
-
 // InsertShape upserts one native-request shape synchronously.
 func (s *Store) InsertShape(ctx context.Context, shape DriftShape) error {
 	if !s.WriterReady() {
@@ -151,74 +147,7 @@ func (s *Store) InsertShape(ctx context.Context, shape DriftShape) error {
 		return ErrWriterNotReady
 	}
 
-	return s.writeShape(ctx, shape)
-}
-
-func (s *Store) writeShape(ctx context.Context, shape DriftShape) error {
-	ts := shape.Timestamp.UnixNano()
-	query, args, err := sq.Insert("drift_shapes").
-		Columns(
-			"provider",
-			"upstream",
-			"fingerprint",
-			"first_seen",
-			"last_seen",
-			"seen_count",
-			"method",
-			"path",
-			"url",
-			"request_headers",
-			"request_body",
-			"billing_attestation",
-			"request_features",
-		).
-		Values(
-			shape.Provider,
-			shape.Upstream,
-			shape.Fingerprint,
-			ts,
-			ts,
-			1,
-			shape.Method,
-			shape.Path,
-			shape.URL,
-			encodeStringMap(shape.RequestHeaders),
-			jsonOrEmpty(shape.RequestBody),
-			shape.BillingAttestation,
-			jsonOrEmpty(shape.RequestFeatures),
-		).
-		Suffix(
-			`ON CONFLICT(upstream, fingerprint) DO UPDATE SET
-			last_seen=MAX(drift_shapes.last_seen, excluded.last_seen),
-			seen_count=drift_shapes.seen_count+1,
-			request_body=CASE
-				WHEN excluded.request_body != '' THEN excluded.request_body
-				ELSE drift_shapes.request_body
-			END,
-			request_features=CASE
-				WHEN excluded.request_features != '' THEN excluded.request_features
-				ELSE drift_shapes.request_features
-			END`,
-		).
-		ToSql()
-	if err == nil {
-		_, err = s.stateDB.ExecContext(ctx, query, args...)
-	}
-
-	if err != nil {
-		s.log.WarnContext(
-			ctx,
-			"mitm.capture.insert_shape_failed",
-			"upstream",
-			shape.Upstream,
-			"err",
-			err,
-		)
-
-		return fmt.Errorf("capture: insert shape for upstream %q: %w", shape.Upstream, err)
-	}
-
-	return nil
+	return s.writeShapes(ctx, []mergedShape{newMergedShape(shape)})
 }
 
 // HasShapes reports whether the corpus contains a shape for the upstream.
@@ -291,7 +220,11 @@ func (s *Store) insertCheck(ctx context.Context, check DriftCheck) {
 			"err",
 			err,
 		)
+
+		return
 	}
+
+	s.noteWrite()
 }
 
 // PutBaseline upserts the current baseline row for the upstream and folds each
@@ -394,6 +327,8 @@ func (s *Store) PutBaseline(ctx context.Context, change BaselineChange) error {
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("capture: commit baseline: %w", err)
 	}
+
+	s.noteWrite()
 
 	return nil
 }
