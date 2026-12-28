@@ -361,8 +361,11 @@ func mapMessage(
 
 	for _, call := range message.ToolCalls {
 		args := bytes.TrimSpace([]byte(call.Function.Arguments))
+		if len(args) == 0 {
+			args = []byte("{}")
+		}
+
 		if role != roleAssistant || call.Function.Name == "" || call.ID == "" ||
-			len(args) == 0 ||
 			args[0] != '{' ||
 			!json.Valid(args) {
 			return content{}, invalid(
