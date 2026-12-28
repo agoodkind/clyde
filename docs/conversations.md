@@ -65,6 +65,12 @@ target travels alone. Larger backlogs therefore span multiple worker intervals;
 batching does not bound the memory needed to read one large conversation. Changed
 projected metadata is delivered even when the message text stays the same.
 
+When a Claude transcript grows, ingestion verifies a digest of the bytes that it
+parsed earlier and parses only the new lines. It parses the whole transcript when
+the digest, workspace, archive state, or parent changed. The daemon keeps this
+state in bounded memory, and the first load after a start is a full parse. Every
+load is a full parse when the content selection includes tool outputs.
+
 ## Reading
 
 Raw listing, info, single-conversation search, title matching, and export always

@@ -291,6 +291,11 @@ func runInitialSemanticIndex(
 		slog.Default(),
 		contentKinds,
 	)
+	worker.emptyStore = newEmptyConversationStore(
+		cfg.Conversation.Semantic.CollectionID,
+		contentKinds,
+	)
+	worker.loadEmptyDelivered(ctx)
 	if err := worker.runPass(ctx); err != nil {
 		_, _ = fmt.Fprintf(output, "Initial indexing: semantic indexing failed: %v\n", err)
 		slog.WarnContext(

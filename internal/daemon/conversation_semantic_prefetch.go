@@ -76,17 +76,38 @@ func (w *conversationSemanticSyncWorker) prefetchedOrLoad(
 	return w.loadDocs(ctx, record)
 }
 
+// nextPrefetchRound returns prefetched while it contains the first remaining
+// conversation. Otherwise it loads another round. Both this file and
+// collectNeededDocuments apply equal admission rules. The pass therefore
+// consumed every conversation of the previous round before the next one.
+func (w *conversationSemanticSyncWorker) nextPrefetchRound(
+	ctx context.Context,
+	prefetched map[string]loadedConversation,
+	remaining []string,
+	recordsByID map[string]conversation.Record,
+	stampsByID map[string]conversation.FileStamp,
+	admittedBytes int64,
+) map[string]loadedConversation {
+	if _, loaded := prefetched[remaining[0]]; loaded {
+		return prefetched
+	}
+
+	return w.prefetchNeededDocuments(ctx, remaining, recordsByID, stampsByID, admittedBytes)
+}
+
 // Prefetch uses the admission order, deferral rules and transcript budget of
-// collectNeededDocuments. collectNeededDocuments loads additional candidates
-// after a prefetched conversation returns an empty document set.
+// collectNeededDocuments. admittedBytes is the transcript size that the pass
+// already admitted. collectNeededDocuments starts another round when earlier
+// conversations returned empty document sets and budget remains.
 func (w *conversationSemanticSyncWorker) prefetchNeededDocuments(
 	ctx context.Context,
 	ordered []string,
 	recordsByID map[string]conversation.Record,
 	stampsByID map[string]conversation.FileStamp,
+	admittedBytes int64,
 ) map[string]loadedConversation {
 	candidates := make([]conversation.Record, 0)
-	var artifactBytes int64
+	artifactBytes := admittedBytes
 
 	for _, conversationID := range ordered {
 		record, found := recordsByID[conversationID]

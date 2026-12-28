@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"log/slog"
 	"runtime/debug"
-	"sort"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -206,6 +206,7 @@ type conversationSemanticSyncWorker struct {
 	// would stay in the needed set forever. The next manifest omits any
 	// conversation whose current fingerprint still matches its entry here, and
 	// re-includes it once its content, and therefore its fingerprint, changes.
+	// emptyStore restores the map after a restart of an equal build.
 	// The worker runs in a single goroutine, so the map needs no lock.
 	emptyDelivered map[string]string
 	// failedLoad maps a conversation id to its consecutive load failures at one
@@ -261,6 +262,12 @@ type conversationSemanticSyncWorker struct {
 	// alone. runPass obtains the budget from the selected backend.
 	batchBytes  int64
 	passBlocked bool
+	// resume keeps the parsed state of recent transcripts. A later load of
+	// one of these transcripts parses only the lines after its resume point.
+	resume *semanticResumeStore
+	// emptyStore saves emptyDelivered between daemon starts. Nil keeps the
+	// fingerprints in memory only.
+	emptyStore *emptyConversationStore
 }
 
 type conversationSemanticSyncStats struct {
@@ -297,6 +304,32 @@ type conversationSemanticSyncStats struct {
 	// not, so nothing was delivered and the manifest pins the checkpointed
 	// fingerprint from the next pass on.
 	unchangedPinned int
+}
+
+func newConversationSemanticSyncStats(
+	manifest int,
+	failedSuppressed int,
+) conversationSemanticSyncStats {
+	return conversationSemanticSyncStats{
+		manifest:            manifest,
+		needed:              0,
+		sentConversations:   0,
+		documents:           0,
+		deferred:            0,
+		failed:              0,
+		failedSuppressed:    failedSuppressed,
+		policySkipped:       0,
+		injectedStripped:    0,
+		systemStripped:      0,
+		sentConversationIDs: nil,
+		unchangedPinned:     0,
+	}
+}
+
+func (stats *conversationSemanticSyncStats) addLoad(built SemanticConversationDocuments) {
+	stats.policySkipped += built.PolicySkipped
+	stats.injectedStripped += built.InjectedStripped
+	stats.systemStripped += built.SystemStripped
 }
 
 // installConversationSemanticSyncStop creates the feeder's worker context and
@@ -416,6 +449,9 @@ func startConversationSemanticSync(
 				)
 			}
 		}()
+		// The store hashes the executable, which must not delay daemon startup.
+		worker.emptyStore = newEmptyConversationStore(collectionID, contentKinds)
+		worker.loadEmptyDelivered(workerCtx)
 		if requests != nil {
 			runRequestedConversationPasses(
 				workerCtx,
@@ -465,6 +501,8 @@ func newConversationSemanticSyncWorker(
 		contentKinds:       contentKinds,
 		batchBytes:         conversationSemanticBatchBytes,
 		passBlocked:        false,
+		resume:             newSemanticResumeStore(semanticResumeMaxBytes),
+		emptyStore:         nil,
 	}
 }
 
@@ -599,21 +637,9 @@ func (w *conversationSemanticSyncWorker) runPass(ctx context.Context) error {
 		return fmt.Errorf("list conversation records with stamps: %w", err)
 	}
 
+	defer w.saveEmptyDelivered(ctx)
 	manifest, recordsByID, stampsByID, failedSuppressed := w.buildManifest(stampedRecords)
-	stats := conversationSemanticSyncStats{
-		manifest:            len(manifest),
-		needed:              0,
-		sentConversations:   0,
-		documents:           0,
-		deferred:            0,
-		failed:              0,
-		failedSuppressed:    failedSuppressed,
-		policySkipped:       0,
-		injectedStripped:    0,
-		systemStripped:      0,
-		sentConversationIDs: nil,
-		unchangedPinned:     0,
-	}
+	stats := newConversationSemanticSyncStats(len(manifest), failedSuppressed)
 	// An empty manifest still syncs when this pass omitted anything, because
 	// the engine's copy of the manifest is whatever the last sync stated.
 	// Skipping the sync would leave an omitted conversation in the engine's
@@ -785,6 +811,7 @@ func (w *conversationSemanticSyncWorker) buildManifest(
 
 	w.pruneEmptyDelivered(seen)
 	w.pruneFailedLoad(seen)
+	w.resume.retain(seen)
 
 	return manifest, recordsByID, stampsByID, suppressed
 }
@@ -849,17 +876,14 @@ func (w *conversationSemanticSyncWorker) collectNeededDocuments(
 	stampsByID map[string]conversation.FileStamp,
 	stats *conversationSemanticSyncStats,
 ) ([]semsearch.SemDoc, []deliveredConversation) {
-	ordered := make([]string, len(needed))
-	copy(ordered, needed)
-	sort.Strings(ordered)
-	ordered = rotateAfter(ordered, w.deliveryCursor)
+	ordered := rotateAfter(slices.Sorted(slices.Values(needed)), w.deliveryCursor)
 
-	prefetched := w.prefetchNeededDocuments(ctx, ordered, recordsByID, stampsByID)
+	var prefetched map[string]loadedConversation
 	docs := make([]semsearch.SemDoc, 0)
 	sent := make([]deliveredConversation, 0)
 	var artifactBytes int64
 
-	for _, conversationID := range ordered {
+	for position, conversationID := range ordered {
 		if semanticSyncContextDone(ctx) {
 			break
 		}
@@ -882,6 +906,14 @@ func (w *conversationSemanticSyncWorker) collectNeededDocuments(
 			break
 		}
 
+		prefetched = w.nextPrefetchRound(
+			ctx,
+			prefetched,
+			ordered[position:],
+			recordsByID,
+			stampsByID,
+			artifactBytes,
+		)
 		built, loadErr := w.prefetchedOrLoad(ctx, prefetched, record)
 		if loadErr != nil {
 			stats.failed++
@@ -906,9 +938,7 @@ func (w *conversationSemanticSyncWorker) collectNeededDocuments(
 		delete(w.failedLoad, conversationID)
 		// A message the content policy withheld is counted apart from failed and
 		// deferred, because it is the policy working rather than content lost.
-		stats.policySkipped += built.PolicySkipped
-		stats.injectedStripped += built.InjectedStripped
-		stats.systemStripped += built.SystemStripped
+		stats.addLoad(built)
 		if len(built.Docs) == 0 {
 			// The conversation rendered no deliverable documents, so the engine
 			// can never mark it satisfied and would keep listing it as needed.
@@ -1135,12 +1165,10 @@ func (w *conversationSemanticSyncWorker) loadDocs(
 	ctx context.Context,
 	record conversation.Record,
 ) (SemanticConversationDocuments, error) {
-	empty := SemanticConversationDocuments{
-		Docs:             nil,
-		PolicySkipped:    0,
-		InjectedStripped: 0,
-		SystemStripped:   0,
+	if built, supported, err := w.loadResumedDocs(ctx, record); supported {
+		return built, err
 	}
+
 	// The tally counts what the parsers removed or withheld during this load,
 	// including records dropped entirely, which per-message counting loses.
 	var tally transcript.HarnessStrips
@@ -1148,33 +1176,41 @@ func (w *conversationSemanticSyncWorker) loadDocs(
 	options.HarnessTally = &tally
 	messages, err := w.index.LoadMessagesWithOptions(record, options)
 	if err != nil {
-		w.log.WarnContext(
-			ctx,
-			"daemon.conversation_semantic_sync.load_failed",
-			"concern",
-			"conversation.semantic",
-			"component",
-			"daemon",
-			"conversation_id",
-			record.ID,
-			"provider",
-			record.Provider.String(),
-			"err",
-			err,
-		)
-
-		return empty, fmt.Errorf("load conversation messages for %s: %w", record.ID, err)
+		return emptySemanticDocuments(), w.loadFailure(ctx, record, err)
 	}
 
 	built, err := BuildSemanticConversationDocuments(record, messages, w.contentKinds)
 	if err != nil {
-		return empty, err
+		return emptySemanticDocuments(), err
 	}
 
 	built.InjectedStripped = tally.Injected
 	built.SystemStripped = tally.System
 
 	return built, nil
+}
+
+func (w *conversationSemanticSyncWorker) loadFailure(
+	ctx context.Context,
+	record conversation.Record,
+	err error,
+) error {
+	w.log.WarnContext(
+		ctx,
+		"daemon.conversation_semantic_sync.load_failed",
+		"concern",
+		"conversation.semantic",
+		"component",
+		"daemon",
+		"conversation_id",
+		record.ID,
+		"provider",
+		record.Provider.String(),
+		"err",
+		err,
+	)
+
+	return fmt.Errorf("load conversation messages for %s: %w", record.ID, err)
 }
 
 func semanticSyncContextDone(ctx context.Context) bool {
