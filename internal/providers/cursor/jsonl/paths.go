@@ -10,6 +10,7 @@ import (
 	"sort"
 	"strings"
 
+	"goodkind.io/clyde/internal/dirwalk"
 	"goodkind.io/clyde/internal/homedir"
 )
 
@@ -132,16 +133,28 @@ func MatchTranscriptFile(path string) (TranscriptFile, bool, error) {
 	return emptyFile, false, nil
 }
 
+// NewDirectoryCache returns an empty cache for [DiscoverTranscriptFiles].
+func NewDirectoryCache() *dirwalk.Cache {
+	return dirwalk.New(func(name string) bool { return filepath.Ext(name) == jsonlExtension })
+}
+
 // DiscoverTranscriptFiles walks Cursor modern transcript roots and returns files
 // matching either <projectKey>/agent-transcripts/<uuid>/<uuid>.jsonl, a
 // conversation's own transcript, or
 // <projectKey>/agent-transcripts/<parent-uuid>/subagents/<uuid>.jsonl, a subagent
 // transcript whose containing directory names the conversation that owns it.
-func DiscoverTranscriptFiles(roots []ProjectRoot) ([]TranscriptFile, error) {
+//
+// The walk reuses the listings of unchanged directories in the given cache,
+// which [NewDirectoryCache] creates.
+func DiscoverTranscriptFiles(
+	directories *dirwalk.Cache,
+	roots []ProjectRoot,
+) ([]TranscriptFile, error) {
 	files := make([]TranscriptFile, 0)
+	pass := directories.Begin()
 
 	for _, root := range roots {
-		err := filepath.WalkDir(
+		err := pass.WalkDir(
 			root.Path,
 			func(path string, entry os.DirEntry, walkErr error) error {
 				if walkErr != nil {
@@ -189,6 +202,8 @@ func DiscoverTranscriptFiles(roots []ProjectRoot) ([]TranscriptFile, error) {
 			return nil, fmt.Errorf("walk cursor transcript root %s: %w", root.Path, err)
 		}
 	}
+
+	pass.Commit()
 
 	sort.SliceStable(
 		files,

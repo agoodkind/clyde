@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"goodkind.io/clyde/internal/conversation"
+	"goodkind.io/clyde/internal/dirwalk"
 	"goodkind.io/clyde/internal/providerid"
 	cursorjsonl "goodkind.io/clyde/internal/providers/cursor/jsonl"
 	cursorstore "goodkind.io/clyde/internal/providers/cursor/store"
@@ -116,6 +117,8 @@ type Parser struct {
 	grokMetadataFiles map[string]grokMetadataFile
 	// readGrokMetadata reads the content of one metadata file.
 	readGrokMetadata func(string) ([]byte, error)
+	// directories reuses the listings of unchanged transcript directories.
+	directories *dirwalk.Cache
 }
 
 var (
@@ -132,6 +135,7 @@ func New() *Parser {
 		composerStamps:    make(map[string]conversation.FileStamp),
 		grokMetadataFiles: make(map[string]grokMetadataFile),
 		readGrokMetadata:  os.ReadFile,
+		directories:       cursorjsonl.NewDirectoryCache(),
 	}
 }
 
@@ -501,7 +505,7 @@ func (p *Parser) discoverJSONL(
 		return nil, fmt.Errorf("resolve cursor project roots: %w", err)
 	}
 
-	files, err := cursorjsonl.DiscoverTranscriptFiles(roots)
+	files, err := cursorjsonl.DiscoverTranscriptFiles(p.directories, roots)
 	if err != nil {
 		slog.WarnContext(
 			ctx,

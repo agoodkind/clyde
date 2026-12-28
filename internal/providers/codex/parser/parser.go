@@ -41,6 +41,8 @@ type Parser struct {
 	indexStamp sessionIndexStamp
 	// readIndex reads and decodes one session index file.
 	readIndex func(context.Context, string) (codexstore.SessionIndex, error)
+	// scanner keeps the directory listings of the last Discover for its paths.
+	scanner codexstore.DiscoveryScanner
 }
 
 var _ conversation.Parser = (*Parser)(nil)
@@ -48,18 +50,23 @@ var _ conversation.Parser = (*Parser)(nil)
 // New returns a Codex rollout parser.
 func New() *Parser {
 	return &Parser{
-		mu: sync.Mutex{},
-		paths: codexstore.StorePaths{
-			CodexHome:           "",
-			SQLiteHome:          "",
-			SessionsDir:         "",
-			ArchivedSessionsDir: "",
-			SessionIndexPath:    "",
-		},
+		mu:         sync.Mutex{},
+		paths:      emptyStorePaths(),
 		index:      codexstore.SessionIndex{},
 		indexOK:    false,
 		indexStamp: unknownSessionIndexStamp(),
 		readIndex:  codexstore.ReadSessionIndex,
+		scanner:    codexstore.NewDiscoveryScanner(emptyStorePaths()),
+	}
+}
+
+func emptyStorePaths() codexstore.StorePaths {
+	return codexstore.StorePaths{
+		CodexHome:           "",
+		SQLiteHome:          "",
+		SessionsDir:         "",
+		ArchivedSessionsDir: "",
+		SessionIndexPath:    "",
 	}
 }
 
@@ -184,7 +191,7 @@ func (p *Parser) Discover(
 		return nil, fmt.Errorf("read Codex session index: %w", err)
 	}
 
-	candidates, err := codexstore.NewDiscoveryScanner(paths).DiscoverCandidates()
+	candidates, err := p.discoveryScanner(paths).DiscoverCandidates()
 	if err != nil {
 		slog.WarnContext(
 			ctx,
@@ -465,6 +472,19 @@ func attachCodexToolOutputs(
 	}
 
 	return out
+}
+
+// discoveryScanner returns the stored scanner while the store paths are equal
+// and replaces it otherwise.
+func (p *Parser) discoveryScanner(paths codexstore.StorePaths) codexstore.DiscoveryScanner {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	if p.scanner.Paths != paths {
+		p.scanner = codexstore.NewDiscoveryScanner(paths)
+	}
+
+	return p.scanner
 }
 
 // fallbackThread builds a minimal thread summary from a rollout filename when

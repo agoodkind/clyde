@@ -61,7 +61,7 @@ func TestDiscoverTranscriptFilesFindsMatchingTranscriptFiles(t *testing.T) {
 		"{}\n",
 	)
 
-	files, err := DiscoverTranscriptFiles([]ProjectRoot{{Path: root}})
+	files, err := DiscoverTranscriptFiles(NewDirectoryCache(), []ProjectRoot{{Path: root}})
 	if err != nil {
 		t.Fatalf("DiscoverTranscriptFiles returned error: %v", err)
 	}
