@@ -3,6 +3,7 @@ package capture
 import (
 	"context"
 	"database/sql"
+	_ "embed"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -21,6 +22,9 @@ const (
 	hourFileLayout        = "2006010215"
 	hourFileDirectoryMode = os.FileMode(0o700)
 )
+
+//go:embed sql/log_limit.sql
+var logLimitSQL string
 
 type hourFile struct {
 	Path string
@@ -138,16 +142,19 @@ func (s *Store) CurrentSegmentPath() string {
 	return s.segmentPath
 }
 
-func (s *Store) selectSegment(ctx context.Context, rec Record) bool {
+// needsSegment returns the hour of the next record, and whether the open file
+// belongs to a different hour.
+func (s *Store) needsSegment() (time.Time, bool) {
 	if s.fixedPath != "" {
-		return true
+		return s.segmentHour, false
 	}
 
 	hour := s.currentHour()
-	if hour.Equal(s.segmentHour) {
-		return true
-	}
 
+	return hour, !hour.Equal(s.segmentHour)
+}
+
+func (s *Store) openNextSegment(ctx context.Context, rec Record, hour time.Time) bool {
 	if err := s.rotateSegment(ctx, hour); err != nil {
 		s.log.WarnContext(
 			ctx,
@@ -203,6 +210,11 @@ func (s *Store) openSegment(
 		return nil, "", err
 	}
 
+	// A larger log writes a page that changed several times only once.
+	if _, err := database.ExecContext(ctx, logLimitSQL); err != nil {
+		s.log.WarnContext(ctx, "mitm.capture.log_limit_failed", "path", path, "err", err)
+	}
+
 	if err := os.Chmod(path, dbFileMode); err != nil {
 		s.log.WarnContext(ctx, "mitm.capture.chmod_failed", "path", path, "err", err)
 	}
@@ -210,18 +222,16 @@ func (s *Store) openSegment(
 	return database, path, nil
 }
 
-func (s *Store) useSegment(ctx context.Context, database *sql.DB, hour time.Time, path string) {
-	s.segmentMu.Lock()
-	previous, previousPath := s.swapSegment(database, hour, path)
-	s.segmentMu.Unlock()
-
-	s.releasePreviousSegment(ctx, previous, previousPath)
-}
-
-func (s *Store) swapSegment(database *sql.DB, hour time.Time, path string) (*sql.DB, string) {
+func (s *Store) swapSegment(
+	database *sql.DB,
+	pieces *pieceWriter,
+	hour time.Time,
+	path string,
+) (*sql.DB, string) {
 	previous := s.db
 	previousPath := s.segmentPath
 	s.db = database
+	s.pieces = pieces
 	s.segmentHour = hour
 	s.segmentPath = path
 
@@ -259,7 +269,15 @@ func (s *Store) rotateSegment(ctx context.Context, hour time.Time) error {
 		return err
 	}
 
-	previous, previousPath := s.swapSegment(database, hour, path)
+	pieces, err := newPieceWriter(ctx, database)
+	if err != nil {
+		s.segmentMu.Unlock()
+		_ = database.Close()
+
+		return err
+	}
+
+	previous, previousPath := s.swapSegment(database, pieces, hour, path)
 	s.segmentMu.Unlock()
 
 	s.releasePreviousSegment(ctx, previous, previousPath)
