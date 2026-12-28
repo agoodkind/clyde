@@ -73,6 +73,29 @@ func (values *dictionary) present(id uint32) bool {
 	return id != 0 && id != values.nullID
 }
 
+// selectTexts returns the IDs of the present values with a wanted text. A value
+// of a column with another type has an empty text.
+func (values *dictionary) selectTexts(texts []string) *bitSet {
+	selected := new(bitSet)
+
+	wanted := make(map[string]struct{}, len(texts))
+	for _, text := range texts {
+		wanted[text] = struct{}{}
+	}
+
+	if len(wanted) == 0 {
+		return selected
+	}
+
+	for id := range values.count {
+		if _, found := wanted[values.value(id).String]; found && values.present(id) {
+			selected.add(id)
+		}
+	}
+
+	return selected
+}
+
 // intern returns the ID of a value. The row log stores only the field of the
 // column type, and intern ignores the other fields.
 func (values *dictionary) intern(value collection.ScalarValue) (uint32, error) {

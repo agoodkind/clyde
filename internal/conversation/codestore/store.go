@@ -490,38 +490,6 @@ func (stored *codeCollection) selectSorted(selected func(position int) bool) []i
 	return positions
 }
 
-func (stored *codeCollection) itemSelector(
-	itemColumn string,
-	itemIDs []string,
-	prefixes []string,
-) func(position int) bool {
-	wanted := make(map[string]struct{}, len(itemIDs))
-	for _, id := range itemIDs {
-		wanted[id] = struct{}{}
-	}
-
-	column, declared := stored.columnIndex[itemColumn]
-
-	return func(position int) bool {
-		if declared {
-			if id := stored.table.cell(position, column); id != 0 {
-				value := stored.dictionaries[column].value(id)
-				if _, found := wanted[value.String]; found && !value.Null {
-					return true
-				}
-			}
-		}
-
-		for _, prefix := range prefixes {
-			if prefix != "" && strings.HasPrefix(stored.table.path(position), prefix) {
-				return true
-			}
-		}
-
-		return false
-	}
-}
-
 // QueryRows returns matching items in ascending row ID order.
 // The store persists sign codes and returns nil Vector fields.
 func (store *Store) QueryRows(
