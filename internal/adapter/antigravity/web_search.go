@@ -140,7 +140,7 @@ func (i *webSearchTurnInterceptor) Flush() error {
 	return nil
 }
 
-func (i *webSearchTurnInterceptor) flushClientCalls() error {
+func (i *webSearchTurnInterceptor) flushClientCalls(searches []searchExchange) error {
 	if i.downstream == nil {
 		return nil
 	}
@@ -157,10 +157,19 @@ func (i *webSearchTurnInterceptor) flushClientCalls() error {
 			return fmt.Errorf("write client tool call: %w", err)
 		}
 
-		if entry.signature != "" {
-			if err := i.downstream.WriteEvent(render.ReplayMetadata{
-				Part: toolSignaturePart(call.ID, entry.signature),
-			}); err != nil {
+		saved := toolSignaturePart(call.ID, entry.signature)
+		// The first public call identifies this group in the private reply store.
+		if index == 0 && len(searches) != 0 {
+			body, err := json.Marshal(searches)
+			if err != nil {
+				return fmt.Errorf("encode parallel web searches: %w", err)
+			}
+
+			saved.Body = string(body)
+		}
+
+		if saved.Signature != "" || saved.Body != "" {
+			if err := i.downstream.WriteEvent(render.ReplayMetadata{Part: saved}); err != nil {
 				slog.Warn("adapter.antigravity.web_search_signature_write_failed", "err", err)
 
 				return fmt.Errorf("write client tool signature: %w", err)
@@ -231,15 +240,27 @@ func (p *Provider) readPreparedGenerationWithWebSearch(
 
 		addUsage(&totalUsage, roundResult.Usage)
 		accumulatedResult = roundResult
-		accumulatedResult.Usage = totalUsage
+		var searches []searchExchange
+		if len(interceptor.syntheticCalls) > 0 && round < maxWebSearchRounds {
+			searches, err = p.executeSearches(
+				ctx,
+				token,
+				headers,
+				writer,
+				currentMetadata,
+				outboundToolName,
+				interceptor.syntheticCalls,
+				webSearch,
+				&totalUsage,
+			)
+			if err != nil {
+				return accumulatedResult, err
+			}
+		}
 
-		// Stop looping when no synthetic search calls occurred, when the model
-		// also emitted client tool calls that require client execution, or when
-		// the round cap is reached.
-		if len(interceptor.syntheticCalls) == 0 ||
-			len(interceptor.clientCalls) > 0 ||
-			round >= maxWebSearchRounds {
-			if err := interceptor.flushClientCalls(); err != nil {
+		accumulatedResult.Usage = totalUsage
+		if len(searches) == 0 || len(interceptor.clientCalls) > 0 {
+			if err := interceptor.flushClientCalls(searches); err != nil {
 				return accumulatedResult, err
 			}
 
@@ -252,51 +273,40 @@ func (p *Provider) readPreparedGenerationWithWebSearch(
 			return accumulatedResult, nil
 		}
 
-		if err := p.appendSyntheticSearchTurn(
-			ctx,
-			token,
-			headers,
-			writer,
-			&currentEnvelope,
-			&currentMetadata,
-			outboundToolName,
-			interceptor.syntheticCalls,
-			webSearch,
-			&totalUsage,
-		); err != nil {
-			return accumulatedResult, err
-		}
+		calls := content{Role: roleModel, Parts: nil}
+		results := content{Role: roleModel, Parts: nil}
+		insertSearches(searches, &calls, &results)
+		currentEnvelope.Request.Contents = append(currentEnvelope.Request.Contents, calls, results)
+		advanceEnvelopeMetadata(&currentEnvelope, &currentMetadata, p.now().UnixMilli())
 	}
 }
 
-func (p *Provider) appendSyntheticSearchTurn(
+func (p *Provider) executeSearches(
 	ctx context.Context,
 	token string,
 	headers http.Header,
 	writer provider.EventWriter,
-	envelope *CodeAssistEnvelope,
-	metadata *EnvelopeMetadata,
+	metadata EnvelopeMetadata,
 	outboundToolName string,
 	syntheticCalls []capturedToolEvent,
 	webSearch *openai.WebSearchTool,
 	totalUsage *openai.Usage,
-) error {
-	modelParts := make([]part, 0, len(syntheticCalls))
-	responseParts := make([]part, 0, len(syntheticCalls))
+) ([]searchExchange, error) {
+	searches := make([]searchExchange, 0, len(syntheticCalls))
 
-	for idx, captured := range syntheticCalls {
+	for _, captured := range syntheticCalls {
 		args := parseSyntheticSearchArgs(captured.call.Function.Arguments)
 		searchID := cmp.Or(captured.call.ID, "ws_"+replay.NewID())
 
 		if err := emitWebSearchStatus(writer, searchID, "in_progress", args.Query); err != nil {
-			return err
+			return nil, err
 		}
 
 		searchText, searchUsage, searchErr := p.executeGoogleSearchSubrequest(
 			ctx,
 			token,
 			headers,
-			*metadata,
+			metadata,
 			args,
 			webSearch,
 		)
@@ -314,31 +324,28 @@ func (p *Provider) appendSyntheticSearchTurn(
 		}
 
 		if err := emitWebSearchStatus(writer, searchID, "completed", args.Query); err != nil {
-			return err
+			return nil, err
 		}
 
-		modelParts = append(
-			modelParts,
-			syntheticCallModelPart(captured, outboundToolName, idx == 0),
-		)
-		responseParts = append(
-			responseParts,
-			functionResponsePart(&functionResponse{
-				ID:       captured.call.ID,
-				Name:     outboundToolName,
-				Response: functionOutput{Output: searchText},
-			}),
+		searches = append(
+			searches,
+			searchExchange{
+				Index: captured.call.Index,
+				Call: syntheticCallModelPart(
+					captured,
+					outboundToolName,
+					captured.call.Index == 0,
+				),
+				Result: functionResponsePart(&functionResponse{
+					ID:       captured.call.ID,
+					Name:     outboundToolName,
+					Response: functionOutput{Output: searchText},
+				}),
+			},
 		)
 	}
 
-	envelope.Request.Contents = append(
-		envelope.Request.Contents,
-		content{Role: roleModel, Parts: modelParts},
-		content{Role: roleModel, Parts: responseParts},
-	)
-	advanceEnvelopeMetadata(envelope, metadata, p.now().UnixMilli())
-
-	return nil
+	return searches, nil
 }
 
 func emitWebSearchStatus(writer provider.EventWriter, searchID, status, query string) error {

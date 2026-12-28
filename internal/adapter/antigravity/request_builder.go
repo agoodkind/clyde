@@ -144,21 +144,13 @@ func buildGenerateContent(
 
 	result.Contents = dropTrailingModelTurns(ctx, request, result.Contents)
 
+	if err := restoreMixedSearches(messages, result.Contents); err != nil {
+		return GenerateContentRequest{}, "", err
+	}
+
 	ensureFunctionCallSignatures(result.Contents)
 
-	if request.OpenAI.ParallelTools != nil && !*request.OpenAI.ParallelTools {
-		system.Parts = append(
-			system.Parts,
-			textPart(
-				"Call at most one function per turn. Do not emit multiple tool calls in parallel.",
-			),
-		)
-	}
-
-	if len(system.Parts) > 0 {
-		system.Role = roleUser
-		result.SystemInstruction = &system
-	}
+	result.setSystemInstruction(system, request.OpenAI.ParallelTools)
 
 	tools, syntheticWebSearch, err := buildRequestTools(request.OpenAI)
 	if err != nil {
@@ -181,6 +173,22 @@ func buildGenerateContent(
 	result.GenerationConfig = options
 
 	return result, syntheticWebSearch, nil
+}
+
+func (body *GenerateContentRequest) setSystemInstruction(system content, parallelTools *bool) {
+	if parallelTools != nil && !*parallelTools {
+		system.Parts = append(
+			system.Parts,
+			textPart(
+				"Call at most one function per turn. Do not emit multiple tool calls in parallel.",
+			),
+		)
+	}
+
+	if len(system.Parts) > 0 {
+		system.Role = roleUser
+		body.SystemInstruction = &system
+	}
 }
 
 func (body *GenerateContentRequest) mergeToolResult(item content) bool {
