@@ -39,8 +39,8 @@ func selectorCollection(
 
 	for number, path := range paths {
 		for choice := range cells {
-			record := emptyRecord(recordUpsert, fmt.Sprintf("row-%d-%d", number, choice))
-			record.relativePath = path
+			record := emptyRecord(recordUpsert, fmt.Appendf(nil, "row-%d-%d", number, choice))
+			record.relativePath = []byte(path)
 			record.cells = cells[choice]
 
 			if err := stored.apply(record); err != nil {

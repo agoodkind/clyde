@@ -39,12 +39,13 @@ type storedCell struct {
 }
 
 // Upsert records reference content and metadata by offset and length in the
-// data file. Delete records contain only the operation and row ID.
+// data file. Delete records contain only the operation and row ID. The ID and
+// the path of a decoded record are parts of the payload buffer.
 type rowRecord struct {
 	kind          byte
-	id            string
+	id            []byte
 	code          staticembed.Code
-	relativePath  string
+	relativePath  []byte
 	splitPart     int32
 	splitRecorded bool
 	dataOffset    int64
@@ -52,12 +53,12 @@ type rowRecord struct {
 	cells         []storedCell
 }
 
-func emptyRecord(kind byte, id string) rowRecord {
+func emptyRecord(kind byte, id []byte) rowRecord {
 	return rowRecord{
 		kind:          kind,
 		id:            id,
 		code:          staticembed.Code{},
-		relativePath:  "",
+		relativePath:  nil,
 		splitPart:     0,
 		splitRecorded: false,
 		dataOffset:    0,
@@ -66,7 +67,7 @@ func emptyRecord(kind byte, id string) rowRecord {
 	}
 }
 
-func appendString(buffer []byte, value string) []byte {
+func appendText[Text string | []byte](buffer []byte, value Text) []byte {
 	buffer = binary.AppendVarint(buffer, int64(len(value)))
 	return append(buffer, value...)
 }
@@ -99,7 +100,7 @@ func appendFrame(buffer []byte, payload []byte, format int) ([]byte, error) {
 func encodeRecord(record rowRecord, columns []collection.ScalarColumn) ([]byte, error) {
 	payload := make([]byte, 0, 256)
 	payload = append(payload, record.kind)
-	payload = appendString(payload, record.id)
+	payload = appendText(payload, record.id)
 	if record.kind == recordDelete {
 		return payload, nil
 	}
@@ -108,7 +109,7 @@ func encodeRecord(record rowRecord, columns []collection.ScalarColumn) ([]byte, 
 		payload = binary.LittleEndian.AppendUint64(payload, word)
 	}
 
-	payload = appendString(payload, record.relativePath)
+	payload = appendText(payload, record.relativePath)
 	payload = binary.AppendVarint(payload, int64(record.splitPart))
 	if record.splitRecorded {
 		payload = append(payload, 1)
@@ -130,7 +131,7 @@ func encodeRecord(record rowRecord, columns []collection.ScalarColumn) ([]byte, 
 		payload = append(payload, cellValue)
 		switch columns[cell.column].Type {
 		case collection.ScalarTypeString:
-			payload = appendString(payload, cell.value.String)
+			payload = appendText(payload, cell.value.String)
 		case collection.ScalarTypeBool:
 			if cell.value.Bool {
 				payload = append(payload, 1)
@@ -235,26 +236,28 @@ func (reader *decoder) int32Value() int32 {
 	return int32(value)
 }
 
-func (reader *decoder) stringValue() string {
+// textBytes returns a part of the data without a copy.
+func (reader *decoder) textBytes() []byte {
 	length := reader.count(int64(len(reader.data)))
 	if reader.err != nil {
-		return ""
+		return nil
 	}
 
-	value := string(reader.data[:length])
+	value := reader.data[:length]
 	reader.data = reader.data[length:]
 
 	return value
 }
 
+func (reader *decoder) stringValue() string {
+	return string(reader.textBytes())
+}
+
 func (reader *decoder) knownText(texts map[string]string) string {
-	length := reader.count(int64(len(reader.data)))
+	value := reader.textBytes()
 	if reader.err != nil {
 		return ""
 	}
-
-	value := reader.data[:length]
-	reader.data = reader.data[length:]
 
 	// This lookup does not copy the bytes.
 	if known, found := texts[string(value)]; found {
@@ -274,7 +277,7 @@ func decodeRecord(
 ) (rowRecord, error) {
 	reader := &decoder{data: payload, err: nil}
 	kind := reader.byteValue()
-	record := emptyRecord(kind, reader.stringValue())
+	record := emptyRecord(kind, reader.textBytes())
 	if record.kind == recordDelete {
 		return record, reader.err
 	}
@@ -288,7 +291,7 @@ func decodeRecord(
 	}
 
 	reader.data = reader.data[len(record.code)*8:]
-	record.relativePath = reader.stringValue()
+	record.relativePath = reader.textBytes()
 	record.splitPart = reader.int32Value()
 	record.splitRecorded = reader.byteValue() == 1
 	record.dataOffset = int64(reader.count(math.MaxInt64))
@@ -343,9 +346,9 @@ func decodeRecord(
 
 func encodeBlob(content string, metadata string) []byte {
 	blob := make([]byte, 0, len(content)+len(metadata)+8)
-	blob = appendString(blob, content)
+	blob = appendText(blob, content)
 
-	return appendString(blob, metadata)
+	return appendText(blob, metadata)
 }
 
 func decodeBlob(blob []byte) (string, string, error) {

@@ -103,8 +103,8 @@ func (table *rowTable) packLength(number uint32, length int64, splitRecorded boo
 	return packed
 }
 
-func (table *rowTable) find(id string) (int, bool) {
-	number, found := table.ids.find([]byte(id))
+func (table *rowTable) find(id []byte) (int, bool) {
+	number, found := table.ids.find(id)
 	if !found {
 		return 0, false
 	}
@@ -117,12 +117,12 @@ func (table *rowTable) find(id string) (int, bool) {
 // put replaces the row with the same ID or adds a row. It reports whether it
 // replaced a row.
 func (table *rowTable) put(record rowRecord, cells []uint32) (bool, error) {
-	path, err := table.paths.intern([]byte(record.relativePath))
+	path, err := table.paths.intern(record.relativePath)
 	if err != nil {
 		return false, err
 	}
 
-	number, err := table.ids.intern([]byte(record.id))
+	number, err := table.ids.intern(record.id)
 	if err != nil {
 		return false, err
 	}
@@ -168,7 +168,7 @@ func (table *rowTable) put(record rowRecord, cells []uint32) (bool, error) {
 }
 
 // remove moves the last row to the position of the removed row.
-func (table *rowTable) remove(id string) {
+func (table *rowTable) remove(id []byte) {
 	position, found := table.find(id)
 	if !found {
 		return

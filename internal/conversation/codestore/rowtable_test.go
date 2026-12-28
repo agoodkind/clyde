@@ -29,7 +29,7 @@ func TestRowTableMatchesMap(t *testing.T) {
 	for step := range 3 * pageItems {
 		id := fmt.Sprintf("row-%d", source.IntN(2*pageItems))
 		if source.IntN(4) == 0 {
-			table.remove(id)
+			table.remove([]byte(id))
 			delete(expected, id)
 
 			continue
@@ -42,8 +42,8 @@ func TestRowTableMatchesMap(t *testing.T) {
 			split:  source.IntN(2) == 0,
 			cells:  [2]uint32{source.Uint32(), source.Uint32()},
 		}
-		record := emptyRecord(recordUpsert, id)
-		record.relativePath = content.path
+		record := emptyRecord(recordUpsert, []byte(id))
+		record.relativePath = []byte(content.path)
 		record.dataOffset = content.offset
 		record.dataLength = content.length
 		record.splitRecorded = content.split
@@ -64,7 +64,7 @@ func TestRowTableMatchesMap(t *testing.T) {
 	}
 
 	for id, want := range expected {
-		position, found := table.find(id)
+		position, found := table.find([]byte(id))
 		if !found {
 			t.Fatalf("row %s is missing", id)
 		}
@@ -97,7 +97,7 @@ func TestRowTableKeepsDataLengths(t *testing.T) {
 	put := func(id string, length int64, split bool) {
 		t.Helper()
 
-		record := emptyRecord(recordUpsert, id)
+		record := emptyRecord(recordUpsert, []byte(id))
 		record.dataLength = length
 		record.splitRecorded = split
 
@@ -108,7 +108,7 @@ func TestRowTableKeepsDataLengths(t *testing.T) {
 	require := func(id string, length int64, split bool) {
 		t.Helper()
 
-		position, found := table.find(id)
+		position, found := table.find([]byte(id))
 		if !found || table.dataLength(position) != length ||
 			table.splitRecorded(position) != split {
 			t.Errorf("row %s does not have length %d and split %v", id, length, split)
@@ -124,12 +124,12 @@ func TestRowTableKeepsDataLengths(t *testing.T) {
 				put("removed", second, split)
 				require("removed", second, split)
 				put("last", first, split)
-				table.remove("removed")
+				table.remove([]byte("removed"))
 				require("last", first, split)
 				require("moved", second, split)
-				table.remove("moved")
+				table.remove([]byte("moved"))
 				require("last", first, split)
-				table.remove("last")
+				table.remove([]byte("last"))
 
 				if table.count() != 0 || len(table.longLengths) != 0 {
 					t.Fatalf(

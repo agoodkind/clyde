@@ -328,6 +328,8 @@ func loadCollection(dir string) (*codeCollection, error) {
 		return nil, err
 	}
 
+	// The dictionaries have the column texts after the load.
+	stored.scratch.texts = nil
 	stored.removeOtherGenerations()
 
 	return stored, nil
@@ -521,7 +523,7 @@ func (stored *codeCollection) checkRecord(
 	payloadChecksum uint32,
 ) (rowRecord, bool, error) {
 	if len(payload) == 0 || crc32.ChecksumIEEE(payload) != payloadChecksum {
-		return emptyRecord(0, ""), true, stored.rejectRecord(
+		return emptyRecord(0, nil), true, stored.rejectRecord(
 			offset,
 			stored.searchStart(offset, end),
 			logSize,
@@ -813,9 +815,9 @@ func (stored *codeCollection) write(records []rowRecord, blobs [][]byte) error {
 
 func (stored *codeCollection) recordOf(position int) rowRecord {
 	current := stored.table.rows.at(position)
-	record := emptyRecord(recordUpsert, stored.table.id(position))
+	record := emptyRecord(recordUpsert, []byte(stored.table.id(position)))
 	record.code = *stored.table.codes.at(position)
-	record.relativePath = stored.table.path(position)
+	record.relativePath = []byte(stored.table.path(position))
 	record.splitPart = current.splitPart
 	record.splitRecorded = stored.table.splitRecorded(position)
 	record.dataOffset = current.dataOffset
