@@ -26,8 +26,19 @@ type jsonSchemaNode struct {
 	Maximum     *float64                   `json:"maximum,omitempty"`
 }
 
+type openAPISchemaType string
+
+const (
+	openAPITypeObject  openAPISchemaType = "OBJECT"
+	openAPITypeArray   openAPISchemaType = "ARRAY"
+	openAPITypeString  openAPISchemaType = "STRING"
+	openAPITypeInteger openAPISchemaType = "INTEGER"
+	openAPITypeNumber  openAPISchemaType = "NUMBER"
+	openAPITypeBoolean openAPISchemaType = "BOOLEAN"
+)
+
 type openAPISchemaNode struct {
-	Type        string                        `json:"type,omitempty"`
+	Type        openAPISchemaType             `json:"type,omitempty"`
 	Format      string                        `json:"format,omitempty"`
 	Title       string                        `json:"title,omitempty"`
 	Description string                        `json:"description,omitempty"`
@@ -77,7 +88,50 @@ func parseOpenAPISchemaNode(raw json.RawMessage) *openAPISchemaNode {
 		return nil
 	}
 
-	nodeType, nullable := parseSchemaType(src.Type)
+	types, nullable := parseSchemaTypes(src.Type)
+
+	var parsedProps map[string]*openAPISchemaNode
+	if len(src.Properties) > 0 {
+		parsedProps = make(map[string]*openAPISchemaNode, len(src.Properties))
+		for name, propRaw := range src.Properties {
+			if converted := parseOpenAPISchemaNode(propRaw); converted != nil {
+				parsedProps[name] = converted
+			}
+		}
+	}
+
+	parsedItems := parseOpenAPISchemaNode(src.Items)
+	variants := src.AnyOf
+	if len(variants) == 0 {
+		variants = src.OneOf
+	}
+
+	if len(types) > 1 {
+		branches := make([]*openAPISchemaNode, 0, len(types))
+		for _, branchType := range types {
+			branches = append(
+				branches,
+				buildTypedSchemaBranch(branchType, src, parsedProps, parsedItems),
+			)
+		}
+
+		var out openAPISchemaNode
+		out.Title = src.Title
+		out.Description = src.Description
+		out.Nullable = src.Nullable || nullable
+		out.AnyOf = branches
+		if len(variants) > 0 {
+			applySchemaVariants(&out, variants)
+		}
+
+		return &out
+	}
+
+	var nodeType openAPISchemaType
+	if len(types) == 1 {
+		nodeType = types[0]
+	}
+
 	out := &openAPISchemaNode{
 		Type:        nodeType,
 		Format:      src.Format,
@@ -85,9 +139,9 @@ func parseOpenAPISchemaNode(raw json.RawMessage) *openAPISchemaNode {
 		Description: src.Description,
 		Nullable:    src.Nullable || nullable,
 		Enum:        parseSchemaStringEnum(src.Enum),
-		Properties:  nil,
+		Properties:  parsedProps,
 		Required:    copyStringSlice(src.Required),
-		Items:       parseOpenAPISchemaNode(src.Items),
+		Items:       parsedItems,
 		AnyOf:       nil,
 		MinItems:    src.MinItems,
 		MaxItems:    src.MaxItems,
@@ -97,33 +151,106 @@ func parseOpenAPISchemaNode(raw json.RawMessage) *openAPISchemaNode {
 		Maximum:     src.Maximum,
 	}
 
-	if len(src.Properties) > 0 {
-		out.Properties = make(map[string]*openAPISchemaNode, len(src.Properties))
-		for name, propRaw := range src.Properties {
-			if converted := parseOpenAPISchemaNode(propRaw); converted != nil {
-				out.Properties[name] = converted
-			}
-		}
-	}
-
-	variants := src.AnyOf
-	if len(variants) == 0 {
-		variants = src.OneOf
-	}
-
 	if len(variants) > 0 {
 		applySchemaVariants(out, variants)
 	}
 
 	if out.Type == "" && len(out.Properties) > 0 {
-		out.Type = "OBJECT"
+		out.Type = openAPITypeObject
 	}
 
 	if out.Type == "" && out.Items != nil {
-		out.Type = "ARRAY"
+		out.Type = openAPITypeArray
 	}
 
+	sanitizeOpenAPISchemaNode(out)
+
 	return out
+}
+
+func buildTypedSchemaBranch(
+	branchType openAPISchemaType,
+	src jsonSchemaNode,
+	props map[string]*openAPISchemaNode,
+	items *openAPISchemaNode,
+) *openAPISchemaNode {
+	var branch openAPISchemaNode
+	branch.Type = branchType
+
+	switch branchType {
+	case openAPITypeObject:
+		branch.Properties = props
+		branch.Required = filterSchemaRequired(src.Required, props)
+	case openAPITypeArray:
+		branch.Items = items
+		branch.MinItems = src.MinItems
+		branch.MaxItems = src.MaxItems
+	case openAPITypeString:
+		branch.Format = src.Format
+		branch.Enum = parseSchemaStringEnum(src.Enum)
+		branch.MinLength = src.MinLength
+		branch.MaxLength = src.MaxLength
+	case openAPITypeInteger, openAPITypeNumber:
+		branch.Format = src.Format
+		branch.Minimum = src.Minimum
+		branch.Maximum = src.Maximum
+	case openAPITypeBoolean:
+	}
+
+	return &branch
+}
+
+func sanitizeOpenAPISchemaNode(node *openAPISchemaNode) {
+	if node.Type != openAPITypeArray {
+		node.Items = nil
+		node.MinItems = nil
+		node.MaxItems = nil
+	}
+
+	if node.Type != openAPITypeObject {
+		node.Properties = nil
+		node.Required = nil
+	} else {
+		node.Required = filterSchemaRequired(node.Required, node.Properties)
+	}
+
+	if node.Type != openAPITypeString {
+		node.Enum = nil
+		node.MinLength = nil
+		node.MaxLength = nil
+	}
+
+	if node.Type != openAPITypeString && node.Type != openAPITypeInteger &&
+		node.Type != openAPITypeNumber {
+		node.Format = ""
+	}
+
+	if node.Type != openAPITypeInteger && node.Type != openAPITypeNumber {
+		node.Minimum = nil
+		node.Maximum = nil
+	}
+}
+
+func filterSchemaRequired(
+	required []string,
+	props map[string]*openAPISchemaNode,
+) []string {
+	if len(required) == 0 || len(props) == 0 {
+		return nil
+	}
+
+	filtered := make([]string, 0, len(required))
+	for _, key := range required {
+		if _, ok := props[key]; ok {
+			filtered = append(filtered, key)
+		}
+	}
+
+	if len(filtered) == 0 {
+		return nil
+	}
+
+	return filtered
 }
 
 func applySchemaVariants(out *openAPISchemaNode, variants []json.RawMessage) {
@@ -146,14 +273,15 @@ func applySchemaVariants(out *openAPISchemaNode, variants []json.RawMessage) {
 		out.Nullable = true
 	}
 
-	if len(nonNull) == 1 && out.Type == "" && len(out.Properties) == 0 && out.Items == nil {
+	if len(nonNull) == 1 && out.Type == "" && len(out.Properties) == 0 && out.Items == nil &&
+		len(out.AnyOf) == 0 {
 		mergeSingleSchemaVariant(out, nonNull[0])
 
 		return
 	}
 
 	if len(nonNull) > 0 {
-		out.AnyOf = nonNull
+		out.AnyOf = append(out.AnyOf, nonNull...)
 	}
 }
 
@@ -217,24 +345,34 @@ func isNullSchemaVariant(raw json.RawMessage) bool {
 	return false
 }
 
-func parseSchemaType(raw json.RawMessage) (string, bool) {
+func parseSchemaTypes(raw json.RawMessage) ([]openAPISchemaType, bool) {
 	trimmed := bytes.TrimSpace(raw)
 	if len(trimmed) == 0 {
-		return "", false
+		return nil, false
 	}
 
 	var single string
 	if err := json.Unmarshal(trimmed, &single); err == nil {
-		return mapOpenAPIType(single), strings.EqualFold(strings.TrimSpace(single), "null")
+		if strings.EqualFold(strings.TrimSpace(single), "null") {
+			return nil, true
+		}
+
+		mapped := mapOpenAPIType(single)
+		if mapped == "" {
+			return nil, false
+		}
+
+		return []openAPISchemaType{mapped}, false
 	}
 
 	var multi []string
 	if err := json.Unmarshal(trimmed, &multi); err != nil {
-		return "", false
+		return nil, false
 	}
 
 	nullable := false
-	resolved := ""
+	resolved := make([]openAPISchemaType, 0, len(multi))
+	seen := make(map[openAPISchemaType]bool, len(multi))
 
 	for _, item := range multi {
 		if strings.EqualFold(strings.TrimSpace(item), "null") {
@@ -243,8 +381,10 @@ func parseSchemaType(raw json.RawMessage) (string, bool) {
 			continue
 		}
 
-		if resolved == "" {
-			resolved = mapOpenAPIType(item)
+		mapped := mapOpenAPIType(item)
+		if mapped != "" && !seen[mapped] {
+			seen[mapped] = true
+			resolved = append(resolved, mapped)
 		}
 	}
 
@@ -262,20 +402,20 @@ const (
 	jsonSchemaTypeArray   jsonSchemaType = "array"
 )
 
-func mapOpenAPIType(raw string) string {
+func mapOpenAPIType(raw string) openAPISchemaType {
 	switch jsonSchemaType(strings.ToLower(strings.TrimSpace(raw))) {
 	case jsonSchemaTypeObject:
-		return "OBJECT"
+		return openAPITypeObject
 	case jsonSchemaTypeString:
-		return "STRING"
+		return openAPITypeString
 	case jsonSchemaTypeInteger:
-		return "INTEGER"
+		return openAPITypeInteger
 	case jsonSchemaTypeNumber:
-		return "NUMBER"
+		return openAPITypeNumber
 	case jsonSchemaTypeBoolean:
-		return "BOOLEAN"
+		return openAPITypeBoolean
 	case jsonSchemaTypeArray:
-		return "ARRAY"
+		return openAPITypeArray
 	default:
 		return ""
 	}
