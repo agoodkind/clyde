@@ -30,12 +30,19 @@ const (
 // per-file ScanRecord can derive the durable thread name and archived flag
 // without re-reading them. The conversation index runs one scan at a time, so
 // the cached snapshot is consistent within a scan; a mutex guards it against the
-// Discover of an overlapping scan generation.
+// Discover of an overlapping scan generation. A later Discover reads the
+// session index again only after a change of its file.
 type Parser struct {
 	mu      sync.Mutex
 	paths   codexstore.StorePaths
 	index   codexstore.SessionIndex
 	indexOK bool
+	// indexStamp is the file state that index was read at.
+	indexStamp sessionIndexStamp
+	// readIndex reads and decodes one session index file.
+	readIndex func(context.Context, string) (codexstore.SessionIndex, error)
+	// scanner keeps the directory listings of the last Discover for its paths.
+	scanner codexstore.DiscoveryScanner
 }
 
 var _ conversation.StampIdentifiedParser = (*Parser)(nil)
@@ -43,16 +50,23 @@ var _ conversation.StampIdentifiedParser = (*Parser)(nil)
 // New returns a Codex rollout parser.
 func New() *Parser {
 	return &Parser{
-		mu: sync.Mutex{},
-		paths: codexstore.StorePaths{
-			CodexHome:           "",
-			SQLiteHome:          "",
-			SessionsDir:         "",
-			ArchivedSessionsDir: "",
-			SessionIndexPath:    "",
-		},
-		index:   codexstore.SessionIndex{},
-		indexOK: false,
+		mu:         sync.Mutex{},
+		paths:      emptyStorePaths(),
+		index:      codexstore.SessionIndex{},
+		indexOK:    false,
+		indexStamp: unknownSessionIndexStamp(),
+		readIndex:  codexstore.ReadSessionIndex,
+		scanner:    codexstore.NewDiscoveryScanner(emptyStorePaths()),
+	}
+}
+
+func emptyStorePaths() codexstore.StorePaths {
+	return codexstore.StorePaths{
+		CodexHome:           "",
+		SQLiteHome:          "",
+		SessionsDir:         "",
+		ArchivedSessionsDir: "",
+		SessionIndexPath:    "",
 	}
 }
 
@@ -159,7 +173,7 @@ func (p *Parser) Discover(
 		return nil, fmt.Errorf("resolve Codex store paths: %w", err)
 	}
 
-	index, err := codexstore.ReadSessionIndex(ctx, paths.SessionIndexPath)
+	index, indexStamp, err := p.loadSessionIndex(ctx, paths.SessionIndexPath)
 	if err != nil {
 		slog.WarnContext(
 			ctx,
@@ -177,7 +191,7 @@ func (p *Parser) Discover(
 		return nil, fmt.Errorf("read Codex session index: %w", err)
 	}
 
-	candidates, err := codexstore.NewDiscoveryScanner(paths).DiscoverCandidates()
+	candidates, err := p.discoveryScanner(paths).DiscoverCandidates()
 	if err != nil {
 		slog.WarnContext(
 			ctx,
@@ -197,6 +211,7 @@ func (p *Parser) Discover(
 	p.paths = paths
 	p.index = index
 	p.indexOK = true
+	p.indexStamp = indexStamp
 	p.mu.Unlock()
 
 	out := make([]conversation.ScanCandidate, 0, len(candidates))
@@ -474,6 +489,19 @@ func attachCodexToolOutputs(
 	}
 
 	return out
+}
+
+// discoveryScanner returns the stored scanner while the store paths are equal
+// and replaces it otherwise.
+func (p *Parser) discoveryScanner(paths codexstore.StorePaths) codexstore.DiscoveryScanner {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	if p.scanner.Paths != paths {
+		p.scanner = codexstore.NewDiscoveryScanner(paths)
+	}
+
+	return p.scanner
 }
 
 // fallbackThread builds a minimal thread summary from a rollout filename when

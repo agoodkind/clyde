@@ -5,19 +5,22 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
-	"path/filepath"
 	"strings"
 	"time"
+
+	"goodkind.io/clyde/internal/dirwalk"
 )
 
-// DiscoveryScanner is part of Clyde's typed adapter surface.
+// DiscoveryScanner is part of Clyde's typed adapter surface. A scanner reuses
+// the listings of directories that did not change since its last discovery.
 type DiscoveryScanner struct {
-	Paths StorePaths
+	Paths       StorePaths
+	directories *dirwalk.Cache
 }
 
 // NewDiscoveryScanner is part of Clyde's typed adapter surface.
 func NewDiscoveryScanner(paths StorePaths) DiscoveryScanner {
-	return DiscoveryScanner{Paths: paths}
+	return DiscoveryScanner{Paths: paths, directories: dirwalk.New(isRolloutFilename)}
 }
 
 // RolloutStamp is the file size and modification time used to detect whether a
@@ -45,8 +48,10 @@ type RolloutCandidate struct {
 func (s DiscoveryScanner) DiscoverCandidates() ([]RolloutCandidate, error) {
 	var out []RolloutCandidate
 
+	pass := s.directories.Begin()
+
 	for _, root := range rolloutRoots(s.Paths) {
-		err := filepath.WalkDir(
+		err := pass.WalkDir(
 			root.Path,
 			func(path string, d os.DirEntry, err error) error {
 				if err != nil {
@@ -115,6 +120,8 @@ func (s DiscoveryScanner) DiscoverCandidates() ([]RolloutCandidate, error) {
 			return nil, fmt.Errorf("walk codex rollout tree: %w", err)
 		}
 	}
+
+	pass.Commit()
 
 	return out, nil
 }

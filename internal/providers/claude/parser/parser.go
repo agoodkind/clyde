@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"goodkind.io/clyde/internal/conversation"
+	"goodkind.io/clyde/internal/dirwalk"
 	"goodkind.io/clyde/internal/providerid"
 	"goodkind.io/clyde/internal/transcript"
 )
@@ -42,13 +43,20 @@ const (
 )
 
 // Parser implements [conversation.Parser] for Claude transcripts.
-type Parser struct{}
+type Parser struct {
+	// directories reuses the listings of unchanged transcript directories.
+	directories *dirwalk.Cache
+}
 
-var _ conversation.Parser = Parser{}
+var _ conversation.Parser = (*Parser)(nil)
 
 // New returns a Claude transcript parser.
 func New() Parser {
-	return Parser{}
+	return Parser{directories: dirwalk.New(isTranscriptFilename)}
+}
+
+func isTranscriptFilename(name string) bool {
+	return strings.HasSuffix(name, ".jsonl")
 }
 
 // Provider reports that this parser handles Claude artifacts.
@@ -103,7 +111,7 @@ type claudeHeader struct {
 
 // Discover walks ~/.claude/projects and returns every transcript file as a scan
 // candidate. The scan driver consults the stamps to skip unchanged files.
-func (Parser) Discover(
+func (p Parser) Discover(
 	ctx context.Context,
 	prior map[string]conversation.Record,
 ) ([]conversation.ScanCandidate, error) {
@@ -125,7 +133,8 @@ func (Parser) Discover(
 
 	root := filepath.Join(home, ".claude", "projects")
 	var out []conversation.ScanCandidate
-	err = filepath.WalkDir(
+	pass := p.directories.Begin()
+	err = pass.WalkDir(
 		root,
 		func(path string, entry os.DirEntry, walkErr error) error {
 			if ctx.Err() != nil {
@@ -164,50 +173,14 @@ func (Parser) Discover(
 				return fmt.Errorf("walk Claude transcript entry: %w", walkErr)
 			}
 
-			if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".jsonl") {
+			if entry.IsDir() || !isTranscriptFilename(entry.Name()) {
 				return nil
 			}
 
-			// A transcript under subagents/ is admitted rather than dropped here.
-			// scanHeader reads its isSidechain marker, classifies it as subagent
-			// origin, and gives it an artifact-hash identity so it cannot collide with
-			// the parent conversation whose session id it records. The one conversation
-			// setting then decides whether it is served. Dropping it here instead would
-			// be a second, always-on skip the setting could not reach.
-			info, infoErr := entry.Info()
-			if infoErr != nil {
-				if errors.Is(infoErr, os.ErrNotExist) {
-					return nil
-				}
-
-				slog.WarnContext(
-					ctx,
-					"providers.claude.parser.stat_failed",
-					"concern",
-					concern,
-					"component",
-					"claude",
-					"path",
-					path,
-					"err",
-					infoErr,
-				)
-
-				return nil
+			candidate, found := transcriptCandidate(ctx, path, entry, prior)
+			if found {
+				out = append(out, candidate)
 			}
-
-			out = append(
-				out,
-				conversation.ScanCandidate{
-					MetadataChanged: needsModelRescan(prior, path) && firstModelRescan(path),
-					Path:            path,
-					Selector:        "",
-					Stamp: conversation.FileStamp{
-						Size:  info.Size(),
-						Mtime: info.ModTime(),
-					},
-				},
-			)
 
 			return nil
 		},
@@ -233,7 +206,58 @@ func (Parser) Discover(
 		return nil, fmt.Errorf("walk Claude transcript root: %w", err)
 	}
 
+	pass.Commit()
+
 	return out, nil
+}
+
+// transcriptCandidate reads the current file state of one transcript. The
+// result is false when that state is unavailable.
+func transcriptCandidate(
+	ctx context.Context,
+	path string,
+	entry os.DirEntry,
+	prior map[string]conversation.Record,
+) (conversation.ScanCandidate, bool) {
+	var unavailable conversation.ScanCandidate
+
+	// A transcript under subagents/ is admitted rather than dropped here.
+	// scanHeader reads its isSidechain marker, classifies it as subagent
+	// origin, and gives it an artifact-hash identity so it cannot collide with
+	// the parent conversation whose session id it records. The one conversation
+	// setting then decides whether it is served. Dropping it here instead would
+	// be a second, always-on skip the setting could not reach.
+	info, infoErr := entry.Info()
+	if infoErr != nil {
+		if errors.Is(infoErr, os.ErrNotExist) {
+			return unavailable, false
+		}
+
+		slog.WarnContext(
+			ctx,
+			"providers.claude.parser.stat_failed",
+			"concern",
+			concern,
+			"component",
+			"claude",
+			"path",
+			path,
+			"err",
+			infoErr,
+		)
+
+		return unavailable, false
+	}
+
+	return conversation.ScanCandidate{
+		MetadataChanged: needsModelRescan(prior, path) && firstModelRescan(path),
+		Path:            path,
+		Selector:        "",
+		Stamp: conversation.FileStamp{
+			Size:  info.Size(),
+			Mtime: info.ModTime(),
+		},
+	}, true
 }
 
 func needsModelRescan(prior map[string]conversation.Record, path string) bool {

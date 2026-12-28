@@ -608,7 +608,13 @@ func (idx *Index) refreshWithReason(ctx context.Context, reason RefreshReason) (
 func (idx *Index) refresh(ctx context.Context, prior scanCache, reason RefreshReason) (err error) {
 	startedAt := clock.Now()
 	provider := idx.refreshProviderLabel()
-	result := scanResult{changed: false, records: nil, stamps: nil, multiStates: nil}
+	result := scanResult{
+		changed:       false,
+		records:       nil,
+		stamps:        nil,
+		multiStates:   nil,
+		recordsByPath: nil,
+	}
 	cacheChanged := false
 	slog.DebugContext(
 		ctx,
@@ -881,7 +887,7 @@ func (idx *Index) installRefreshResult(
 	idx.records = records
 	idx.retained = retained
 	idx.stored = stored
-	idx.prevRecords = recordsByPath(records)
+	idx.prevRecords = result.recordIndex()
 	idx.prevStamps = stored.stamps
 	idx.prevMultiStates = stored.multiStates
 	idx.loaded = true

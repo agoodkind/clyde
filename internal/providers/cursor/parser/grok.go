@@ -51,10 +51,12 @@ func grokSessionDirectory() (string, error) {
 	return filepath.Join(home, ".grok", "agent-host-daemon", "sessions"), nil
 }
 
-func discoverGrokSessions(
+func (p *Parser) discoverGrokSessions(
 	ctx context.Context,
 ) ([]conversation.ScanCandidate, map[string]discoveredArtifact, error) {
 	if !grokSessionsEnabled() {
+		p.storeGrokMetadata(nil)
+
 		return nil, nil, nil
 	}
 
@@ -65,6 +67,8 @@ func discoverGrokSessions(
 
 	entries, err := os.ReadDir(root)
 	if errors.Is(err, os.ErrNotExist) {
+		p.storeGrokMetadata(nil)
+
 		return nil, nil, nil
 	}
 
@@ -86,6 +90,12 @@ func discoverGrokSessions(
 	candidates := make([]conversation.ScanCandidate, 0, len(entries))
 
 	artifacts := make(map[string]discoveredArtifact, len(entries))
+	metadataFiles := make(map[string]grokMetadataFile, len(entries))
+
+	p.mu.Lock()
+	priorMetadataFiles := p.grokMetadataFiles
+	p.mu.Unlock()
+
 	for _, entry := range entries {
 		if err := ctx.Err(); err != nil {
 			return nil, nil, fmt.Errorf("discover Grok Build sessions: %w", err)
@@ -96,7 +106,16 @@ func discoverGrokSessions(
 		}
 
 		path := filepath.Join(root, entry.Name(), grokSessionDatabase)
-		artifact, stamp, err := readGrokSession(path)
+
+		metadataFile, artifact, stamp, err := readGrokSession(
+			path,
+			priorMetadataFiles[path],
+			p.readGrokMetadata,
+		)
+		if metadataFile.reusable {
+			metadataFiles[path] = metadataFile
+		}
+
 		if err != nil {
 			slog.DebugContext(
 				ctx,
@@ -124,47 +143,89 @@ func discoverGrokSessions(
 		)
 	}
 
+	p.storeGrokMetadata(metadataFiles)
+
 	return candidates, artifacts, nil
 }
 
-func readGrokSession(path string) (discoveredArtifact, conversation.FileStamp, error) {
+func (p *Parser) storeGrokMetadata(metadataFiles map[string]grokMetadataFile) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	p.grokMetadataFiles = metadataFiles
+}
+
+// grokMetadataFile is the decoded content of one metadata file and the file
+// state it was read at. Callers must not change the metadata.
+type grokMetadataFile struct {
+	stamp    conversation.FileStamp
+	length   int64
+	metadata grokSessionMetadata
+	reusable bool
+}
+
+// readGrokSession returns one session and the metadata file that it used. It
+// reuses prior while the metadata file is unchanged. A failed read is never
+// reusable. The next Discover then reads the file and reports it again.
+func readGrokSession(
+	path string,
+	prior grokMetadataFile,
+	readFile func(string) ([]byte, error),
+) (grokMetadataFile, discoveredArtifact, conversation.FileStamp, error) {
+	var metadataFile grokMetadataFile
 	var artifact discoveredArtifact
 	var stamp conversation.FileStamp
+
 	metadataPath := filepath.Join(filepath.Dir(path), grokSessionMetadataFile)
-	metadataBytes, err := os.ReadFile(metadataPath)
-	if err != nil {
-		return artifact, stamp, fmt.Errorf("read Grok Build metadata: %w", err)
+
+	// Read the stamp before the content. A write during the read then gives
+	// the next Discover a different stamp.
+	metadataInfo, statErr := os.Stat(metadataPath)
+	if statErr == nil {
+		metadataFile.stamp = conversation.FileStamp{
+			Size:  metadataInfo.Size(),
+			Mtime: metadataInfo.ModTime(),
+		}
 	}
 
-	var metadata grokSessionMetadata
-	if err := json.Unmarshal(metadataBytes, &metadata); err != nil {
-		slog.Warn(
-			"providers.cursor.parser.grok_metadata_decode_failed",
-			"concern",
-			concern,
-			"path",
-			metadataPath,
-			"err",
-			err,
-		)
+	if statErr == nil && prior.reusable && prior.stamp.Equal(metadataFile.stamp) {
+		metadataFile = prior
+	} else {
+		metadataBytes, err := readFile(metadataPath)
+		if err != nil {
+			return metadataFile, artifact, stamp, fmt.Errorf("read Grok Build metadata: %w", err)
+		}
 
-		return artifact, stamp, fmt.Errorf("decode Grok Build metadata: %w", err)
+		if err := json.Unmarshal(metadataBytes, &metadataFile.metadata); err != nil {
+			slog.Warn(
+				"providers.cursor.parser.grok_metadata_decode_failed",
+				"concern",
+				concern,
+				"path",
+				metadataPath,
+				"err",
+				err,
+			)
+
+			return metadataFile, artifact, stamp, fmt.Errorf("decode Grok Build metadata: %w", err)
+		}
+
+		metadataFile.length = int64(len(metadataBytes))
+		metadataFile.reusable = statErr == nil
 	}
 
+	metadata := metadataFile.metadata
 	if metadata.SessionID != filepath.Base(filepath.Dir(path)) {
-		return artifact, stamp, errGrokSessionIDMismatch
+		return metadataFile, artifact, stamp, errGrokSessionIDMismatch
 	}
 
 	info, err := os.Stat(path)
 	if err != nil {
-		return artifact, stamp, fmt.Errorf("stat Grok Build database: %w", err)
+		return metadataFile, artifact, stamp, fmt.Errorf("stat Grok Build database: %w", err)
 	}
 
-	stamp.Size = info.Size() + int64(len(metadataBytes))
-	stamp.Mtime = info.ModTime()
-	if metadataInfo, err := os.Stat(metadataPath); err == nil {
-		stamp.Mtime = laterGrokTime(stamp.Mtime, metadataInfo.ModTime())
-	}
+	stamp.Size = info.Size() + metadataFile.length
+	stamp.Mtime = laterGrokTime(info.ModTime(), metadataFile.stamp.Mtime)
 
 	if wal, err := os.Stat(path + "-wal"); err == nil {
 		stamp.Size += wal.Size()
@@ -176,7 +237,7 @@ func readGrokSession(path string) (discoveredArtifact, conversation.FileStamp, e
 	artifact.ConversationID = metadata.SessionID
 	artifact.GrokSession = metadata
 
-	return artifact, stamp, nil
+	return metadataFile, artifact, stamp, nil
 }
 
 func laterGrokTime(left time.Time, right time.Time) time.Time {
@@ -237,7 +298,8 @@ func resolveGrokSession(path string) (discoveredArtifact, bool, error) {
 		return empty, false, nil
 	}
 
-	artifact, _, err := readGrokSession(path)
+	var unread grokMetadataFile
+	_, artifact, _, err := readGrokSession(path, unread, os.ReadFile)
 
 	return artifact, true, err
 }

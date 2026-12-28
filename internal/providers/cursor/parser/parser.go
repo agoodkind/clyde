@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"goodkind.io/clyde/internal/conversation"
+	"goodkind.io/clyde/internal/dirwalk"
 	"goodkind.io/clyde/internal/providerid"
 	cursorjsonl "goodkind.io/clyde/internal/providers/cursor/jsonl"
 	cursorstore "goodkind.io/clyde/internal/providers/cursor/store"
@@ -111,6 +112,13 @@ type Parser struct {
 	// stores no size, and rebuilding a stamp from one would invent a size the chat
 	// never had.
 	composerStamps map[string]conversation.FileStamp
+	// grokMetadataFiles stores the metadata of the last Discover for each Grok
+	// Build session database path.
+	grokMetadataFiles map[string]grokMetadataFile
+	// readGrokMetadata reads the content of one metadata file.
+	readGrokMetadata func(string) ([]byte, error)
+	// directories reuses the listings of unchanged transcript directories.
+	directories *dirwalk.Cache
 }
 
 var (
@@ -121,10 +129,13 @@ var (
 // New returns a Cursor conversation parser.
 func New() *Parser {
 	return &Parser{
-		mu:             sync.Mutex{},
-		discovered:     make(map[string]discoveredArtifact),
-		resumeLinks:    make(map[string]resumeLinkCacheEntry),
-		composerStamps: make(map[string]conversation.FileStamp),
+		mu:                sync.Mutex{},
+		discovered:        make(map[string]discoveredArtifact),
+		resumeLinks:       make(map[string]resumeLinkCacheEntry),
+		composerStamps:    make(map[string]conversation.FileStamp),
+		grokMetadataFiles: make(map[string]grokMetadataFile),
+		readGrokMetadata:  os.ReadFile,
+		directories:       cursorjsonl.NewDirectoryCache(),
 	}
 }
 
@@ -178,7 +189,7 @@ func (p *Parser) discover(
 
 	candidates = append(candidates, jsonlCandidates...)
 
-	grokCandidates, grokArtifacts, err := discoverGrokSessions(ctx)
+	grokCandidates, grokArtifacts, err := p.discoverGrokSessions(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -494,7 +505,7 @@ func (p *Parser) discoverJSONL(
 		return nil, fmt.Errorf("resolve cursor project roots: %w", err)
 	}
 
-	files, err := cursorjsonl.DiscoverTranscriptFiles(roots)
+	files, err := cursorjsonl.DiscoverTranscriptFiles(p.directories, roots)
 	if err != nil {
 		slog.WarnContext(
 			ctx,

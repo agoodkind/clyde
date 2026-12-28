@@ -17,8 +17,8 @@ import (
 const resumeReadBytes = 256 * 1024
 
 var (
-	_ conversation.ResumableParser       = Parser{}
-	_ conversation.StampIdentifiedParser = Parser{}
+	_ conversation.ResumableParser       = (*Parser)(nil)
+	_ conversation.StampIdentifiedParser = (*Parser)(nil)
 )
 
 // FileStampIdentifies reports whether the transcript file alone determines the
