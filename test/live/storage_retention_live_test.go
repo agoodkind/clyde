@@ -24,7 +24,8 @@ const (
 	liveLogRetentionBudget     = 5 * 1024 * 1024
 	liveLogRetentionAllowance  = 256 * 1024
 	liveCaptureRetentionBudget = 8 * 1024 * 1024
-	liveRetentionTimeout       = 20 * time.Second
+	// The cleanup runs every 30 seconds. This limit covers two cleanups.
+	liveRetentionTimeout = 75 * time.Second
 )
 
 func TestLiveStorageRetentionPreservesResponsesStream(t *testing.T) {
