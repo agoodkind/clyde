@@ -103,3 +103,30 @@ func TestNeedsModelRescanMarksCachedRecordsWithoutModel(t *testing.T) {
 		}
 	}
 }
+
+func TestDiscoverRescansTranscriptWithoutModelOnce(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	folder := filepath.Join(home, ".claude", "projects", "repo")
+	if err := os.MkdirAll(folder, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	path := filepath.Join(folder, "sess-model.jsonl")
+	if err := os.WriteFile(path, []byte(modelTestUserLine+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	prior := map[string]conversation.Record{path: {Model: ""}}
+
+	for pass, want := range []bool{true, false} {
+		candidates, err := New().Discover(t.Context(), prior)
+		if err != nil || len(candidates) != 1 {
+			t.Fatalf("pass %d: candidates = %v, err = %v", pass, candidates, err)
+		}
+
+		if candidates[0].MetadataChanged != want {
+			t.Errorf("pass %d: rescan = %t, want %t", pass, !want, want)
+		}
+	}
+}
