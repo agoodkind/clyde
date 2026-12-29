@@ -166,9 +166,10 @@ selects the buffered reader. Both readers validate the request before sending
 it to the provider. Clyde retains the converted conversation and reuses the
 encoded Code Assist request for retries.
 
-When ingress capture and recording are active, Clyde writes the decoded
-upload to a private temporary file. Clyde removes the directory entry before
-writing and closes the file after the exchange. With [body redaction](../logging/config.md) enabled, Clyde scans for credentials
+When ingress capture and recording are active, Clyde keeps a copy of the
+decoded upload in memory until the end of the exchange. It moves an upload
+above 16 MiB to a private temporary file. Clyde removes the directory entry
+before writing and closes the file after the exchange. With [body redaction](../logging/config.md) enabled, Clyde scans for credentials
 even beyond the capture limit. If Clyde cannot safely redact a partial
 request, it stores a redaction marker.
 

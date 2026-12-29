@@ -2,60 +2,33 @@ package adapter
 
 import (
 	"context"
-	"fmt"
 	"log/slog"
-	"os"
 	"time"
 
 	"goodkind.io/clyde/internal/mitm/capture"
 )
 
 type streamedCapture struct {
-	*os.File
+	uploadCopy
 
 	writer *ingressCaptureWriter
 	store  *capture.Store
 	raw    bool
 }
 
-func (s *Server) beginStreamedCapture(
-	ctx context.Context,
-	hctx *handlerCtx,
-) (*streamedCapture, error) {
+// beginStreamedCapture returns nil when ingress capture is off.
+func (s *Server) beginStreamedCapture(hctx *handlerCtx) *streamedCapture {
 	writer := s.beginIngressCapture(hctx)
 	if writer == nil {
-		return nil, nil
-	}
-
-	file, err := os.CreateTemp("", "clyde-responses-*")
-	if err != nil {
-		return nil, fmt.Errorf("create Responses capture: %w", err)
-	}
-
-	// Only this open descriptor can read the private request after unlink.
-	if err = os.Remove(file.Name()); err != nil {
-		if closeErr := file.Close(); closeErr != nil {
-			slog.WarnContext(ctx, "adapter.capture.close_failed", "err", closeErr)
-		}
-
-		return nil, fmt.Errorf("unlink Responses capture: %w", err)
+		return nil
 	}
 
 	return &streamedCapture{
-		File:   file,
-		writer: writer,
-		store:  s.deps.CaptureStore,
-		raw:    s.cfg.DebugRawResponsesCapture,
-	}, nil
-}
-
-func (stream *streamedCapture) Write(data []byte) (int, error) {
-	count, err := stream.File.Write(data)
-	if err != nil {
-		return count, adapterErrInternal("write Responses capture", err)
+		uploadCopy: newUploadCopy(uploadMemoryBytes),
+		writer:     writer,
+		store:      s.deps.CaptureStore,
+		raw:        s.cfg.DebugRawResponsesCapture,
 	}
-
-	return count, nil
 }
 
 func (stream *streamedCapture) finish(
@@ -74,9 +47,16 @@ func (stream *streamedCapture) finish(
 		return
 	}
 
+	upload, err := stream.content()
+	if err != nil {
+		slog.WarnContext(ctx, "adapter.capture.rewind_failed", "err", err)
+
+		return
+	}
+
 	exchange := stream.writer.exchange(hctx.Correlation, hctx.Request, started, handlerErr)
 	exchange.RequestHeaders = hctx.Request.Header
 	exchange.ResponseHeaders = stream.writer.Header()
 	exchange.ResponseBody = stream.writer.body.Bytes()
-	stream.store.RecordStreamedJSON(hctx.Correlation, exchange, stream.File, stream.raw)
+	stream.store.RecordStreamedJSON(hctx.Correlation, exchange, upload, stream.raw)
 }
