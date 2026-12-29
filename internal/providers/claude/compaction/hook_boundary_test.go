@@ -626,7 +626,13 @@ func TestSplitFramesRetainedSegmentsUnderTheBudget(t *testing.T) {
 			"claude-opus-5",
 			tokencount.Settings{},
 		)
-		retained := reorienttag.EncodeTranscript(spans[0].Segments)
+		retained := strings.TrimSuffix(
+			strings.TrimPrefix(
+				reorienttag.FramedTranscript(spans[0].Segments),
+				reorienttag.PreCompactionTranscriptOpen+"\n",
+			),
+			"\n"+reorienttag.PreCompactionTranscriptClose,
+		)
 		if got := counter.Estimate(retained); got >= budget {
 			t.Fatalf("%s framed transcript measures %d tokens, budget %d", name, got, budget)
 		}

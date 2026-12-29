@@ -158,14 +158,16 @@ type TranscriptEntry struct {
 	TrackingPath      string               `json:"trackingPath"`
 }
 
-// DecodeTranscriptEntry decodes one raw transcript JSONL line. A field Claude
+// DecodeTranscriptEntry decodes one raw transcript JSONL line into entry. It
+// first sets entry to its zero value. A caller can reuse one entry, and the
+// raw values of an earlier line keep their own buffers. A field Claude
 // did not write decodes to its zero value, so transcripts from older Claude
 // Code releases still decode against the current model.
 //
 // A field whose JSON type does not match the model is logged and tolerated
 // rather than failing the line, because losing a whole turn over one unexpected
-// field would drop transcript content clyde can otherwise read. The returned
-// entry's Decode says whether that happened and names the fields, so a
+// field would drop transcript content clyde can otherwise read. The Decode
+// field of entry says whether that happened and names the fields, so a
 // tolerated record is never mistaken for a whole one. A line that is not a JSON
 // object, and a line whose JSON is malformed, both fail.
 //
@@ -173,8 +175,10 @@ type TranscriptEntry struct {
 // returns an error: each one records its own outcome instead. encoding/json
 // aborts the surrounding object when a nested unmarshaler returns an error, so
 // a returned error would cost every key Claude wrote after that field.
-func DecodeTranscriptEntry(line []byte) (TranscriptEntry, error) {
-	var entry TranscriptEntry
+func DecodeTranscriptEntry(line []byte, entry *TranscriptEntry) error {
+	var zero TranscriptEntry
+
+	*entry = zero
 	entry.Decode = emptyEntryDecode()
 	if !isJSONObject(line) {
 		slog.Warn(
@@ -185,13 +189,13 @@ func DecodeTranscriptEntry(line []byte) (TranscriptEntry, error) {
 			"claude",
 		)
 
-		return entry, errors.New("decode claude transcript entry: line is not a JSON object")
+		return errors.New("decode claude transcript entry: line is not a JSON object")
 	}
 
-	err := json.Unmarshal(line, &entry)
+	err := json.Unmarshal(line, entry)
 	if err == nil {
 		entry.Decode = decodeReport(entry.partialFields())
-		return entry, nil
+		return nil
 	}
 
 	// encoding/json reports a field whose type does not match by saving the
@@ -209,7 +213,7 @@ func DecodeTranscriptEntry(line []byte) (TranscriptEntry, error) {
 			err,
 		)
 
-		return entry, fmt.Errorf("decode claude transcript entry: %w", err)
+		return fmt.Errorf("decode claude transcript entry: %w", err)
 	}
 
 	fields := entry.partialFields()
@@ -234,7 +238,7 @@ func DecodeTranscriptEntry(line []byte) (TranscriptEntry, error) {
 		err,
 	)
 
-	return entry, nil
+	return nil
 }
 
 // isJSONObject reports whether line opens a JSON object. A transcript line that

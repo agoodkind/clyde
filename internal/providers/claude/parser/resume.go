@@ -1,8 +1,8 @@
 package parser
 
 import (
-	"bufio"
 	"crypto/sha256"
+	"errors"
 	"fmt"
 	"hash"
 	"io"
@@ -141,17 +141,19 @@ func loadLines(
 		IncludeInjected:       opts.IncludeInjected,
 		Tally:                 &loaded.CompleteStrips,
 	}
-	reader := bufio.NewReaderSize(file, resumeReadBytes)
+	lines := newTranscriptLines(file, path, resumeReadBytes, 0)
+
+	var entry TranscriptEntry
 
 	for {
-		line, readErr := reader.ReadBytes('\n')
+		line := lines.next()
 		if len(line) > 0 {
 			loaded.ParsedLines++
 		}
 
-		if readErr == io.EOF {
+		if errors.Is(lines.err, io.EOF) {
 			parseOpts.Tally = &loaded.TrailingStrips
-			loaded.Trailing = appendLineMessage(loaded.Trailing, line, parseOpts)
+			loaded.Trailing = appendLineMessage(loaded.Trailing, line, parseOpts, &entry)
 			loaded.Next = conversation.ResumePoint{
 				CompleteOffset: point.CompleteOffset,
 				MessageCount:   point.MessageCount + len(loaded.Complete),
@@ -161,13 +163,13 @@ func loadLines(
 			return loaded, nil
 		}
 
-		if readErr != nil {
+		if lines.err != nil {
 			var empty conversation.ResumedMessages
 
-			return empty, resumeReadFailure(path, readErr)
+			return empty, resumeReadFailure(path, lines.err)
 		}
 
-		loaded.Complete = appendLineMessage(loaded.Complete, line, parseOpts)
+		loaded.Complete = appendLineMessage(loaded.Complete, line, parseOpts, &entry)
 		_, _ = digest.Write(line)
 		point.CompleteOffset += int64(len(line))
 	}
@@ -177,10 +179,12 @@ func appendLineMessage(
 	messages []transcript.Message,
 	line []byte,
 	opts parseOptions,
+	entry *TranscriptEntry,
 ) []transcript.Message {
 	emitLine(
 		line,
 		opts,
+		entry,
 		func(message transcript.Message, _ error) bool {
 			messages = append(messages, message)
 

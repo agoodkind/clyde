@@ -34,8 +34,8 @@ const (
 	headerLineCap = 256
 	// scanBufferMax bounds a single transcript line during scanning.
 	scanBufferMax = 4 * 1024 * 1024
-	// headerReadBytes is the size of one read during a header scan.
-	headerReadBytes = 64 * 1024
+	// lineReadBytes is the size of one read during a transcript read.
+	lineReadBytes = 64 * 1024
 	// untitledSubagentTranscriptTitle names a sidechain transcript that carries no
 	// title of its own. It has no session id to fall back on either, because the
 	// one it records belongs to the conversation that dispatched it.
@@ -320,23 +320,39 @@ func (fields headerFields) complete() bool {
 		fields.model != ""
 }
 
-// headerLines reads transcript lines and reuses one buffer for long lines.
-type headerLines struct {
+// transcriptLines reads transcript lines and reuses one buffer for long
+// lines.
+type transcriptLines struct {
 	reader *bufio.Reader
 	path   string
-	long   []byte
+	// limit is the largest line that next returns. Zero permits every line.
+	limit int
+	long  []byte
+	// err is the read error after the last line, or nil.
+	err error
 }
 
-// read returns the next line. The line is valid until the next read. It skips
-// the content of a line above scanBufferMax and returns an empty line for it.
-func (lines *headerLines) read() ([]byte, error) {
+func newTranscriptLines(r io.Reader, path string, readBytes int, limit int) transcriptLines {
+	return transcriptLines{
+		reader: bufio.NewReaderSize(r, readBytes),
+		path:   path,
+		limit:  limit,
+		long:   nil,
+		err:    nil,
+	}
+}
+
+// next returns the next line with its line end and sets err. The line is
+// valid until the following call. next returns an empty line in place of a
+// line above limit.
+func (lines *transcriptLines) next() []byte {
 	line, err := lines.reader.ReadSlice('\n')
 	if errors.Is(err, bufio.ErrBufferFull) {
 		lines.long = lines.long[:0]
 		skipped := false
 
 		for errors.Is(err, bufio.ErrBufferFull) {
-			skipped = skipped || len(lines.long)+len(line) > scanBufferMax
+			skipped = skipped || (lines.limit > 0 && len(lines.long)+len(line) > lines.limit)
 			if !skipped {
 				lines.long = append(lines.long, line...)
 			}
@@ -352,12 +368,20 @@ func (lines *headerLines) read() ([]byte, error) {
 		}
 	}
 
-	line = bytes.TrimSpace(line)
-	if err == nil {
+	lines.err = err
+
+	return line
+}
+
+// readTrimmed returns the next line without surrounding space. It logs and
+// wraps a read error other than [io.EOF].
+func (lines *transcriptLines) readTrimmed() ([]byte, error) {
+	line := bytes.TrimSpace(lines.next())
+	if lines.err == nil {
 		return line, nil
 	}
 
-	if errors.Is(err, io.EOF) {
+	if errors.Is(lines.err, io.EOF) {
 		return line, io.EOF
 	}
 
@@ -370,10 +394,10 @@ func (lines *headerLines) read() ([]byte, error) {
 		"path",
 		lines.path,
 		"err",
-		err,
+		lines.err,
 	)
 
-	return line, fmt.Errorf("read transcript line in %s: %w", lines.path, err)
+	return line, fmt.Errorf("read transcript line in %s: %w", lines.path, lines.err)
 }
 
 // scanHeader reads transcript lines from r and stops the moment it has the
@@ -386,7 +410,7 @@ func scanHeader(
 	stamp conversation.FileStamp,
 ) (conversation.Record, bool) {
 	var fields headerFields
-	lines := headerLines{reader: bufio.NewReaderSize(r, headerReadBytes), path: path, long: nil}
+	lines := newTranscriptLines(r, path, lineReadBytes, scanBufferMax)
 	// The scan keeps the fields that it collected before a read error.
 	var scanErr error
 
@@ -397,7 +421,7 @@ func scanHeader(
 
 		var line []byte
 
-		line, scanErr = lines.read()
+		line, scanErr = lines.readTrimmed()
 		if len(line) == 0 {
 			continue
 		}
@@ -553,19 +577,20 @@ func (p Parser) Stream(
 			IncludeInjected:       opts.IncludeInjected,
 			Tally:                 opts.HarnessTally,
 		}
-		reader := bufio.NewReader(file)
+		lines := newTranscriptLines(file, path, lineReadBytes, 0)
+
+		var entry TranscriptEntry
 
 		for {
-			line, readErr := reader.ReadBytes('\n')
-			if stop := emitLine(line, parseOpts, yield); stop {
+			if stop := emitLine(lines.next(), parseOpts, &entry, yield); stop {
 				return
 			}
 
-			if readErr == io.EOF {
+			if errors.Is(lines.err, io.EOF) {
 				return
 			}
 
-			if readErr != nil {
+			if lines.err != nil {
 				slog.Warn(
 					"providers.claude.parser.read_line_failed",
 					"concern",
@@ -575,9 +600,9 @@ func (p Parser) Stream(
 					"path",
 					path,
 					"err",
-					readErr,
+					lines.err,
 				)
-				yield(emptyMessage(), fmt.Errorf("read transcript line: %w", readErr))
+				yield(emptyMessage(), fmt.Errorf("read transcript line: %w", lines.err))
 
 				return
 			}
@@ -591,7 +616,12 @@ func (p Parser) Stream(
 //
 // Tool results the line carried are discarded here, because this path serves a
 // caller that did not ask for them.
-func emitLine(line []byte, opts parseOptions, yield func(transcript.Message, error) bool) bool {
+func emitLine(
+	line []byte,
+	opts parseOptions,
+	entry *TranscriptEntry,
+	yield func(transcript.Message, error) bool,
+) bool {
 	if len(line) == 0 {
 		return false
 	}
@@ -601,7 +631,7 @@ func emitLine(line []byte, opts parseOptions, yield func(transcript.Message, err
 		return false
 	}
 
-	msg, _, ok := parseLine(trimmed, opts)
+	msg, _, ok := parseLine(trimmed, opts, entry)
 	if !ok {
 		return false
 	}
@@ -662,13 +692,17 @@ func collectWithToolResults(
 		provenance = newProvenanceIndex()
 	}
 
-	reader := bufio.NewReader(file)
-	var offset int64
+	lines := newTranscriptLines(file, path, lineReadBytes, 0)
+
+	var (
+		offset int64
+		entry  TranscriptEntry
+	)
 
 	for {
-		line, readErr := reader.ReadBytes('\n')
+		line := lines.next()
 		if trimmed := trimLine(line); len(trimmed) > 0 {
-			message, lineResults, ok := parseLine(trimmed, parseOpts)
+			message, lineResults, ok := parseLine(trimmed, parseOpts, &entry)
 			results = append(results, lineResults...)
 			if ok {
 				messages = append(messages, message)
@@ -680,7 +714,7 @@ func collectWithToolResults(
 		}
 
 		offset += int64(len(line))
-		if readErr == io.EOF {
+		if errors.Is(lines.err, io.EOF) {
 			if provenance != nil {
 				resolveLegacyTranscripts(file, provenance, messages, parseOpts)
 			}
@@ -688,7 +722,7 @@ func collectWithToolResults(
 			return messages, results, nil
 		}
 
-		if readErr != nil {
+		if lines.err != nil {
 			slog.Warn(
 				"providers.claude.parser.read_line_failed",
 				"concern",
@@ -698,10 +732,10 @@ func collectWithToolResults(
 				"path",
 				path,
 				"err",
-				readErr,
+				lines.err,
 			)
 
-			return nil, nil, fmt.Errorf("read transcript line: %w", readErr)
+			return nil, nil, fmt.Errorf("read transcript line: %w", lines.err)
 		}
 	}
 }

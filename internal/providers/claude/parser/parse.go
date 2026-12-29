@@ -1,6 +1,7 @@
 package parser
 
 import (
+	"bytes"
 	"encoding/json"
 	"log/slog"
 	"regexp"
@@ -11,7 +12,15 @@ import (
 	"goodkind.io/clyde/internal/transcript"
 )
 
-const summaryPieceSeparator = "\n\n"
+const (
+	summaryPieceSeparator = "\n\n"
+	// closingTagMarker is part of every match of systemTagRe, noisePatterns,
+	// and injectedPatterns.
+	closingTagMarker = "</"
+	// injectedContextMarker is part of every match of
+	// injectedContextHeadingRes.
+	injectedContextMarker = "hook additional context:"
+)
 
 // parseOptions controls noise stripping while parsing Claude transcript lines.
 type parseOptions struct {
@@ -277,10 +286,15 @@ func emptyMessage() transcript.Message {
 // The results are returned even when the boolean is false, because a user entry
 // holding only tool results is not a turn while its results still answer the
 // assistant turn before it.
-func parseLine(line []byte, opts parseOptions) (transcript.Message, []claudeToolResult, bool) {
+//
+// It decodes the line into entry, which a caller can reuse for each line.
+func parseLine(
+	line []byte,
+	opts parseOptions,
+	entry *TranscriptEntry,
+) (transcript.Message, []claudeToolResult, bool) {
 	defer transcript.ContainMappingPanic()
-	entry, err := DecodeTranscriptEntry(line)
-	if err != nil {
+	if err := DecodeTranscriptEntry(line, entry); err != nil {
 		return emptyMessage(), nil, false
 	}
 
@@ -387,24 +401,75 @@ func stripSummaryText(text string, opts parseOptions) string {
 		return stripUserText(text, opts)
 	}
 
-	pieces := make([]string, 0, 2*len(spans)+1)
+	pieces := make([]summaryPiece, 0, 2*len(spans)+1)
 	previousEnd := 0
 
 	for _, span := range spans {
-		pieces = appendSummaryPiece(
+		pieces = append(
 			pieces,
-			strings.TrimSpace(stripUserText(text[previousEnd:span.Start], opts)),
-		)
-		pieces = appendSummaryPiece(
-			pieces,
-			reorienttag.FramedTranscript(stripSummarySegments(span.Segments, opts)),
+			prosePiece(text[previousEnd:span.Start], opts),
+			summaryPiece{
+				prose: "",
+				frame: reorienttag.NewTranscriptFrame(stripSummarySegments(span.Segments, opts)),
+			},
 		)
 		previousEnd = span.End
 	}
 
-	pieces = appendSummaryPiece(pieces, strings.TrimSpace(stripUserText(text[previousEnd:], opts)))
+	pieces = append(pieces, prosePiece(text[previousEnd:], opts))
 
-	return strings.Join(pieces, summaryPieceSeparator)
+	return joinSummaryPieces(pieces)
+}
+
+// summaryPiece stores either stripped prose or one framed transcript.
+type summaryPiece struct {
+	prose string
+	frame reorienttag.TranscriptFrame
+}
+
+func prosePiece(text string, opts parseOptions) summaryPiece {
+	var piece summaryPiece
+
+	piece.prose = strings.TrimSpace(stripUserText(text, opts))
+
+	return piece
+}
+
+func (piece summaryPiece) length() int {
+	return len(piece.prose) + piece.frame.Len()
+}
+
+// joinSummaryPieces writes every piece that is not empty into one string with
+// a blank line between two pieces.
+func joinSummaryPieces(pieces []summaryPiece) string {
+	total := 0
+
+	for _, piece := range pieces {
+		length := piece.length()
+		if length > 0 && total > 0 {
+			total += len(summaryPieceSeparator)
+		}
+
+		total += length
+	}
+
+	var builder strings.Builder
+	builder.Grow(total)
+
+	for _, piece := range pieces {
+		if piece.length() == 0 {
+			continue
+		}
+
+		if builder.Len() > 0 {
+			builder.WriteString(summaryPieceSeparator)
+		}
+
+		builder.WriteString(piece.prose)
+		piece.frame.Write(&builder)
+	}
+
+	return builder.String()
 }
 
 // stripSummarySegments applies ordinary user message rules to remove hook text
@@ -427,15 +492,7 @@ func stripSummarySegments(segments []reorienttag.Segment, opts parseOptions) []r
 	return kept
 }
 
-func appendSummaryPiece(pieces []string, piece string) []string {
-	if piece == "" {
-		return pieces
-	}
-
-	return append(pieces, piece)
-}
-
-func parseSystemEntry(entry TranscriptEntry) (transcript.Message, bool) {
+func parseSystemEntry(entry *TranscriptEntry) (transcript.Message, bool) {
 	var metadata *transcript.CompactionMetadata
 	switch entry.Subtype {
 	case EntrySubtypeCompactBoundary:
@@ -508,7 +565,7 @@ func claudeBoundaryMetadata(raw json.RawMessage) *transcript.CompactionMetadata 
 		PreCompactDiscoveredTools: nil,
 		CompactedToolIDs:          nil,
 		ClearedAttachmentUUIDs:    nil,
-		RawCompactMetadata:        cloneRawMessage(raw),
+		RawCompactMetadata:        raw,
 		RawMicrocompactMetadata:   nil,
 		RawSummarizeMetadata:      nil,
 	}
@@ -561,8 +618,8 @@ func claudeMicrocompactMetadata(
 		PreCompactDiscoveredTools: nil,
 		CompactedToolIDs:          nil,
 		ClearedAttachmentUUIDs:    nil,
-		RawCompactMetadata:        cloneRawMessage(legacyCompactRaw),
-		RawMicrocompactMetadata:   cloneRawMessage(microcompactRaw),
+		RawCompactMetadata:        legacyCompactRaw,
+		RawMicrocompactMetadata:   microcompactRaw,
 		RawSummarizeMetadata:      nil,
 	}
 	parsed, ok := parseClaudeMicrocompactMetadata(microcompactRaw)
@@ -620,7 +677,7 @@ func claudeSummaryMetadata(
 		ClearedAttachmentUUIDs:    nil,
 		RawCompactMetadata:        nil,
 		RawMicrocompactMetadata:   nil,
-		RawSummarizeMetadata:      cloneRawMessage(summaryRaw),
+		RawSummarizeMetadata:      summaryRaw,
 	}
 	parsed, ok := parseClaudeSummarizeMetadata(summaryRaw)
 	if !ok {
@@ -690,6 +747,9 @@ func parseClaudeSummarizeMetadata(
 	return metadata, true
 }
 
+// claudeSummaryContextItem stores the raw values without a copy.
+// [json.Unmarshal] already copied them out of the line, and readers of a
+// message do not change these bytes.
 func claudeSummaryContextItem(
 	messageRaw json.RawMessage,
 	contentRaw json.RawMessage,
@@ -700,7 +760,7 @@ func claudeSummaryContextItem(
 		Text:                 text,
 		ImageURL:             "",
 		Detail:               "",
-		Raw:                  cloneRawMessage(contentRaw),
+		Raw:                  contentRaw,
 		TranscriptSpans:      nil,
 		UnresolvedTranscript: false,
 	}
@@ -708,9 +768,9 @@ func claudeSummaryContextItem(
 		Role:         "user",
 		Phase:        "",
 		Content:      []transcript.CompactedMessageContentItem{contentItem},
-		ContentRaw:   cloneRawMessage(contentRaw),
+		ContentRaw:   contentRaw,
 		MessageClass: transcript.CompactedMessageClassSummary,
-		Raw:          cloneRawMessage(messageRaw),
+		Raw:          messageRaw,
 	}
 
 	return transcript.CompactedContextItem{
@@ -731,14 +791,6 @@ func claudeSummaryContextItem(
 		ContextCompaction:    nil,
 		Other:                nil,
 	}
-}
-
-func cloneRawMessage(raw json.RawMessage) json.RawMessage {
-	if len(raw) == 0 {
-		return nil
-	}
-
-	return append(json.RawMessage(nil), raw...)
 }
 
 func copyStringSlice(values []string) []string {
@@ -763,9 +815,13 @@ type userContent struct {
 // decodeUserContent reads a user message's content field, which is a string in
 // the older Claude Code format and an array of blocks in the newer one.
 func decodeUserContent(raw json.RawMessage) userContent {
-	var s string
-	if err := json.Unmarshal(raw, &s); err == nil {
-		return userContent{Text: strings.TrimSpace(s), Results: nil}
+	// An array never decodes into a string. The check avoids one scan of the
+	// whole content.
+	if !bytes.HasPrefix(bytes.TrimSpace(raw), []byte("[")) {
+		var s string
+		if err := json.Unmarshal(raw, &s); err == nil {
+			return userContent{Text: strings.TrimSpace(s), Results: nil}
+		}
 	}
 
 	var blocks []contentBlock
@@ -842,16 +898,35 @@ func parseAssistantBlocks(m *transcript.Message, raw json.RawMessage) {
 	m.Text = strings.Join(textParts, "\n\n")
 }
 
+// removeTagBlocks removes every match of each pattern from text and returns
+// the number of matches. Each match must contain closingTagMarker. It copies
+// the text only after a match, because ReplaceAllString always copies.
+func removeTagBlocks(text string, patterns ...*regexp.Regexp) (string, int) {
+	if !strings.Contains(text, closingTagMarker) {
+		return text, 0
+	}
+
+	count := 0
+
+	for _, pattern := range patterns {
+		matches := len(pattern.FindAllStringIndex(text, -1))
+		if matches == 0 {
+			continue
+		}
+
+		text = pattern.ReplaceAllString(text, "")
+		count += matches
+	}
+
+	return text, count
+}
+
 // stripSystemTags removes system-injected tags from user messages. The count
 // reports how many tag blocks were removed.
 func stripSystemTags(s string) (string, int) {
-	count := len(systemTagRe.FindAllStringIndex(s, -1))
-	s = systemTagRe.ReplaceAllString(s, "")
-
-	for _, re := range noisePatterns {
-		count += len(re.FindAllStringIndex(s, -1))
-		s = re.ReplaceAllString(s, "")
-	}
+	s, count := removeTagBlocks(s, systemTagRe)
+	s, noise := removeTagBlocks(s, noisePatterns...)
+	count += noise
 
 	if idx := strings.Index(s, "<"); idx == 0 {
 		if end := strings.Index(s, ">"); end > 0 && end < 80 {
@@ -868,12 +943,7 @@ func stripSystemTags(s string) (string, int) {
 // context block spliced after the typed prompt. The count reports how many
 // pieces were removed.
 func stripInjectedText(s string) (string, int) {
-	count := 0
-
-	for _, re := range injectedPatterns {
-		count += len(re.FindAllStringIndex(s, -1))
-		s = re.ReplaceAllString(s, "")
-	}
+	s, count := removeTagBlocks(s, injectedPatterns...)
 
 	// One cut at the last heading match across every heading type. Cutting
 	// per type would let an earlier quoted heading of one type delete the
@@ -884,10 +954,12 @@ func stripInjectedText(s string) (string, int) {
 	// words.
 	lastHeading := -1
 
-	for _, headingRe := range injectedContextHeadingRes {
-		for _, match := range headingRe.FindAllStringIndex(s, -1) {
-			if match[0] > lastHeading {
-				lastHeading = match[0]
+	if strings.Contains(s, injectedContextMarker) {
+		for _, headingRe := range injectedContextHeadingRes {
+			for _, match := range headingRe.FindAllStringIndex(s, -1) {
+				if match[0] > lastHeading {
+					lastHeading = match[0]
+				}
 			}
 		}
 	}
