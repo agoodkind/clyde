@@ -356,6 +356,8 @@ func hardResetTargetsForScope(
 		cacheTargets = append(cacheTargets, resetFileTarget(path, cache))
 	}
 
+	cacheTargets = append(cacheTargets, resetFileTarget(cursorstore.StockFilePath(cache), cache))
+
 	stateTargets := stateResetTargets(state, runtime, fallbackLogRoot)
 	rotatedLogs, err := readRotatedLogTargets(state)
 	if err != nil {

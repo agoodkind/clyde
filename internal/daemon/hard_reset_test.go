@@ -376,6 +376,7 @@ func TestHardResetDefaultInventoryIncludesHooksLogsAndLocks(t *testing.T) {
 		filepath.Join(config.GlobalCacheDir(), "conversation-index.db"),
 		filepath.Join(config.GlobalCacheDir(), "conversation-index.db-wal"),
 		filepath.Join(config.GlobalCacheDir(), "conversation-index.json"),
+		filepath.Join(config.GlobalCacheDir(), "cursor-composer-stocks.json"),
 	}
 	history := filepath.Dir(conversation.RetainedPath())
 

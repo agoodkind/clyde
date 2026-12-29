@@ -98,6 +98,7 @@ type discoveryCache struct {
 	globals     map[string]*globalCacheEntry
 	descriptors map[string]*descriptorCacheEntry
 	listings    map[string]WorkspaceListing
+	stocks      *stockFile
 }
 
 var sharedDiscovery = discoveryCache{
@@ -106,6 +107,7 @@ var sharedDiscovery = discoveryCache{
 	globals:     make(map[string]*globalCacheEntry),
 	descriptors: make(map[string]*descriptorCacheEntry),
 	listings:    make(map[string]WorkspaceListing),
+	stocks:      newStockFile(),
 }
 
 // ReadWorkspaceDiscovery shares one changed-store read across composer metadata,
@@ -386,7 +388,6 @@ func readChangedGlobalDiscovery(
 	refreshPath := selection.refreshPath
 	newRows := selection.newRows
 	changedComposerIDs := selection.changedComposerIDs
-	selectors := selection.selectors
 	selectorQueries := selection.selectorQueries
 	selectorErr := selection.err
 	if selectorErr == nil {
@@ -426,42 +427,14 @@ func readChangedGlobalDiscovery(
 		return cached.data, signature, nil, true
 	}
 
-	var stocks map[string]ComposerBubbleStock
-	var stockStats composerStockRefreshStats
-	stockErr := selectorErr
-	if stockErr == nil {
-		projectionStarted := clock.Now()
-		if refreshPath == bubbleRefreshPathFull {
-			stocks, selectors, stockStats, stockErr = refreshComposerBubbleStocksInSnapshot(
-				ctx,
-				snapshot,
-				selectors,
-				cached.data.Stocks,
-				cached.data.selectors,
-			)
-		} else {
-			stocks, stockStats, stockErr = refreshChangedComposerBubbleStocks(
-				ctx,
-				snapshot,
-				changedComposerIDs,
-				selectors,
-				cached.data.Stocks,
-			)
-		}
-
-		if stockErr == nil {
-			stockStats.selectorQueries = selectorQueries
-			logComposerStockRefresh(
-				ctx,
-				refreshPath,
-				newRows,
-				len(changedComposerIDs),
-				selectorDuration,
-				clock.Since(projectionStarted),
-				stockStats,
-			)
-		}
-	}
+	stocks, selectors, stockErr := refreshSelectedComposerStocks(
+		ctx,
+		snapshot,
+		path,
+		cached,
+		selection,
+		selectorDuration,
+	)
 
 	snapshot.rollback()
 	data := refreshGlobalDatabase(ctx, db, cached.data, inventory, stocks, selectors, stockErr)
@@ -479,6 +452,96 @@ func readChangedGlobalDiscovery(
 	}
 
 	return data, signature, refreshErr, false
+}
+
+// refreshSelectedComposerStocks reads the chats that selection found, and
+// reuses the stocks of all other chats. The first refresh of a process reuses
+// the saved stocks of an earlier process.
+func refreshSelectedComposerStocks(
+	ctx context.Context,
+	snapshot readSnapshot,
+	path string,
+	cached *globalCacheEntry,
+	selection bubbleRefreshSelection,
+	selectorDuration time.Duration,
+) (map[string]ComposerBubbleStock, map[string]composerBubbleSelector, error) {
+	selectors := selection.selectors
+	if selection.err != nil {
+		return nil, selectors, selection.err
+	}
+
+	priorStocks, priorSelectors := cached.data.Stocks, cached.data.selectors
+	if !cached.known {
+		var err error
+		priorStocks, priorSelectors, err = readSavedComposerStocks(ctx, snapshot, path)
+		if err != nil {
+			return nil, selectors, err
+		}
+	}
+
+	var stocks map[string]ComposerBubbleStock
+	var stats composerStockRefreshStats
+	var err error
+	projectionStarted := clock.Now()
+	if selection.refreshPath == bubbleRefreshPathFull {
+		stocks, selectors, stats, err = refreshComposerBubbleStocksInSnapshot(
+			ctx,
+			snapshot,
+			selectors,
+			priorStocks,
+			priorSelectors,
+		)
+	} else {
+		stocks, stats, err = refreshChangedComposerBubbleStocks(
+			ctx,
+			snapshot,
+			selection.changedComposerIDs,
+			selectors,
+			priorStocks,
+		)
+	}
+
+	if err != nil {
+		return nil, selectors, err
+	}
+
+	stats.selectorQueries = selection.selectorQueries
+	logComposerStockRefresh(
+		ctx,
+		selection.refreshPath,
+		selection.newRows,
+		len(selection.changedComposerIDs),
+		selectorDuration,
+		clock.Since(projectionStarted),
+		stats,
+	)
+	sharedDiscovery.stocks.save(ctx, path, stats.projectedComposers, stocks, selectors)
+
+	return stocks, selectors, nil
+}
+
+// readSavedComposerStocks returns the stocks of an earlier process. It omits
+// the most recently active chat. Cursor can change the text of that chat in
+// place, and a change with an equal length leaves the selector equal.
+func readSavedComposerStocks(
+	ctx context.Context,
+	snapshot readSnapshot,
+	path string,
+) (map[string]ComposerBubbleStock, map[string]composerBubbleSelector, error) {
+	stocks, selectors := sharedDiscovery.stocks.read(ctx, path)
+	if len(stocks) == 0 {
+		return nil, nil, nil
+	}
+
+	activeComposerID, _, err := readMostRecentlyActiveComposerID(ctx, snapshot)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	delete(stocks, activeComposerID)
+	delete(selectors, activeComposerID)
+
+	return stocks, selectors, nil
 }
 
 type bubbleRefreshSelection struct {
