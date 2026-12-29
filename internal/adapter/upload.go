@@ -49,7 +49,7 @@ func (s *Server) streamResponses(
 	model string,
 	source io.Reader,
 ) error {
-	var messages []ChatMessage
+	var input adapteropenai.InputProjection
 	var discoveredTools []json.RawMessage
 	var savedInput []json.RawMessage
 	request, parseErr := adapteropenai.ReadResponsesRequest(
@@ -63,10 +63,8 @@ func (s *Server) streamResponses(
 				discoveredTools = append(discoveredTools, item.Tools)
 			}
 
-			var itemErr error
-			messages, itemErr = appendInputMessage(messages, item)
-			if itemErr != nil {
-				return adapterErrInvalidRequest(itemErr.Error(), itemErr)
+			if err := input.Append(item); err != nil {
+				return adapterErrInvalidRequest(err.Error(), err)
 			}
 
 			return nil
@@ -96,5 +94,5 @@ func (s *Server) streamResponses(
 		return adapterErrInvalidRequest("conflicting model fields", nil)
 	}
 
-	return s.dispatchResponsesInput(ctx, hctx, request, messages, nil, nil)
+	return s.dispatchResponsesInput(ctx, hctx, request, &input, nil, nil)
 }

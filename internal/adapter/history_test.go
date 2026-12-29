@@ -43,7 +43,13 @@ func TestResponsesContinueSavedHistory(t *testing.T) {
 	srv.deps.Responses = responsestore.Store{Dir: filepath.Join(t.TempDir(), "responses")}
 
 	const original = "resp_clyde_original"
-	input := json.RawMessage(`[{"type":"message","role":"user","content":"original user"}]`)
+	input := json.RawMessage(
+		`[
+		{"type":"message","role":"user","content":"original user"},
+		{"type":"agent_message","author":"/root","recipient":"/root/worker","content":[{"type":"input_text","text":"original assignment"}]},
+		{"type":"web_search_call","action":{"type":"search","query":"original query"}}
+	]`,
+	)
 	output := json.RawMessage(
 		`{"id":"resp_clyde_original","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"original answer"}]}]}`,
 	)
@@ -106,6 +112,11 @@ func TestResponsesContinueSavedHistory(t *testing.T) {
 	for index, branch := range []string{"first branch", "second branch"} {
 		body := <-forwarded
 		assertForwardedHistory(t, body, branch)
+		if strings.Count(body, "original assignment") != 1 ||
+			strings.Count(body, "original query") != 1 {
+			t.Fatalf("lost or repeated saved agent or search history: %s", body)
+		}
+
 		if index == 1 && strings.Contains(body, "first branch") {
 			t.Fatal("the second branch used the first branch's input")
 		}

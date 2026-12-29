@@ -93,7 +93,7 @@ func (s *Server) dispatchResponsesInput(
 	ctx context.Context,
 	hctx *handlerCtx,
 	responseRequest adapteropenai.ResponsesRequest,
-	messages []ChatMessage,
+	input *adapteropenai.InputProjection,
 	wireBody []byte,
 	body []byte,
 ) error {
@@ -114,10 +114,14 @@ func (s *Server) dispatchResponsesInput(
 		ctx = context.WithValue(ctx, responsesInputStorageKey{}, responseRequest.Input)
 		request = request.WithContext(ctx)
 		hctx.Request = request
-		messages = nil
+		input = nil
 	}
 
-	req, droppedTools, projectionErr := projectResponsesRequest(responseRequest, messages)
+	if input == nil {
+		input = new(adapteropenai.InputProjection)
+	}
+
+	req, droppedTools, projectionErr := projectResponsesRequest(responseRequest, input)
 	if projectionErr != nil {
 		if !errors.Is(projectionErr, errResponsesProjectionInputRequired) || body == nil ||
 			previous != nil {
@@ -139,15 +143,7 @@ func (s *Server) dispatchResponsesInput(
 	}
 
 	if previous == nil && body != nil && !adapteropenai.ContainsFile(req.Messages, true) {
-		handled, err := s.tryNativeResponses(
-			ctx,
-			hctx,
-			&req,
-			&resolvedReq,
-			wireBody,
-			body,
-			projectionErr != nil,
-		)
+		handled, err := s.tryNativeResponses(ctx, hctx, &req, &resolvedReq, wireBody, body)
 		if handled || err != nil {
 			return err
 		}
@@ -155,6 +151,10 @@ func (s *Server) dispatchResponsesInput(
 
 	if projectionErr != nil {
 		return projectionErr
+	}
+
+	if err := validateInput(ctx, input, &resolvedReq); err != nil {
+		return err
 	}
 
 	if openAIIngressSurface(ctx) == adapterresolver.IngressCursor && s.ingress != nil {
@@ -181,20 +181,48 @@ func (s *Server) dispatchResponsesInput(
 		return nil
 	}
 
-	s.renderResponsesInput(ctx, writer, request, req, body, resolvedReq, droppedTools)
+	hctx.Request = request
+	s.renderResponsesInput(ctx, hctx, req, body, resolvedReq, droppedTools, input.Omissions)
 
 	return nil
 }
 
+func validateInput(
+	ctx context.Context,
+	input *adapteropenai.InputProjection,
+	resolved *adapterresolver.ResolvedRequest,
+) error {
+	if resolved.Provider == adapterresolver.ProviderPassthrough {
+		return nil
+	}
+
+	for _, issue := range input.Omissions {
+		if issue.Required || listenerFollowsDocumentedContract(ctx) || len(input.Messages) == 0 {
+			return rejectInput(issue)
+		}
+	}
+
+	return nil
+}
+
+func rejectInput(issue adapteropenai.InputOmission) *adapterError {
+	return adapterErrRejectedParameter(adaptercompat.Rejection{
+		Code:    "invalid_parameter",
+		Param:   issue.Param,
+		Message: issue.Param + ": " + issue.Message,
+	})
+}
+
 func (s *Server) renderResponsesInput(
 	ctx context.Context,
-	writer http.ResponseWriter,
-	request *http.Request,
+	hctx *handlerCtx,
 	req ChatRequest,
 	body []byte,
 	resolvedReq adapterresolver.ResolvedRequest,
 	droppedTools []string,
+	omissions []adapteropenai.InputOmission,
 ) {
+	writer, request := hctx.Writer, hctx.Request
 	reqID := resolvedReq.RequestID
 	responseID := responsesResponseID(reqID)
 	if s.savesResponses(resolvedReq.Responses) {
@@ -208,6 +236,11 @@ func (s *Server) renderResponsesInput(
 		droppedTools,
 		s.cliCapabilitiesFor(resolvedReq.Provider),
 	)
+
+	for _, issue := range omissions {
+		warnings = warnings.WithOmission(issue.Param, issue.Message)
+	}
+
 	s.dispatchResolvedResponsesWithID(
 		writer,
 		request,
@@ -312,7 +345,6 @@ func (s *Server) tryNativeResponses(
 	resolved *adapterresolver.ResolvedRequest,
 	wire []byte,
 	decoded []byte,
-	missingInput bool,
 ) (bool, error) {
 	if s.providerRegistry == nil || hasSavedResponseID(*resolved.Responses) {
 		return false, nil
@@ -338,7 +370,7 @@ func (s *Server) tryNativeResponses(
 
 	header := hctx.Request.Header
 	native, standalone := backend.MatchNativeResponses(header, decoded)
-	if !native || (missingInput && !standalone) {
+	if !native || (len(req.Messages) == 0 && !standalone) {
 		return false, nil
 	}
 
@@ -541,6 +573,7 @@ func responsesSystemMessage(instructions string) ChatMessage {
 		Refusal:          "",
 		Annotations:      nil,
 		ReplayParts:      nil,
+		Agent:            nil,
 	}
 }
 
@@ -559,6 +592,7 @@ func responsesUserMessage(content json.RawMessage) ChatMessage {
 		Refusal:          "",
 		Annotations:      nil,
 		ReplayParts:      nil,
+		Agent:            nil,
 	}
 }
 

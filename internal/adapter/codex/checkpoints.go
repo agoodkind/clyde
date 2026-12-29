@@ -68,7 +68,7 @@ func (p *Provider) restoreCLIItems(
 				continue
 			}
 
-			if len(projected) == 0 || (item.Role == "" && item.CallID == "") {
+			if len(projected) == 0 || !item.projectsMessage() {
 				return nil, invalidCLIInput("cannot match Codex history to projected messages")
 			}
 

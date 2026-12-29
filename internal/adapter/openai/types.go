@@ -280,6 +280,8 @@ type ChatMessage struct {
 	// ReplayParts contains the reply segments resolved by the ingress.
 	// A nil slice lets the provider apply its usual wire translation.
 	ReplayParts []adaptercontent.ReplayPart `json:"-"`
+	// Agent identifies a typed agent delivery independently of the visible text.
+	Agent *AgentDelivery `json:"-"`
 }
 
 // MessageAnnotation is part of Clyde's typed adapter surface.

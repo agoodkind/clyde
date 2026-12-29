@@ -128,6 +128,7 @@ func legacyChatRequest(legacy adapteropenai.CompletionRequest, prompt string) Ch
 			Refusal:          "",
 			Annotations:      nil,
 			ReplayParts:      nil,
+			Agent:            nil,
 		},
 	}
 	chat.Stream = legacy.Stream

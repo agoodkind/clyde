@@ -560,8 +560,12 @@ type ResponsesReasoningPart struct {
 
 // ResponsesInputMessage maps one Responses input item to chat history.
 type ResponsesInputMessage struct {
+	Action           json.RawMessage          `json:"action,omitempty"`
 	Type             string                   `json:"type"`
 	Role             string                   `json:"role"`
+	Author           string                   `json:"author,omitempty"`
+	Recipient        string                   `json:"recipient,omitempty"`
+	Timestamp        json.RawMessage          `json:"timestamp,omitempty"`
 	Content          json.RawMessage          `json:"content"`
 	Summary          []ResponsesReasoningPart `json:"summary"`
 	EncryptedContent string                   `json:"encrypted_content"`
@@ -685,6 +689,13 @@ func summarizeToolSearchOutput(rawTools json.RawMessage) json.RawMessage {
 
 // ToolMessage maps a tool call or result to Chat Completions.
 func (item ResponsesInputMessage) ToolMessage() (ChatMessage, bool, error) {
+	return projectToolMessage(item, nil)
+}
+
+func projectToolMessage(
+	item ResponsesInputMessage,
+	projection *InputProjection,
+) (ChatMessage, bool, error) {
 	var message ChatMessage
 
 	switch item.Type {
@@ -702,7 +713,7 @@ func (item ResponsesInputMessage) ToolMessage() (ChatMessage, bool, error) {
 			},
 		}
 	case "function_call_output", ResponsesInputTypeCustomToolCallOutput:
-		content, err := NormalizeResponsesContent(item.Output)
+		content, err := projection.normalizeContent(item.Output, "output")
 		if err != nil {
 			return message, true, err
 		}

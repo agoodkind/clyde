@@ -2,7 +2,6 @@ package adapter
 
 import (
 	"encoding/json"
-	"errors"
 	"strings"
 
 	adapteropenai "goodkind.io/clyde/internal/adapter/openai"
@@ -12,7 +11,7 @@ import (
 // A streaming upload can supply the messages it has already decoded.
 func projectResponsesRequest(
 	responseRequest adapteropenai.ResponsesRequest,
-	messages []ChatMessage,
+	input *adapteropenai.InputProjection,
 ) (ChatRequest, []string, *adapterError) {
 	if strings.TrimSpace(responseRequest.Model) == "" {
 		return ChatRequest{}, nil, adapterErrInvalidRequest("model is required", nil)
@@ -28,9 +27,13 @@ func projectResponsesRequest(
 		responseRequest.Tools,
 		responseRequest.DiscoveredTools,
 	)
+	if input == nil {
+		input = new(adapteropenai.InputProjection)
+	}
+
 	req := ChatRequest{
 		Model:                responseRequest.Model,
-		Messages:             messages,
+		Messages:             input.Messages,
 		Input:                responseRequest.Input,
 		Stream:               responseRequest.Stream != nil && *responseRequest.Stream,
 		StreamOptions:        nil,
@@ -68,21 +71,16 @@ func projectResponsesRequest(
 		PromptCacheRetention: responsesString(responseRequest.PromptCacheRetention),
 	}
 
-	// The Responses input may be a bare JSON string (a single user turn)
-	// or the array-of-items shape normalizeRequestMessages folds. Handle
-	// the string form here; leave the array form for the shared folder.
 	trimmed := strings.TrimSpace(string(responseRequest.Input))
 	if len(trimmed) > 0 && trimmed[0] == '"' {
 		req.Input = nil
 		req.Messages = []ChatMessage{responsesUserMessage(json.RawMessage(trimmed))}
-	}
-
-	if normErr := normalizeRequestMessages(&req); normErr != nil {
-		if failure, ok := errors.AsType[*adapterError](normErr); ok {
-			return ChatRequest{}, nil, failure
+	} else if len(trimmed) > 0 {
+		if err := input.Read(responseRequest.Input); err != nil {
+			return ChatRequest{}, nil, adapterErrInvalidRequest(err.Error(), err)
 		}
 
-		return ChatRequest{}, nil, adapterErrInvalidRequest(normErr.Error(), normErr)
+		req.Messages = input.Messages
 	}
 
 	if instructions := responsesString(responseRequest.Instructions); strings.TrimSpace(
@@ -91,7 +89,7 @@ func projectResponsesRequest(
 		req.Messages = append([]ChatMessage{responsesSystemMessage(instructions)}, req.Messages...)
 	}
 
-	if len(req.Messages) == 0 {
+	if len(req.Messages) == 0 && len(input.Omissions) == 0 {
 		return ChatRequest{}, nil, adapterErrInvalidRequest(
 			errResponsesProjectionInputRequired.Error(),
 			errResponsesProjectionInputRequired,

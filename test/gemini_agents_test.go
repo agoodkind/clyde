@@ -41,6 +41,15 @@ func agentListener(t *testing.T) net.Listener {
 
 func agentAdapter(t *testing.T, requests chan<- antigravity.CodeAssistRequest) []string {
 	t.Helper()
+	return scriptedAgentAdapter(t, requests, nil)
+}
+
+func scriptedAgentAdapter(
+	t *testing.T,
+	requests chan<- antigravity.CodeAssistRequest,
+	replies <-chan string,
+) []string {
+	t.Helper()
 	store, err := capture.Open(t.Context(), capture.Config{Dir: t.TempDir()}, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -90,9 +99,19 @@ func agentAdapter(t *testing.T, requests chan<- antigravity.CodeAssistRequest) [
 			default:
 				t.Error("unexpected additional generation")
 			}
+			part := `{"text":"ok"}`
+			if replies != nil {
+				select {
+				case part = <-replies:
+				default:
+					t.Error("missing scripted Gemini reply")
+					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
+			}
 			_, _ = io.WriteString(
 				w,
-				"data: "+`{"response":{"candidates":[{"content":{"parts":[{"text":"ok"}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":10,"cachedContentTokenCount":2,"candidatesTokenCount":3,"thoughtsTokenCount":1,"totalTokenCount":14}}}`+"\n\n",
+				"data: "+`{"response":{"candidates":[{"content":{"parts":[`+part+`]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":10,"cachedContentTokenCount":2,"candidatesTokenCount":3,"thoughtsTokenCount":1,"totalTokenCount":14}}}`+"\n\n",
 			)
 		}),
 	)
@@ -161,6 +180,55 @@ func agentAdapter(t *testing.T, requests chan<- antigravity.CodeAssistRequest) [
 	return []string{generic.Addr().String(), cursor.Addr().String()}
 }
 
+type agentClient struct {
+	listener string
+	requests <-chan antigravity.CodeAssistRequest
+	tools    string
+}
+
+func (a agentClient) send(t *testing.T, thread, parent, input string) antigravity.CodeAssistRequest {
+	t.Helper()
+	body := `{"model":"gemini-fixture","input":` + input + a.tools + `}`
+	r, err := http.NewRequestWithContext(
+		t.Context(),
+		http.MethodPost,
+		"http://"+a.listener+"/v1/responses",
+		strings.NewReader(body),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.Header.Set("Content-Type", "application/json")
+	r.Header.Set("Thread-Id", thread)
+	r.Header.Set("Session-Id", "root")
+	if parent != "" {
+		r.Header.Set("X-Openai-Subagent", "collab_spawn")
+		r.Header.Set("X-Codex-Parent-Thread-Id", parent)
+	}
+	rec, err := http.DefaultClient.Do(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rec.Body.Close()
+	data, err := io.ReadAll(rec.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rec.StatusCode != http.StatusOK {
+		t.Fatalf("status %d: %s", rec.StatusCode, data)
+	}
+	var got antigravity.CodeAssistRequest
+	select {
+	case got = <-a.requests:
+	default:
+		t.Fatal("missing generation")
+	}
+	if got.Labels == nil {
+		t.Fatal("generation omitted conversation labels")
+	}
+	return got
+}
+
 func TestResponsesAgentConversations(t *testing.T) {
 	requests := make(chan antigravity.CodeAssistRequest, 1)
 	const first = "01941234-0000-7000-8000-000000000001"
@@ -177,44 +245,10 @@ func TestResponsesAgentConversations(t *testing.T) {
 		t.Run(
 			listener,
 			func(t *testing.T) {
+				client := agentClient{listener: listener, requests: requests}
 				send := func(thread, parent, input string) antigravity.CodeAssistRequest {
 					t.Helper()
-					body := `{"model":"gemini-fixture","input":` + input + `}`
-					r, err := http.NewRequestWithContext(
-						t.Context(),
-						http.MethodPost,
-						"http://"+listener+"/v1/responses",
-						strings.NewReader(body),
-					)
-					if err != nil {
-						t.Fatal(err)
-					}
-					r.Header.Set("Content-Type", "application/json")
-					r.Header.Set("Thread-Id", thread)
-					r.Header.Set("Session-Id", "root")
-					if parent != "" {
-						r.Header.Set("X-Openai-Subagent", "collab_spawn")
-						r.Header.Set("X-Codex-Parent-Thread-Id", parent)
-					}
-					rec, err := http.DefaultClient.Do(r)
-					if err != nil {
-						t.Fatal(err)
-					}
-					defer rec.Body.Close()
-					if rec.StatusCode != http.StatusOK {
-						data, _ := io.ReadAll(rec.Body)
-						t.Fatalf("status %d: %s", rec.StatusCode, data)
-					}
-					var got antigravity.CodeAssistRequest
-					select {
-					case got = <-requests:
-					default:
-						t.Fatal("missing generation")
-					}
-					if got.Labels == nil {
-						t.Fatal("generation omitted conversation labels")
-					}
-					return got
+					return client.send(t, thread, parent, input)
 				}
 				root := send("root", "", history)
 				child := send(first, "root", prompt)

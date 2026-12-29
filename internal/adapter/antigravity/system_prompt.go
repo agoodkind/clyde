@@ -4,6 +4,7 @@ import (
 	"strings"
 
 	"goodkind.io/clyde/internal/adapter/ingresscontract"
+	"goodkind.io/clyde/internal/adapter/openai"
 )
 
 const (
@@ -84,8 +85,9 @@ func isSystemMessageContent(entry content) bool {
 }
 
 type reportPosition struct {
-	index  int
-	report ingresscontract.AgentNotification
+	index    int
+	report   ingresscontract.AgentNotification
+	delivery *openai.AgentDelivery
 }
 
 // Record the destination after grouping parallel calls and their results.
@@ -93,11 +95,33 @@ func (body *GenerateContentRequest) appendAgentMessage(report ingresscontract.Ag
 	if report.Status == ingresscontract.AgentCompleted && report.Message != "" {
 		body.reports = append(
 			body.reports,
-			reportPosition{index: len(body.Contents), report: report},
+			reportPosition{index: len(body.Contents), report: report, delivery: nil},
 		)
 	}
 
 	body.Contents = append(body.Contents, agentMessage(report))
+}
+
+func (body *GenerateContentRequest) appendDelivery(delivery *openai.AgentDelivery) {
+	var position reportPosition
+	position.index = len(body.Contents)
+	position.delivery = delivery
+	body.reports = append(body.reports, position)
+	body.Contents = append(body.Contents, deliveryContent(delivery, delivery.Author))
+}
+
+func deliveryContent(delivery *openai.AgentDelivery, sender string) content {
+	message := "[Message]"
+	if delivery.Timestamp != "" {
+		message += " timestamp=" + delivery.Timestamp
+	}
+
+	message += " sender=" + sender + " priority=MESSAGE_PRIORITY_HIGH content=" + delivery.Payload
+
+	return content{
+		Role:  roleUser,
+		Parts: []part{textPart(systemMessageHeader + message + systemMessageFooter)},
+	}
 }
 
 // Keep the report in chronological order without changing a tool's output.
