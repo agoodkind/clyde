@@ -13,6 +13,7 @@ import (
 // RecordStreamedJSON records a decoded upload.
 //
 // When body redaction applies, scan beyond the stored prefix for credentials.
+// The upload must start at its first byte.
 //
 // Capture layout:
 //   - Request: original or redacted JSON up to the storage limit.
@@ -20,15 +21,9 @@ import (
 func (s *Store) RecordStreamedJSON(
 	corr correlation.Context,
 	exchange Exchange,
-	file io.ReadSeeker,
+	upload io.Reader,
 	raw bool,
 ) {
-	if _, err := file.Seek(0, io.SeekStart); err != nil {
-		slog.Warn("capture.request_rewind_failed", "request_id", corr.RequestID, "err", err)
-
-		return
-	}
-
 	headers := exchange.RequestHeaders.Clone()
 	headers.Del("Content-Encoding")
 	headers.Del("Content-Length")
@@ -36,7 +31,7 @@ func (s *Store) RecordStreamedJSON(
 	prefix := NewCappedBuffer(s.cfg.MaxBodyBytes)
 	var scan captureScan
 	if s.cfg.RedactionDisabled {
-		if _, err := io.Copy(prefix, file); err != nil {
+		if _, err := io.Copy(prefix, upload); err != nil {
 			slog.Warn("capture.request_read_failed", "request_id", corr.RequestID, "err", err)
 
 			return
@@ -44,7 +39,7 @@ func (s *Store) RecordStreamedJSON(
 
 		exchange.RequestBody = prefix.Bytes()
 	} else {
-		scan = scanJSONCapture(io.TeeReader(file, prefix), headers)
+		scan = scanJSONCapture(io.TeeReader(upload, prefix), headers)
 		exchange.RequestBody = scan.body(prefix, headers, raw)
 	}
 

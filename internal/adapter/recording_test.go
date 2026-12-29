@@ -3,11 +3,9 @@ package adapter
 import (
 	"bytes"
 	"context"
-	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"strings"
 	"testing"
 
@@ -18,11 +16,14 @@ func TestStreamedCapture(t *testing.T) {
 	const payload = `{"input":[{"content":"sample-value"},{"metadata":{"api_key":{"list":["sample-value"]}}}]}`
 
 	for _, mode := range []struct {
-		name string
-		raw  bool
+		name  string
+		raw   bool
+		limit int
 	}{
-		{"redacted", false},
-		{"raw", true},
+		{"redacted", false, uploadMemoryBytes},
+		{"raw", true, uploadMemoryBytes},
+		{"redacted file", false, 10},
+		{"raw file", true, 10},
 	} {
 		t.Run(
 			mode.name,
@@ -45,14 +46,8 @@ func TestStreamedCapture(t *testing.T) {
 				req.Header.Set("Content-Encoding", "zstd")
 				req.Header.Set("Content-Type", "application/json")
 				handler := &handlerCtx{Request: req, Writer: httptest.NewRecorder()}
-				stream, err := server.beginStreamedCapture(t.Context(), handler)
-				if err != nil {
-					t.Fatal(err)
-				}
-
-				if _, err = os.Stat(stream.Name()); !errors.Is(err, os.ErrNotExist) {
-					t.Fatalf("expected unlinked capture: %v", err)
-				}
+				stream := server.beginStreamedCapture(handler)
+				stream.limit = mode.limit
 
 				if _, err = stream.Write([]byte(payload)); err != nil {
 					t.Fatal(err)
@@ -66,8 +61,8 @@ func TestStreamedCapture(t *testing.T) {
 
 				stream.finish(t.Context(), handler, clock.Now(), nil)
 
-				if _, err = stream.Stat(); !errors.Is(err, os.ErrClosed) {
-					t.Fatalf("expected closed capture: %v", err)
+				if inFile := stream.file != nil; inFile != (mode.limit < len(payload)) {
+					t.Fatalf("capture in a file = %t", inFile)
 				}
 
 				if err = store.Close(context.Background(), "test"); err != nil {

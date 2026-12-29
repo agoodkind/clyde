@@ -59,10 +59,7 @@ func (s *Server) handleResponses(ctx context.Context, hctx *handlerCtx) (err err
 
 	if model != "" {
 		upload.wire = nil
-		recorder, captureErr := s.beginStreamedCapture(ctx, hctx)
-		if captureErr != nil {
-			return adapterErrInternal("prepare request capture", captureErr)
-		}
+		recorder := s.beginStreamedCapture(hctx)
 
 		var source io.Reader = upload
 		if recorder != nil {
