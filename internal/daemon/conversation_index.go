@@ -15,6 +15,7 @@ import (
 	codexparser "goodkind.io/clyde/internal/providers/codex/parser"
 	copilotparser "goodkind.io/clyde/internal/providers/copilot/parser"
 	cursorparser "goodkind.io/clyde/internal/providers/cursor/parser"
+	cursorstore "goodkind.io/clyde/internal/providers/cursor/store"
 	geminiparser "goodkind.io/clyde/internal/providers/gemini/parser"
 	zedparser "goodkind.io/clyde/internal/providers/zed/parser"
 )
@@ -48,6 +49,7 @@ func startConversationIndex(
 		interval = cfg.Conversation.Semantic.IndexRefreshPeriod()
 	}
 
+	cursorstore.KeepStocks(cursorstore.StockFilePath(config.GlobalCacheDir()))
 	startConversationIndexWorker(
 		ctx,
 		log,
