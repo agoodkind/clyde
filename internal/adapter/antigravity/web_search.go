@@ -222,6 +222,10 @@ func (p *Provider) readPreparedGenerationWithWebSearch(
 		}
 
 		interceptor := newWebSearchTurnInterceptor(writer, syntheticToolName)
+		if tracked := p.trackDeliveries(ctx, &currentEnvelope, writer); tracked != nil {
+			interceptor.downstream = tracked
+		}
+
 		var streamWriter provider.EventWriter = interceptor
 		if toolMapper.active() {
 			streamWriter = toolMapper.newEventWriter(interceptor)

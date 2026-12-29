@@ -112,7 +112,7 @@ func (history *savedHistory) add(raw json.RawMessage) error {
 	if item.Type != openai.ResponsesInputTypeReasoning {
 		history.portable++
 		history.items = append(history.items, raw)
-		if item.Role != "" || item.CallID != "" {
+		if item.projectsMessage() {
 			history.position++
 		}
 
@@ -136,6 +136,19 @@ func (history *savedHistory) add(raw json.RawMessage) error {
 	history.items = append(history.items, raw)
 
 	return nil
+}
+
+// Agent messages and searches count even without a role or call ID.
+func (item *savedItem) projectsMessage() bool {
+	switch item.Type {
+	case openai.ResponsesInputTypeAdditionalTools:
+		return false
+	case openai.ResponsesInputTypeAgentMessage, "web_search_call", "function_call_output",
+		openai.ResponsesInputTypeCustomToolCallOutput:
+		return true
+	default:
+		return item.Role != "" || item.CallID != ""
+	}
 }
 
 func (item *savedItem) replayParts() []render.SyntheticPart {

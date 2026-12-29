@@ -157,6 +157,18 @@ Behaviors that extend or narrow the standard OpenAI contract on a generic OpenAI
 | Optional no-op hints | Accepts `prompt_cache_key`, `prompt_cache_options`, `prompt_cache_retention`, `safety_identifier`, `prediction`, `user`, `metadata`, `client_metadata`, and `request_country` without changing output. |
 | Usage notices | Usage notice text insertion is outside this contract. |
 
+## Responses input history
+
+Clyde marks plaintext collaboration calls with an empty `encrypted_function_args` array. Codex then sends the assignment as readable text. When Clyde translates an `agent_message`, it preserves the sender, recipient, and text in conversation order. Both listeners reject unreadable assignments before calling the provider.
+
+For Gemini, Clyde formats these deliveries as high-priority internal messages. It includes the UTC timestamp only when Codex supplies one. Other providers receive attributed user messages.
+
+Clyde records the parent call before Codex can start the child. It uses the child request to associate the task path with a conversation in the current account, project, and root conversation. Gemini receives a source reference only when the delivery matches one recorded call or reply. Clyde preserves failure notices even when the child did not produce a reply.
+
+Clyde records earlier web searches as assistant actions without starting another search. It adds tool definitions to the catalog separately from conversation messages. Providers retain their existing rules for private reasoning and compaction checkpoints.
+
+When Clyde cannot translate an input item or content part, the OpenAI listener returns HTTP 400 and identifies its position. Cursor reports a compatibility warning and keeps supported content. Both listeners require usable input. Native forwarding preserves the original items.
+
 ## Streaming Responses input
 
 Clyde reads the input array one item at a time when the first field specifies

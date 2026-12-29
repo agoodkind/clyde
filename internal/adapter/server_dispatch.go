@@ -759,9 +759,16 @@ func normalizeRequestMessages(req *ChatRequest) error {
 		return nil
 	}
 
-	if _, err := parseMessagesFromInput(req); err != nil {
+	var input adapteropenai.InputProjection
+	if err := input.Read(req.Input); err != nil {
 		return adapterErrInvalidRequest(err.Error(), err)
 	}
+
+	if len(input.Omissions) > 0 {
+		return rejectInput(input.Omissions[0])
+	}
+
+	req.Messages = input.Messages
 
 	return nil
 }
@@ -803,114 +810,6 @@ func chatToolNames(req ChatRequest) []string {
 	}
 
 	return toolNames
-}
-
-func parseMessagesFromInput(req *ChatRequest) (int, error) {
-	var inputItems []adapteropenai.ResponsesInputMessage
-	if err := json.Unmarshal(req.Input, &inputItems); err != nil {
-		slog.Warn(
-			"adapter.server_dispatch.input_payload_invalid",
-			"concern",
-			"adapter.chat.dispatch",
-			"err",
-			err,
-		)
-
-		return 0, fmt.Errorf("invalid input payload: %w", err)
-	}
-
-	if len(inputItems) == 0 {
-		return 0, nil
-	}
-
-	messages := make([]ChatMessage, 0, len(inputItems))
-	for _, item := range inputItems {
-		var err error
-		messages, err = appendInputMessage(messages, item)
-		if err != nil {
-			return 0, err
-		}
-	}
-
-	if len(messages) != 0 {
-		req.Messages = messages
-	}
-
-	return len(messages), nil
-}
-
-func appendInputMessage(
-	messages []ChatMessage,
-	item adapteropenai.ResponsesInputMessage,
-) ([]ChatMessage, error) {
-	if item.Type == adapteropenai.ResponsesInputTypeAdditionalTools {
-		return messages, nil
-	}
-
-	if message, ok, err := item.ToolMessage(); ok {
-		if err != nil {
-			slog.Warn(
-				"adapter.server_dispatch.tool_output_invalid",
-				"concern",
-				"adapter.chat.dispatch",
-				"item_type",
-				item.Type,
-				"err",
-				err,
-			)
-
-			return nil, fmt.Errorf("normalize tool output: %w", err)
-		}
-
-		messages = append(messages, message)
-
-		return messages, nil
-	}
-
-	if message, ok := item.ReasoningMessage(); ok {
-		messages = append(messages, message)
-
-		return messages, nil
-	}
-
-	role := strings.TrimSpace(item.Role)
-	if role == "" {
-		return messages, nil
-	}
-
-	content, err := adapteropenai.NormalizeResponsesContent(item.Content)
-	if err != nil {
-		slog.Warn(
-			"adapter.server_dispatch.input_content_invalid",
-			"concern",
-			"adapter.chat.dispatch",
-			"role",
-			role,
-			"err",
-			err,
-		)
-
-		return nil, fmt.Errorf("normalize input content: %w", err)
-	}
-
-	messages = append(
-		messages,
-		ChatMessage{
-			Role:             role,
-			Content:          content,
-			Name:             "",
-			ToolCalls:        nil,
-			FunctionCall:     nil,
-			ToolCallID:       "",
-			Reasoning:        "",
-			ReasoningContent: "",
-			Refusal:          "",
-			Annotations:      nil,
-			ReplayParts:      nil,
-		},
-	)
-
-	return messages, nil
 }
 
 func forceStreamUsageOptIn(req *ChatRequest) {

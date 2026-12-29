@@ -297,13 +297,34 @@ type responsesReasoningItemWire struct {
 // responsesFunctionCallItemWire is the exact JSON shape of a
 // function_call output item.
 type responsesFunctionCallItemWire struct {
-	Namespace string                    `json:"namespace,omitempty"`
-	Type      string                    `json:"type"`
-	ID        string                    `json:"id"`
-	CallID    string                    `json:"call_id"`
-	Name      string                    `json:"name"`
-	Arguments string                    `json:"arguments"`
-	Status    ResponsesOutputItemStatus `json:"status"`
+	Namespace             string                    `json:"namespace,omitempty"`
+	Type                  string                    `json:"type"`
+	ID                    string                    `json:"id"`
+	CallID                string                    `json:"call_id"`
+	Name                  string                    `json:"name"`
+	Arguments             string                    `json:"arguments"`
+	Status                ResponsesOutputItemStatus `json:"status"`
+	EncryptedFunctionArgs []string                  `json:"encrypted_function_args,omitzero"`
+}
+
+type collaborationTool string
+
+const (
+	spawnAgent   collaborationTool = "spawn_agent"
+	sendMessage  collaborationTool = "send_message"
+	followupTask collaborationTool = "followup_task"
+)
+
+// Codex needs an explicit empty list to identify plaintext messages.
+func encryptedFunctionArgs(namespace, name string) []string {
+	if namespace == "collaboration" {
+		switch collaborationTool(name) {
+		case spawnAgent, sendMessage, followupTask:
+			return []string{}
+		}
+	}
+
+	return nil
 }
 
 // responsesCustomToolCallItemWire is the exact JSON shape of a
@@ -517,13 +538,14 @@ func (i ResponsesOutputItem) MarshalJSON() ([]byte, error) {
 		return marshalResponsesItemWire(
 			i.Type,
 			responsesFunctionCallItemWire{
-				Type:      string(responsesItemFunctionCall),
-				ID:        i.ID,
-				CallID:    i.CallID,
-				Name:      i.Name,
-				Namespace: i.Namespace,
-				Arguments: i.Arguments,
-				Status:    i.Status,
+				Type:                  string(responsesItemFunctionCall),
+				ID:                    i.ID,
+				CallID:                i.CallID,
+				Name:                  i.Name,
+				Namespace:             i.Namespace,
+				Arguments:             i.Arguments,
+				Status:                i.Status,
+				EncryptedFunctionArgs: encryptedFunctionArgs(i.Namespace, i.Name),
 			},
 		)
 	case responsesItemCustomToolCall:

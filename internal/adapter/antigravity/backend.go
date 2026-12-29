@@ -436,8 +436,12 @@ func (p *Provider) readPreparedGeneration(
 	}
 
 	streamWriter := writer
+	if tracked := p.trackDeliveries(ctx, &envelope, writer); tracked != nil {
+		streamWriter = tracked
+	}
+
 	if toolMapper.active() && writer != nil {
-		streamWriter = toolMapper.newEventWriter(writer)
+		streamWriter = toolMapper.newEventWriter(streamWriter)
 	}
 
 	streamResult, err := p.executeStream(ctx, prepared, streamWriter, turn)

@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 
+	"goodkind.io/clyde/internal/adapter/openai"
 	"goodkind.io/clyde/internal/adapter/replay"
 )
 
@@ -46,13 +47,7 @@ func (p *Provider) childReplyRecorder(
 		return nil
 	}
 
-	source := replySource{
-		profile: string(p.loginProfile(ctx)),
-		project: envelope.Project,
-		root:    labels.RootCascadeID,
-		parent:  labels.ParentCascadeID,
-		child:   labels.CascadeID,
-	}
+	source := p.generationSource(ctx, &envelope)
 	step := labels.LastStepIndex
 
 	return func(ctx context.Context, text string) {
@@ -60,40 +55,35 @@ func (p *Provider) childReplyRecorder(
 			return
 		}
 
-		digest := replay.TextFingerprint(text)
-		record := replay.Record{
-			Reference:     replay.Reference{ConversationID: source.scope(text), ReplyID: step},
-			Provider:      p.ID().String(),
-			Digest:        digest,
-			VisibleDigest: digest,
-			ToolDigest:    "",
-			Blocks:        nil,
-		}
-		if err := p.replies.Save(ctx, record); err != nil {
-			slog.WarnContext(ctx, "adapter.antigravity.report_save_failed", "err", err)
-		}
+		p.rememberSource(ctx, source.scope(text), step)
 	}
 }
 
 func (p *Provider) linkAgentReports(ctx context.Context, envelope *CodeAssistEnvelope) {
 	labels := envelope.Request.Labels
 	reports := envelope.Request.reports
-	if p.replies.Path == "" || labels == nil || len(reports) == 0 {
+	if labels == nil || len(reports) == 0 {
 		return
 	}
 
-	source := replySource{
-		profile: string(p.loginProfile(ctx)),
-		project: envelope.Project,
-		root:    labels.RootCascadeID,
-		parent:  labels.CascadeID,
-		child:   "",
-	}
+	source := p.generationSource(ctx, envelope)
+	author := source.author(reports)
+	senders := p.deliverySenders(ctx, source, reports, author)
 
 	scopes := make([]string, len(reports))
-	for i, entry := range reports {
-		source.child = cliUUID(entry.report.SourceConversation)
-		scopes[i] = source.scope(entry.report.Message)
+	for position, entry := range reports {
+		if entry.delivery != nil && senders[position] != "" {
+			envelope.Request.Contents[entry.index] = deliveryContent(
+				entry.delivery,
+				senders[position],
+			)
+		}
+
+		scopes[position] = source.originScope(entry, senders[position], author)
+	}
+
+	if p.replies.Path == "" {
+		return
 	}
 
 	steps, err := p.replies.UniqueReplyIDs(ctx, scopes)
@@ -105,21 +95,97 @@ func (p *Provider) linkAgentReports(ctx context.Context, envelope *CodeAssistEnv
 
 	edges := make([]string, 0, len(steps))
 
-	for i, entry := range reports {
-		step, found := steps[scopes[i]]
-		if !found || entry.report.SourceConversation == "" {
+	for position, entry := range reports {
+		step, found := steps[scopes[position]]
+		if !found || senders[position] == "" || scopes[position] == "" {
 			continue
 		}
 
-		index, err := strconv.ParseUint(step, 10, 31)
+		number, _, _ := strings.Cut(step, ":")
+		index, err := strconv.ParseUint(number, 10, 31)
 		if err != nil {
 			continue
 		}
 
 		// Code Assist records destination=sender@source-step|root.
-		child := cliUUID(entry.report.SourceConversation)
-		edges = append(edges, fmt.Sprintf("%d=%s@%d|%s", entry.index, child, index, source.root))
+		edges = append(
+			edges,
+			fmt.Sprintf("%d=%s@%d|%s", entry.index, senders[position], index, source.root),
+		)
 	}
 
 	labels.InboundEdges = strings.Join(edges, ",")
+}
+
+func (source replySource) originScope(entry reportPosition, sender, recipient string) string {
+	if sender == "" {
+		return ""
+	}
+
+	message := entry.report.Message
+	if delivery := entry.delivery; delivery != nil {
+		if delivery.Recipient != recipient {
+			return ""
+		}
+
+		if delivery.Kind != openai.FinalAnswer {
+			return source.delivery(sender, delivery)
+		}
+
+		message = delivery.Payload
+	}
+
+	source.parent = source.child
+	source.child = sender
+
+	return source.scope(message)
+}
+
+func (p *Provider) deliverySenders(
+	ctx context.Context,
+	source replySource,
+	reports []reportPosition,
+	author string,
+) []string {
+	if p.replies.Path != "" && author != "" && source.parent != "" {
+		p.rememberSource(ctx, source.address(author), source.child)
+	}
+
+	senders := make([]string, len(reports))
+	var scopes []string
+
+	for position, entry := range reports {
+		delivery := entry.delivery
+		switch {
+		case delivery == nil:
+			if entry.report.SourceConversation != "" {
+				senders[position] = cliUUID(entry.report.SourceConversation)
+			}
+		case delivery.Author == rootAgentPath:
+			senders[position] = source.root
+		case delivery.Recipient == author && directChild(delivery.Author, author):
+			senders[position] = source.parent
+		default:
+			scopes = append(scopes, source.address(delivery.Author))
+		}
+	}
+
+	if len(scopes) == 0 || p.replies.Path == "" {
+		return senders
+	}
+
+	addresses, err := p.replies.UniqueReplyIDs(ctx, scopes)
+	if err != nil {
+		slog.WarnContext(ctx, "adapter.antigravity.sender_lookup_failed", "err", err)
+
+		return senders
+	}
+
+	for position, entry := range reports {
+		if senders[position] == "" && entry.delivery != nil {
+			senders[position] = addresses[source.address(entry.delivery.Author)]
+		}
+	}
+
+	return senders
 }

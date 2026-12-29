@@ -14,6 +14,8 @@ var errInvalidInputContentType = errors.New("invalid input content type")
 type responsesInputContentPart struct {
 	FileInput
 
+	Refusal string `json:"refusal,omitempty"`
+
 	Audio    *AudioInputRef  `json:"input_audio,omitempty"`
 	Type     string          `json:"type"`
 	Text     string          `json:"text,omitempty"`
@@ -56,6 +58,13 @@ const (
 //	[{"type":"input_image","image_url":"data:image/png;base64,AQ=="}]
 //	-> [{"type":"image_url","image_url":{"url":"data:image/png;base64,AQ=="}}]
 func NormalizeResponsesContent(raw json.RawMessage) (json.RawMessage, error) {
+	return (*InputProjection)(nil).normalizeContent(raw, "content")
+}
+
+func (p *InputProjection) normalizeContent(
+	raw json.RawMessage,
+	field string,
+) (json.RawMessage, error) {
 	trimmed := bytes.TrimSpace(raw)
 	if len(trimmed) == 0 || string(trimmed) == string(responsesPresenceTokenNull) {
 		return json.RawMessage(`""`), nil
@@ -80,22 +89,25 @@ func NormalizeResponsesContent(raw json.RawMessage) (json.RawMessage, error) {
 			return nil, fmt.Errorf("invalid input content: %w", err)
 		}
 
-		return normalizeResponsesContentParts([]responsesInputContentPart{part})
+		return p.normalizeResponsesContentParts(field, []responsesInputContentPart{part})
 	case '[':
 		var parts []responsesInputContentPart
 		if err := json.Unmarshal(trimmed, &parts); err != nil {
 			return nil, fmt.Errorf("invalid input content: %w", err)
 		}
 
-		return normalizeResponsesContentParts(parts)
+		return p.normalizeResponsesContentParts(field, parts)
 	default:
 		return nil, errInvalidInputContentType
 	}
 }
 
-func normalizeResponsesContentParts(parts []responsesInputContentPart) (json.RawMessage, error) {
+func (p *InputProjection) normalizeResponsesContentParts(
+	field string,
+	parts []responsesInputContentPart,
+) (json.RawMessage, error) {
 	out := make([]openAIChatContentPart, 0, len(parts))
-	for _, part := range parts {
+	for index, part := range parts {
 		switch responsesInputPartType(part.Type) {
 		case responsesInputPartFile, responsesInputPartType(openAIChatContentPartInputAudio):
 			file := &part.FileInput
@@ -116,16 +128,11 @@ func normalizeResponsesContentParts(parts []responsesInputContentPart) (json.Raw
 					File:     file,
 				},
 			)
-		case responsesInputPartText, responsesInputPartInputText, responsesInputPartOutputText:
-			out = append(
-				out,
-				openAIChatContentPart{
-					Type:     string(openAIChatContentPartText),
-					Text:     part.Text,
-					ImageURL: nil,
-					File:     nil,
-				},
-			)
+		case responsesInputPartText,
+			responsesInputPartInputText,
+			responsesInputPartOutputText,
+			responsesInputPartType(responsesContentPartRefusal):
+			out = append(out, part.chatText())
 		case responsesInputPartImageURL, responsesInputPartInputImage:
 			if part.FileID != "" {
 				imageURL := bytes.TrimSpace(part.ImageURL)
@@ -160,6 +167,12 @@ func normalizeResponsesContentParts(parts []responsesInputContentPart) (json.Raw
 					File:     nil,
 				},
 			)
+		default:
+			if p == nil {
+				return nil, fmt.Errorf("%w at %s[%d]", errInvalidInputContentType, field, index)
+			}
+
+			p.unsupported(fmt.Sprintf(".%s[%d]", field, index), part.Type)
 		}
 	}
 
@@ -181,6 +194,17 @@ func normalizeResponsesContentParts(parts []responsesInputContentPart) (json.Raw
 	}
 
 	return buf, nil
+}
+
+func (part responsesInputContentPart) chatText() openAIChatContentPart {
+	var text openAIChatContentPart
+	text.Type = string(openAIChatContentPartText)
+	text.Text = part.Text
+	if part.Type == string(responsesContentPartRefusal) {
+		text.Text = part.Refusal
+	}
+
+	return text
 }
 
 func normalizeResponsesInputImageURL(raw json.RawMessage) (json.RawMessage, bool) {

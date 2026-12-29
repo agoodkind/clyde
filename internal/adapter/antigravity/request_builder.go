@@ -106,9 +106,8 @@ func buildGenerateContent(
 	messages := request.OpenAI.Messages
 
 	for index, message := range messages {
-		if report, ok := request.Agents.Notifications[index]; ok {
+		if result.appendAgentHistory(&request, index) {
 			batch.base = ""
-			result.appendAgentMessage(report)
 
 			continue
 		}
@@ -181,6 +180,24 @@ func buildGenerateContent(
 	result.GenerationConfig = options
 
 	return result, syntheticWebSearch, nil
+}
+
+func (body *GenerateContentRequest) appendAgentHistory(
+	request *resolver.ResolvedRequest,
+	index int,
+) bool {
+	if delivery := request.OpenAI.Messages[index].Agent; delivery != nil {
+		body.appendDelivery(delivery)
+
+		return true
+	}
+
+	report, ok := request.Agents.Notifications[index]
+	if ok {
+		body.appendAgentMessage(report)
+	}
+
+	return ok
 }
 
 func (body *GenerateContentRequest) setSystemInstruction(system content, parallelTools *bool) {

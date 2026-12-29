@@ -186,6 +186,21 @@ func (s WarningSet) Empty() bool {
 	return len(s.warnings) == 0
 }
 
+// WithOmission reports one unsupported field within the existing header limits.
+func (s WarningSet) WithOmission(param, message string) WarningSet {
+	return newWarningSet(
+		append(
+			s.warnings,
+			CompatibilityWarning{
+				Code:        warningCodeOmitted,
+				Param:       param,
+				Disposition: dispositionLabelOmitted,
+				Message:     message,
+			},
+		),
+	)
+}
+
 // Slice returns the warnings in canonical request-field order, deduped and
 // capped. The returned slice is owned by the set; callers must not mutate it.
 func (s WarningSet) Slice() []CompatibilityWarning {
