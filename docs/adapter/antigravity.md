@@ -72,6 +72,12 @@ Setting `redirect_uri` under `[adapter.antigravity]` overrides that callback
 URL. Passing `--no-browser` prints the consent URL and reads a pasted redirect
 URL or authorization code from standard input.
 
+If Google requires account verification, Clyde opens the verification link
+and waits for Enter. With `--no-browser`, Clyde prints the link without
+opening it. Complete verification in the browser, then press Enter in the
+terminal. If the link expires, press Enter to request a new one. Clyde
+checks the account again before saving the profile.
+
 Clyde reads one OAuth client ID source and one OAuth client secret source
 from `[adapter.antigravity]`.
 

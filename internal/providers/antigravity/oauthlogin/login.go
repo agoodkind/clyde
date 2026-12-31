@@ -76,7 +76,25 @@ func Run(ctx context.Context, options LoginOptions) (LoginResult, error) {
 		return LoginResult{}, err
 	}
 
-	code, redirectURI, err := obtainAuthorizationCode(ctx, resolved, state, challenge)
+	var code, redirectURI string
+	if resolved.NoBrowser {
+		code, redirectURI, err = obtainManualCode(ctx, resolved, state, challenge)
+	} else {
+		callback, bindErr := startCallbackServer(
+			ctx,
+			resolved.ConfiguredRedirectURI,
+			resolved.CallbackPort,
+			state,
+		)
+		if bindErr != nil {
+			return LoginResult{}, bindErr
+		}
+		defer callback.close(ctx)
+
+		redirectURI = callback.redirectURI
+		code, err = callback.obtainCode(ctx, resolved, state, challenge)
+	}
+
 	if err != nil {
 		return LoginResult{}, err
 	}
@@ -108,7 +126,7 @@ func Run(ctx context.Context, options LoginOptions) (LoginResult, error) {
 
 	projectID := ""
 	if resolved.ResolveProject != nil {
-		projectID, err = resolved.ResolveProject(ctx, token.AccessToken)
+		projectID, err = resolved.resolveVerifiedProject(ctx, token.AccessToken)
 		if err != nil {
 			return LoginResult{}, err
 		}
@@ -164,6 +182,10 @@ func normalizeLoginOptions(options LoginOptions) (LoginOptions, error) {
 		options.HTTPClient = http.DefaultClient
 	}
 
+	if options.In != nil {
+		options.In = bufio.NewReader(options.In)
+	}
+
 	if options.Out == nil {
 		options.Out = io.Discard
 	}
@@ -179,36 +201,12 @@ func normalizeLoginOptions(options LoginOptions) (LoginOptions, error) {
 	return options, nil
 }
 
-func obtainAuthorizationCode(
+func (callback *callbackServer) obtainCode(
 	ctx context.Context,
 	options LoginOptions,
 	state string,
 	challenge string,
-) (string, string, error) {
-	if options.NoBrowser {
-		return obtainManualCode(ctx, options, state, challenge)
-	}
-
-	return obtainLoopbackCode(ctx, options, state, challenge)
-}
-
-func obtainLoopbackCode(
-	ctx context.Context,
-	options LoginOptions,
-	state string,
-	challenge string,
-) (string, string, error) {
-	callback, err := startCallbackServer(
-		ctx,
-		options.ConfiguredRedirectURI,
-		options.CallbackPort,
-		state,
-	)
-	if err != nil {
-		return "", "", err
-	}
-	defer callback.close(ctx)
-
+) (string, error) {
 	authURL, err := BuildAuthorizationURL(
 		options.AuthEndpoint,
 		options.ClientID,
@@ -218,7 +216,7 @@ func obtainLoopbackCode(
 		options.Scopes,
 	)
 	if err != nil {
-		return "", "", err
+		return "", err
 	}
 
 	_, _ = fmt.Fprintf(
@@ -226,23 +224,12 @@ func obtainLoopbackCode(
 		"Open this URL in a browser if it does not open automatically:\n%s\n",
 		authURL,
 	)
-	if err := options.OpenBrowser(ctx, authURL); err != nil {
-		slog.WarnContext(
-			ctx,
-			"antigravity.oauth_login.browser_launch_failed",
-			"concern",
-			"adapter.providers.antigravity.oauth",
-		)
-	}
+	options.launchBrowser(ctx, authURL)
 
 	waitCtx, cancel := context.WithTimeout(ctx, options.CallbackTimeout)
 	defer cancel()
-	code, err := callback.wait(waitCtx)
-	if err != nil {
-		return "", "", err
-	}
 
-	return code, callback.redirectURI, nil
+	return callback.wait(waitCtx)
 }
 
 func obtainManualCode(
@@ -345,7 +332,7 @@ func readLineWithContext(ctx context.Context, reader io.Reader) (string, error) 
 			"adapter.providers.antigravity.oauth",
 		)
 
-		return "", fmt.Errorf("read manual OAuth callback input: %w", ctx.Err())
+		return "", fmt.Errorf("read Antigravity login input: %w", ctx.Err())
 	case res := <-results:
 		if res.err != nil {
 			slog.WarnContext(
@@ -355,7 +342,7 @@ func readLineWithContext(ctx context.Context, reader io.Reader) (string, error) 
 				"adapter.providers.antigravity.oauth",
 			)
 
-			return "", fmt.Errorf("read manual OAuth callback input: %w", res.err)
+			return "", fmt.Errorf("read Antigravity login input: %w", res.err)
 		}
 
 		return res.line, nil

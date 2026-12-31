@@ -53,6 +53,7 @@ type onboardLoadResponse struct {
 	CloudAICodeProject cloudCompanionProject `json:"cloudaicompanionProject"`
 	CurrentTier        *codeAssistTier       `json:"currentTier"`
 	AllowedTiers       []codeAssistTier      `json:"allowedTiers"`
+	IneligibleTiers    []ineligibleTier      `json:"ineligibleTiers"`
 }
 
 type onboardOperationResponse struct {
@@ -87,6 +88,12 @@ func EnsureProject(
 
 	if loaded.CurrentTier != nil && loaded.CloudAICodeProject != "" {
 		return string(loaded.CloudAICodeProject), nil
+	}
+
+	for _, tier := range loaded.IneligibleTiers {
+		if tier.ReasonCode == reasonValidation {
+			return "", requireVerification(tier.ValidationURL)
+		}
 	}
 
 	tierID := selectOnboardTier(loaded)
@@ -376,6 +383,12 @@ func postCodeAssistJSON(
 		)
 
 		return nil, fmt.Errorf("read Code Assist response: %w", err)
+	}
+
+	if response.StatusCode == http.StatusForbidden {
+		if err := verificationFromError(body); err != nil {
+			return nil, err
+		}
 	}
 
 	if response.StatusCode < 200 || response.StatusCode >= 300 {

@@ -77,17 +77,28 @@ func startCallbackServer(
 	redirectURI := buildCallbackURL(scheme, host, boundPort, callbackPath)
 	results := make(chan callbackResult, 1)
 	var once sync.Once
-	deliver := func(res callbackResult) {
-		once.Do(func() {
-			results <- res
-		})
-	}
-
 	mux := http.NewServeMux()
 	mux.HandleFunc(
 		callbackPath,
-		func(w http.ResponseWriter, r *http.Request) {
-			handleOAuthCallback(w, r, expectedState, deliver)
+		func(writer http.ResponseWriter, request *http.Request) {
+			if request.Method != http.MethodGet {
+				http.Error(writer, "Method not allowed.", http.StatusMethodNotAllowed)
+
+				return
+			}
+
+			first := false
+			once.Do(func() {
+				first = true
+				results <- handleOAuthCallback(writer, request, expectedState)
+			})
+			if !first {
+				writeCallbackHTML(
+					writer,
+					http.StatusOK,
+					"Return to the terminal to check the Antigravity login.",
+				)
+			}
 		},
 	)
 
@@ -153,14 +164,7 @@ func handleOAuthCallback(
 	writer http.ResponseWriter,
 	request *http.Request,
 	expectedState string,
-	deliver func(callbackResult),
-) {
-	if request.Method != http.MethodGet {
-		http.Error(writer, "Method not allowed.", http.StatusMethodNotAllowed)
-
-		return
-	}
-
+) callbackResult {
 	query := request.URL.Query()
 	if oauthErr := strings.TrimSpace(query.Get("error")); oauthErr != "" {
 		writeCallbackHTML(
@@ -168,12 +172,11 @@ func handleOAuthCallback(
 			http.StatusBadRequest,
 			"Antigravity authentication failed. You can close this tab.",
 		)
-		deliver(callbackResult{
+
+		return callbackResult{
 			code: "",
 			err:  fmt.Errorf("%w: %s", errOAuthCallbackDenied, oauthErr),
-		})
-
-		return
+		}
 	}
 
 	if !statesMatch(query.Get("state"), expectedState) {
@@ -182,12 +185,11 @@ func handleOAuthCallback(
 			http.StatusBadRequest,
 			"Antigravity authentication state mismatch. You can close this tab.",
 		)
-		deliver(callbackResult{
+
+		return callbackResult{
 			code: "",
 			err:  errStateMismatch,
-		})
-
-		return
+		}
 	}
 
 	code := strings.TrimSpace(query.Get("code"))
@@ -197,26 +199,25 @@ func handleOAuthCallback(
 			http.StatusBadRequest,
 			"Antigravity authentication did not include a code. You can close this tab.",
 		)
-		deliver(callbackResult{
+
+		return callbackResult{
 			code: "",
 			err:  errMissingAuthCode,
-		})
-
-		return
+		}
 	}
 
 	writeCallbackHTML(
 		writer,
 		http.StatusOK,
-		"Antigravity authentication succeeded. You can close this tab and return to the terminal.",
+		"Clyde received Google’s response. Return to the terminal to finish signing in to Antigravity.",
 	)
-	deliver(callbackResult{
-		code: code,
-		err:  nil,
-	})
+
+	return callbackResult{code: code, err: nil}
 }
 
 func writeCallbackHTML(w http.ResponseWriter, statusCode int, message string) {
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Referrer-Policy", "no-referrer")
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.WriteHeader(statusCode)
 	_, _ = fmt.Fprintf(w, "<!doctype html><html><body><p>%s</p></body></html>\n", message)
