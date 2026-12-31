@@ -267,6 +267,7 @@ type Function struct {
 
 // ChatMessage is part of Clyde's typed adapter surface.
 type ChatMessage struct {
+	SearchHistory    *SearchHistory      `json:"-"`
 	Role             string              `json:"role"`
 	Content          json.RawMessage     `json:"content,omitempty"`
 	Name             string              `json:"name,omitempty"`

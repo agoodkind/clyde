@@ -574,6 +574,7 @@ func responsesSystemMessage(instructions string) ChatMessage {
 		Annotations:      nil,
 		ReplayParts:      nil,
 		Agent:            nil,
+		SearchHistory:    nil,
 	}
 }
 
@@ -593,6 +594,7 @@ func responsesUserMessage(content json.RawMessage) ChatMessage {
 		Annotations:      nil,
 		ReplayParts:      nil,
 		Agent:            nil,
+		SearchHistory:    nil,
 	}
 }
 

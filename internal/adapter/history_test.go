@@ -22,6 +22,71 @@ import (
 	"goodkind.io/clyde/internal/config"
 )
 
+func TestResponsesReplayStandaloneSearch(t *testing.T) {
+	var requests []string
+	srv := newAntigravityRoutingServer(
+		t,
+		http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			body, err := io.ReadAll(r.Body)
+			if err != nil {
+				t.Error(err)
+			}
+
+			requests = append(requests, string(body))
+			part := `{"text":"done"}`
+			switch len(requests) {
+			case 1, 3:
+				part = fmt.Sprintf(
+					`{"functionCall":{"id":"search-%d","name":"search_web","args":{"query":"color"}},"thoughtSignature":"signed"}`,
+					len(requests),
+				)
+			case 2, 4:
+				part = fmt.Sprintf(`{"text":"result-%d"}`, len(requests))
+			}
+
+			_, _ = fmt.Fprintf(
+				w,
+				"data: "+`{"response":{"candidates":[{"content":{"parts":[%s]},"finishReason":"STOP"}]}}`+"\n\n",
+				part,
+			)
+		}),
+	)
+	srv.deps.ReplyStore = testReplyStore(t)
+	post := func(thread, history string) {
+		t.Helper()
+		payload := `{"model":"gemini-fixture","tools":[{"type":"web_search"},{"type":"function","name":"lookup"}],"input":[{"role":"user","content":"search"}` + history + `]}`
+		req := httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(payload))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Thread-Id", thread)
+		rec := httptest.NewRecorder()
+		srv.mux.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK || strings.Contains(rec.Body.String(), "result-") {
+			t.Fatalf("unexpected search response: %s", rec.Body)
+		}
+	}
+
+	post("original", "")
+	const history = `,{"type":"web_search_call","id":"search-1","action":{"type":"search","query":"color"}},
+	{"type":"web_search_call","id":"search-3","action":{"type":"search","query":"color"}},
+	{"role":"assistant","content":"Previous web search: genuine text"},{"role":"user","content":"continue"}`
+	post("original", history)
+	post("other", history)
+	if len(requests) != 7 {
+		t.Fatalf("expected five requests and two continuations, got %d", len(requests))
+	}
+
+	for _, result := range []string{"result-2", "result-4"} {
+		if strings.Count(requests[5], result) != 1 || strings.Contains(requests[6], result) {
+			t.Fatalf("expected %s exactly once in the originating thread", result)
+		}
+	}
+
+	if strings.Count(requests[5], "Previous web search:") != 1 ||
+		!strings.Contains(requests[5], "Previous web search: genuine text") {
+		t.Fatal("expected only the genuine assistant message")
+	}
+}
+
 func TestResponsesContinueSavedHistory(t *testing.T) {
 	forwarded := make(chan string, 2)
 	srv := newAntigravityRoutingServer(
@@ -113,8 +178,8 @@ func TestResponsesContinueSavedHistory(t *testing.T) {
 		body := <-forwarded
 		assertForwardedHistory(t, body, branch)
 		if strings.Count(body, "original assignment") != 1 ||
-			strings.Count(body, "original query") != 1 {
-			t.Fatalf("lost or repeated saved agent or search history: %s", body)
+			strings.Contains(body, "original query") {
+			t.Fatalf("expected one assignment and omitted foreign search: %s", body)
 		}
 
 		if index == 1 && strings.Contains(body, "first branch") {
@@ -123,7 +188,8 @@ func TestResponsesContinueSavedHistory(t *testing.T) {
 	}
 
 	saved, err := srv.deps.Responses.Read(t.Context(), continuation.ID, time.Now())
-	if err != nil || !strings.Contains(string(saved.Input), "original answer") {
+	if err != nil || !strings.Contains(string(saved.Input), "original answer") ||
+		!strings.Contains(string(saved.Input), "original query") {
 		t.Fatalf("the child did not save its full portable history: %v", err)
 	}
 

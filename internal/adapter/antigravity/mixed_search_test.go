@@ -106,6 +106,16 @@ func TestMixedSearchReplaysBothResultsWithOriginalSignature(t *testing.T) {
 		t.Fatal("the client must run only lookup")
 	}
 
+	var projection openai.InputProjection
+	if err := projection.Read(
+		json.RawMessage(
+			`[{"type":"web_search_call","id":"search","action":{"type":"search","query":"color"}}]`,
+		),
+	); err != nil {
+		t.Fatal(err)
+	}
+
+	req.OpenAI.Messages = append(req.OpenAI.Messages, projection.Messages...)
 	req.OpenAI.Messages = append(
 		req.OpenAI.Messages,
 		reply,
