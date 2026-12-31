@@ -10,6 +10,8 @@ import (
 	"goodkind.io/go-makefile/selfupdate"
 )
 
+const binaryName = "clyde"
+
 // Local builds can have an exact release tag even with a clean checkout.
 // Make sets this marker only for development binaries.
 var localBuild string
@@ -33,21 +35,36 @@ func Options(overrides Overrides) selfupdate.Options {
 	return selfupdate.Options{
 		Config: selfupdate.Config{
 			Repo:             "agoodkind/clyde",
-			Binary:           "clyde",
+			Binary:           binaryName,
+			DarwinImage:      binaryName,
+			DarwinMember:     binaryName,
 			CurrentVersion:   version.Version,
 			CurrentCommit:    version.Commit,
 			CurrentBuildHash: version.BuildHash(),
 			CurrentDirty: localBuild == "true" ||
 				isLocalBuild(version.Version, version.Dirty == "true"),
-			AllowPrerelease: nil,
-			ValidateArgs:    []string{"--version"},
-			ValidateMatch:   "clyde version",
+			AllowPrerelease:   nil,
+			Interval:          0,
+			SignerWorkflowURI: "",
+			APIBaseURL:        "",
+			APIBaseURLEnv:     "",
+			AuthToken:         "",
+			WebBaseURL:        "",
+			WebBaseURLEnv:     "",
+			ValidateEnv:       nil,
+			MaxDownloadBytes:  0,
+			MaxBinaryBytes:    0,
+			ValidateArgs:      []string{"--version"},
+			ValidateMatch:     "clyde version",
 		},
-		Client:      overrides.Client,
-		InstallPath: overrides.InstallPath,
-		CacheDir:    "",
-		StatePath:   "",
-		DryRun:      overrides.DryRun,
-		Log:         overrides.Log,
+		Client:         overrides.Client,
+		InstallPath:    overrides.InstallPath,
+		CacheDir:       "",
+		StatePath:      "",
+		DryRun:         overrides.DryRun,
+		Log:            overrides.Log,
+		RequiredAssets: nil,
+		ChecksumsAsset: "",
+		ExpectedCommit: "",
 	}
 }

@@ -94,6 +94,15 @@ func TestCIReleaseAndPrereleaseBuildsRemainUpdateable(t *testing.T) {
 						result.DevBuild,
 					)
 				}
+
+				want := "clyde_" + runtime.GOOS + "_" + runtime.GOARCH + ".tar.gz"
+				if runtime.GOOS == "darwin" {
+					want = "clyde_darwin_" + runtime.GOARCH + ".dmg"
+				}
+
+				if result.AssetName != want {
+					t.Fatalf("update asset = %q, want %q", result.AssetName, want)
+				}
 			},
 		)
 	}
@@ -185,12 +194,14 @@ func newUpdateServer(
 			case "/agoodkind/clyde/releases.atom":
 				_, _ = writer.Write(
 					[]byte(
-						"<feed><entry><id>tag:github.com,2008:Repository/1/" + latestVersion + "</id></entry></feed>",
+						"<feed><entry><id>tag:github.com,2008:Repository/1/" + latestVersion +
+							"</id><updated>2026-08-01T12:00:00Z</updated></entry></feed>",
 					),
 				)
 			case "/agoodkind/clyde/releases/download/" + latestVersion + "/checksums.txt":
 				asset := "clyde_" + runtime.GOOS + "_" + runtime.GOARCH + ".tar.gz"
-				_, _ = writer.Write([]byte("deadbeef  " + asset + "\n"))
+				image := "clyde_darwin_" + runtime.GOARCH + ".dmg"
+				_, _ = writer.Write([]byte("deadbeef  " + asset + "\ndeadbeef  " + image + "\n"))
 			default:
 				downloadCount.Add(1)
 				http.NotFound(writer, request)

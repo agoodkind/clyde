@@ -47,6 +47,10 @@ without changing a service or client setting.
 Run `clyde update apply` to update an official release. To update an existing
 development build, run `make deploy` from the repository root.
 
+On macOS, Clyde uses the disk image when the release lists its checksum.
+Gatekeeper can read the notarization ticket from the image. If verification
+fails, Clyde keeps the installed version.
+
 Switching builds replaces the shared executable. Use the following commands
 only for an intentional switch.
 
