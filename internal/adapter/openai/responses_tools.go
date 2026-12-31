@@ -560,6 +560,7 @@ type ResponsesReasoningPart struct {
 
 // ResponsesInputMessage maps one Responses input item to chat history.
 type ResponsesInputMessage struct {
+	ID               string                   `json:"id,omitempty"`
 	Action           json.RawMessage          `json:"action,omitempty"`
 	Type             string                   `json:"type"`
 	Role             string                   `json:"role"`

@@ -1,6 +1,7 @@
 package antigravity
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"log/slog"
@@ -34,6 +35,10 @@ func restoreMixedSearches(messages []openai.ChatMessage, history []content) erro
 	var saved map[string]string
 
 	for _, message := range messages {
+		if message.SearchHistory != nil {
+			continue
+		}
+
 		for _, entry := range message.ReplayParts {
 			if entry.Origin != render.OriginAntigravity ||
 				entry.Kind != render.SyntheticToolSignature ||
@@ -81,6 +86,45 @@ func restoreMixedSearches(messages []openai.ChatMessage, history []content) erro
 	}
 
 	return nil
+}
+
+func (body *GenerateContentRequest) appendSearchHistory(message openai.ChatMessage) error {
+	for _, saved := range message.ReplayParts {
+		if saved.Origin != render.OriginAntigravity || saved.Ref != message.SearchHistory.ID ||
+			saved.Body == "" {
+			continue
+		}
+
+		searches, err := unmarshalSearches(saved.Body)
+		if err != nil {
+			return err
+		}
+
+		calls := content{Role: roleModel, Parts: nil}
+		results := content{Role: roleModel, Parts: nil}
+		insertSearches(searches, &calls, &results)
+		body.Contents = append(body.Contents, calls, results)
+	}
+
+	return nil
+}
+
+func reportMissingSearches(ctx context.Context, messages []openai.ChatMessage, history []content) {
+	restored := make(map[string]bool)
+
+	for _, item := range history {
+		for _, entry := range item.Parts {
+			if entry.FunctionResponse != nil {
+				restored[entry.FunctionResponse.ID] = true
+			}
+		}
+	}
+
+	for _, message := range messages {
+		if search := message.SearchHistory; search != nil && !restored[search.ID] {
+			slog.WarnContext(ctx, "adapter.antigravity.search_history_omitted")
+		}
+	}
 }
 
 func unmarshalSearches(data string) ([]searchExchange, error) {

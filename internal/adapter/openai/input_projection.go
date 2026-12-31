@@ -98,7 +98,7 @@ func (p *InputProjection) project(item ResponsesInputMessage) (ChatMessage, bool
 	case ResponsesInputTypeCompaction, "compaction_summary", "context_compaction":
 		// The Codex provider restores its own private checkpoints.
 	case string(responsesItemWebSearchCall):
-		return p.searchHistory(item.Action)
+		return p.searchHistory(item.ID, item.Action)
 	case "", string(responsesItemMessage):
 		if role := strings.TrimSpace(item.Role); role != "" {
 			content, err := p.normalizeContent(item.Content, "content")
@@ -149,7 +149,12 @@ func (p *InputProjection) omit(path, message string, required bool) {
 	)
 }
 
-// A past search records an action without requesting another search.
+// SearchHistory identifies a previous Responses search for private replay.
+type SearchHistory struct {
+	ID     string
+	Action searchHistoryAction
+}
+
 type searchHistoryAction struct {
 	Type    string   `json:"type"`
 	Query   string   `json:"query,omitempty"`
@@ -158,7 +163,10 @@ type searchHistoryAction struct {
 	Pattern string   `json:"pattern,omitempty"`
 }
 
-func (p *InputProjection) searchHistory(raw json.RawMessage) (ChatMessage, bool, error) {
+func (p *InputProjection) searchHistory(
+	searchID string,
+	raw json.RawMessage,
+) (ChatMessage, bool, error) {
 	var message ChatMessage
 	var action searchHistoryAction
 	valid := json.Unmarshal(raw, &action) == nil
@@ -175,6 +183,7 @@ func (p *InputProjection) searchHistory(raw json.RawMessage) (ChatMessage, bool,
 		return message, false, fmt.Errorf("encode web search action: %w", err)
 	}
 
+	message.SearchHistory = &SearchHistory{ID: searchID, Action: action}
 	message.Role = assistantRole
 	message.Content, err = json.Marshal("Previous web search: " + string(data))
 	if err != nil {

@@ -165,7 +165,9 @@ For Gemini, Clyde formats these deliveries as high-priority internal messages. I
 
 Clyde records the parent call before Codex can start the child. It uses the child request to associate the task path with a conversation in the current account, project, and root conversation. Gemini receives a source reference only when the delivery matches one recorded call or reply. Clyde preserves failure notices even when the child did not produce a reply.
 
-Clyde records earlier web searches as assistant actions without starting another search. It adds tool definitions to the catalog separately from conversation messages. Providers retain their existing rules for private reasoning and compaction checkpoints.
+For Gemini, Clyde restores completed web searches from the private reply store as tool calls and results. If Clyde cannot match a search to its original conversation and provider, it logs the omission. It does not send Gemini a substitute assistant message or run the old search again.
+
+Clyde adds tool definitions to the catalog separately from conversation messages. Providers retain their existing rules for private reasoning and compaction checkpoints.
 
 When Clyde cannot translate an input item or content part, the OpenAI listener returns HTTP 400 and identifies its position. Cursor reports a compatibility warning and keeps supported content. Both listeners require usable input. Native forwarding preserves the original items.
 

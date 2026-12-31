@@ -10,6 +10,7 @@ type WebSearchCall struct {
 	ID     string
 	Status string
 	Query  string
+	Replay *SyntheticPart `json:"-"`
 }
 
 func (WebSearchCall) isEvent()             {}

@@ -106,6 +106,14 @@ func buildGenerateContent(
 	messages := request.OpenAI.Messages
 
 	for index, message := range messages {
+		if message.SearchHistory != nil {
+			if err := result.appendSearchHistory(message); err != nil {
+				return GenerateContentRequest{}, "", err
+			}
+
+			continue
+		}
+
 		if result.appendAgentHistory(&request, index) {
 			batch.base = ""
 
@@ -155,10 +163,19 @@ func buildGenerateContent(
 		return GenerateContentRequest{}, "", err
 	}
 
+	reportMissingSearches(ctx, messages, result.Contents)
 	ensureFunctionCallSignatures(result.Contents)
 
 	result.setSystemInstruction(system, request.OpenAI.ParallelTools)
 
+	return finishGeneration(result, request, includeThoughts)
+}
+
+func finishGeneration(
+	result GenerateContentRequest,
+	request resolver.ResolvedRequest,
+	includeThoughts bool,
+) (GenerateContentRequest, string, error) {
 	tools, syntheticWebSearch, err := buildRequestTools(request.OpenAI)
 	if err != nil {
 		return GenerateContentRequest{}, "", err

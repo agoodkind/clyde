@@ -44,6 +44,27 @@ func (s *Server) prepareResponsesReplay(
 		messages = nil
 	}
 
+	for index := range messages {
+		history := messages[index].SearchHistory
+		if history == nil || history.ID == "" || history.Action.Type != "search" ||
+			conversation == "" {
+			continue
+		}
+
+		record, found, err := store.FindToolReply(
+			ctx,
+			conversation,
+			searchDigest(history.ID, history.Action.Query),
+		)
+		if err != nil {
+			return fmt.Errorf("read search history: %w", err)
+		}
+
+		if found && record.Provider == req.Provider.String() && len(record.Blocks) == 1 {
+			messages[index].ReplayParts = append(messages[index].ReplayParts, record.Blocks[0].Part)
+		}
+	}
+
 	for _, group := range responsesCallGroups(messages) {
 		digest := responsesToolDigest(group.calls)
 		record, found, err := store.FindToolReply(ctx, conversation, digest)
@@ -205,16 +226,25 @@ func responsesToolDigest(calls []openai.ToolCall) string {
 	return "responses:" + replay.ToolFingerprint(calls)
 }
 
+func searchDigest(id, query string) string {
+	return "responses-search:" + replay.TextFingerprint(id) + ":" + replay.TextFingerprint(query)
+}
+
 type responsesReplayWriter struct {
 	provider.EventWriter
 
 	log        *slog.Logger
 	deltas     []render.Event
 	signatures []render.SyntheticPart
+	searches   []render.WebSearchCall
 }
 
 func (w *responsesReplayWriter) WriteEvent(event render.Event) error {
 	switch value := event.(type) {
+	case render.WebSearchCall:
+		if value.Replay != nil {
+			w.searches = append(w.searches, value)
+		}
 	case render.ToolCallDelta:
 		w.deltas = append(w.deltas, value)
 	case render.ReplayMetadata:
@@ -255,6 +285,7 @@ func (w *responsesReplayWriter) resetForRetry() {
 
 	w.deltas = nil
 	w.signatures = nil
+	w.searches = nil
 	resetWriterForRetry(w.EventWriter)
 }
 
@@ -273,6 +304,24 @@ func (s *Server) executeResponsesWithReplay(
 		s.log.WarnContext(ctx, "adapter.responses.replay_failed", "request_id", req.RequestID)
 
 		return result, fmt.Errorf("execute tool replay: %w", err)
+	}
+
+	for _, search := range capture.searches {
+		digest := searchDigest(search.ID, search.Query)
+		record := replay.Record{
+			Reference: replay.Reference{
+				ConversationID: clydeingress.ChatKey(req.Correlation),
+				ReplyID:        replay.NewID(),
+			},
+			Provider:      req.Provider.String(),
+			Digest:        digest,
+			VisibleDigest: replay.TextFingerprint(""),
+			ToolDigest:    digest,
+			Blocks:        []replay.Block{{Start: 0, End: 0, Part: *search.Replay}},
+		}
+		if err := s.deps.ReplyStore.Save(ctx, record); err != nil {
+			return result, adapterErrInternal("could not save search history", err)
+		}
 	}
 
 	if len(capture.signatures) == 0 {

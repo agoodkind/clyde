@@ -254,6 +254,7 @@ func (p *Provider) readPreparedGenerationWithWebSearch(
 				currentMetadata,
 				outboundToolName,
 				interceptor.syntheticCalls,
+				len(interceptor.clientCalls) == 0,
 				webSearch,
 				&totalUsage,
 			)
@@ -293,6 +294,7 @@ func (p *Provider) executeSearches(
 	metadata EnvelopeMetadata,
 	outboundToolName string,
 	syntheticCalls []capturedToolEvent,
+	standalone bool,
 	webSearch *openai.WebSearchTool,
 	totalUsage *openai.Usage,
 ) ([]searchExchange, error) {
@@ -302,7 +304,13 @@ func (p *Provider) executeSearches(
 		args := parseSyntheticSearchArgs(captured.call.Function.Arguments)
 		searchID := cmp.Or(captured.call.ID, "ws_"+replay.NewID())
 
-		if err := emitWebSearchStatus(writer, searchID, "in_progress", args.Query); err != nil {
+		if err := emitWebSearchStatus(
+			writer,
+			searchID,
+			"in_progress",
+			args.Query,
+			nil,
+		); err != nil {
 			return nil, err
 		}
 
@@ -327,9 +335,7 @@ func (p *Provider) executeSearches(
 			searchText = "Web search failed: " + searchErr.Error()
 		}
 
-		if err := emitWebSearchStatus(writer, searchID, "completed", args.Query); err != nil {
-			return nil, err
-		}
+		captured.call.ID = searchID
 
 		searches = append(
 			searches,
@@ -348,12 +354,39 @@ func (p *Provider) executeSearches(
 				}),
 			},
 		)
+		var saved *render.SyntheticPart
+		if standalone {
+			data, err := json.Marshal(searches[len(searches)-1:])
+			if err != nil {
+				return nil, fmt.Errorf("encode standalone search: %w", err)
+			}
+
+			entry := toolSignaturePart(searchID, captured.signature)
+			entry.Body = string(data)
+			saved = &entry
+		}
+
+		if err := emitWebSearchStatus(
+			writer,
+			searchID,
+			"completed",
+			args.Query,
+			saved,
+		); err != nil {
+			return nil, err
+		}
 	}
 
 	return searches, nil
 }
 
-func emitWebSearchStatus(writer provider.EventWriter, searchID, status, query string) error {
+func emitWebSearchStatus(
+	writer provider.EventWriter,
+	searchID string,
+	status string,
+	query string,
+	saved *render.SyntheticPart,
+) error {
 	if writer == nil {
 		return nil
 	}
@@ -362,6 +395,7 @@ func emitWebSearchStatus(writer provider.EventWriter, searchID, status, query st
 		ID:     searchID,
 		Status: status,
 		Query:  query,
+		Replay: saved,
 	}); err != nil {
 		slog.Warn(
 			"adapter.antigravity.web_search_status_write_failed",
