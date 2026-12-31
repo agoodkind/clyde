@@ -71,6 +71,7 @@ type errorMetadata struct {
 	QuotaID             string          `json:"quotaId"`
 	QuotaIDSnake        string          `json:"quota_id"`
 	ValidationLink      string          `json:"validation_link"`
+	ValidationURL       string          `json:"validation_url"`
 }
 
 type quotaViolation struct {
@@ -85,13 +86,17 @@ type quotaViolation struct {
 // Results:
 //   - upstream error: status, error class, retryable flag, and retry delay.
 func ParseUpstreamError(status int, body []byte) *UpstreamError {
+	return classifyUpstreamError(status, decodeErrorStatus(body))
+}
+
+func decodeErrorStatus(body []byte) errorStatus {
 	var envelope errorEnvelope
 
 	if err := json.Unmarshal(body, &envelope); err != nil {
 		envelope = errorEnvelope{Error: errorStatus{Code: 0, Message: "", Status: "", Details: nil}}
 	}
 
-	return classifyUpstreamError(status, envelope.Error)
+	return envelope.Error
 }
 
 func classifyUpstreamError(status int, payload errorStatus) *UpstreamError {
@@ -184,10 +189,18 @@ func parseRetryAfterHeader(headers http.Header, now time.Time) time.Duration {
 }
 
 func validationLink(raw string) string {
-	link, err := url.Parse(raw)
-	if err != nil || link.Scheme != "https" || link.Hostname() == "" || link.User != nil {
+	if parseValidationLink(raw) == nil {
 		return ""
 	}
 
 	return raw
+}
+
+func parseValidationLink(raw string) *url.URL {
+	link, err := url.Parse(raw)
+	if err != nil || link.Scheme != "https" || link.Hostname() == "" || link.User != nil {
+		return nil
+	}
+
+	return link
 }
