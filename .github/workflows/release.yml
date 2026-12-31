@@ -11,49 +11,87 @@ on:
     tags: ["v*"]
   workflow_dispatch:
 
+concurrency:
+  group: release-.-${{ github.sha }}
+  cancel-in-progress: false
+
 jobs:
-  release:
-    uses: agoodkind/go-makefile/.github/workflows/_release.yml@main
+  tag:
+    uses: agoodkind/go-makefile/.github/workflows/_tag.yml@main
     permissions:
-      attestations: write
-      contents: write
-      id-token: write
-    secrets: inherit
+      contents: read
+
+  compile:
+    needs: tag
+    uses: agoodkind/go-makefile/.github/workflows/_build.yml@main
+    permissions:
+      contents: read
     with:
       cgo: true
+      release_tag: ${{ needs.tag.outputs.tag }}
+      platforms: ${{ needs.tag.outputs.platforms }}
+
+  package:
+    needs: [tag, compile]
+    uses: agoodkind/go-makefile/.github/workflows/_package.yml@main
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    secrets: inherit
+    with:
+      require_darwin_codesign: true
+      release_tag: ${{ needs.tag.outputs.tag }}
+      platforms: ${{ needs.tag.outputs.platforms }}
+      archive_format: ${{ needs.tag.outputs.archive_format }}
+
+  dmg:
+    needs: [tag, package]
+    uses: agoodkind/go-makefile/.github/workflows/_dmg.yml@main
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    secrets: inherit
+    with:
+      platforms: ${{ needs.tag.outputs.platforms }}
+      layout: >-
+        {
+          "name": "clyde",
+          "binaries": {
+            "clyde": "clyde"
+          }
+        }
+
+  publish:
+    needs: [tag, package, dmg]
+    uses: agoodkind/go-makefile/.github/workflows/_publish.yml@main
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    secrets: inherit
+    with:
+      release_tag: ${{ needs.tag.outputs.tag }}
+      platforms: ${{ needs.tag.outputs.platforms }}
+      archive_format: ${{ needs.tag.outputs.archive_format }}
+      checksums_file: ${{ needs.tag.outputs.checksums_file }}
+      additional_artifacts: darwin-images
       binary: clyde
 
   auto-update-debian:
     name: Auto Update Debian Trixie
-    needs: release
+    needs: publish
     runs-on: ubuntu-24.04
     container: debian:trixie
     timeout-minutes: 20
     permissions:
       attestations: read
       contents: read
-    env:
-      GH_TOKEN: ${{ github.token }}
     steps:
-      - name: Install system dependencies
-        env:
-          DEBIAN_FRONTEND: noninteractive
-        run: |
-          apt-get update
-          apt-get install --yes --no-install-recommends \
-            ca-certificates \
-            gcc \
-            git \
-            libc6-dev \
-            tar
-      - uses: actions/checkout@v7
+      - uses: agoodkind/go-makefile/.github/actions/setup-debian@main
         with:
-          fetch-depth: 0
-          persist-credentials: false
-      - uses: actions/setup-go@v7
-        with:
-          cache: false
-          go-version-file: go.mod
+          packages: gcc libc6-dev
       - name: Cache staticembed model files
         uses: actions/cache@v6
         with:
@@ -63,7 +101,8 @@ jobs:
           key: staticembed-model-v1-${{ hashFiles('internal/conversation/staticembed/model/manifest.json') }}
       - name: Prepare embedded model
         run: go run ./cmd/staticembed-model
-      - name: Test automatic update
-        run: |
-          git config --global --add safe.directory "$GITHUB_WORKSPACE"
-          go run ./cmd/ci-auto-update
+      - uses: agoodkind/go-makefile/.github/actions/test-auto-update@main
+        env:
+          GIT_CONFIG_COUNT: "1"
+          GIT_CONFIG_KEY_0: safe.directory
+          GIT_CONFIG_VALUE_0: ${{ github.workspace }}
