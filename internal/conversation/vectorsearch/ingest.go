@@ -7,6 +7,9 @@ import (
 	"log/slog"
 	"slices"
 	"strings"
+	"time"
+
+	"goodkind.io/lm-semantic-search/indexmetrics"
 
 	"goodkind.io/clyde/internal/conversation/semsearch"
 	"goodkind.io/lm-semantic-search/collection"
@@ -134,11 +137,7 @@ func (c *Client) UpsertConversationDocuments(
 		fingerprints[fingerprint.ConversationID] = fingerprint.Value
 	}
 
-	batch, err := c.loadStoredBatch(ctx, collectionName, order)
-	if err != nil {
-		return "", err
-	}
-
+	started := time.Now()
 	stats := ingestStats{
 		conversations: len(order),
 		rowsWritten:   0,
@@ -148,6 +147,43 @@ func (c *Client) UpsertConversationDocuments(
 		dropped:       0,
 		timesFilled:   0,
 	}
+
+	id, err := c.writeConversations(
+		ctx,
+		collectionName,
+		jobID,
+		order,
+		byConversation,
+		fingerprints,
+		&stats,
+	)
+	indexmetrics.Write(
+		c.metricBackend(),
+		started,
+		stats.rowsWritten,
+		stats.embedded,
+		stats.reused,
+		stats.dropped,
+		err,
+	)
+
+	return id, err
+}
+
+func (c *Client) writeConversations(
+	ctx context.Context,
+	collectionName string,
+	jobID string,
+	order []string,
+	byConversation map[string][]semsearch.SemDoc,
+	fingerprints map[string]string,
+	stats *ingestStats,
+) (string, error) {
+	batch, err := c.loadStoredBatch(ctx, collectionName, order)
+	if err != nil {
+		return "", err
+	}
+
 	// writtenConversations lists each conversation that received rows, as
 	// "<conversation id>=<row count>", for the completion log record.
 	writtenConversations := make([]string, 0)
@@ -163,7 +199,7 @@ func (c *Client) UpsertConversationDocuments(
 		}
 
 		writer := newRowWriter(c, collectionName)
-		if err := c.embedAndWrite(ctx, chunks, batch.reuse, writer, &stats); err != nil {
+		if err := c.embedAndWrite(ctx, chunks, batch.reuse, writer, stats); err != nil {
 			return "", err
 		}
 
@@ -189,7 +225,7 @@ func (c *Client) UpsertConversationDocuments(
 		c.checkpoint.record(collectionName, conversationID, fingerprint)
 	}
 
-	c.recordCompletedUpsert(ctx, collectionName, jobID, stats, writtenConversations)
+	c.recordCompletedUpsert(ctx, collectionName, jobID, *stats, writtenConversations)
 
 	return jobID, nil
 }

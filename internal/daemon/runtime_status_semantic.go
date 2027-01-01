@@ -7,6 +7,8 @@ import (
 	"runtime/metrics"
 	"strings"
 
+	"goodkind.io/lm-semantic-search/indexmetrics"
+
 	"goodkind.io/clyde/internal/config"
 	"goodkind.io/clyde/internal/conversation/vectorsearch"
 )
@@ -134,9 +136,16 @@ func daemonProcessMetrics(syncStatus conversationSemanticSyncStatus) []StatusMet
 		}
 	}
 
-	return []StatusMetric{
+	var measurements []StatusMetric
+
+	for _, s := range indexmetrics.Snapshot() {
+		measurements = append(measurements, intMetric(s.Name, s.Value, s.Unit))
+	}
+
+	return append(
+		measurements,
 		intMetric("process.goroutines", int64(runtime.NumGoroutine()), statusUnitGoroutines),
 		heapInUse,
 		timeMetric("process.started", syncStatus.processStarted, true),
-	}
+	)
 }

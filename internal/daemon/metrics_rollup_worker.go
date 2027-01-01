@@ -7,6 +7,8 @@ import (
 	"log/slog"
 	"time"
 
+	"goodkind.io/lm-semantic-search/indexmetrics"
+
 	adapterruntime "goodkind.io/clyde/internal/adapter/runtime"
 	"goodkind.io/clyde/internal/config"
 	"goodkind.io/clyde/internal/livetrack"
@@ -164,6 +166,10 @@ func (w *metricsRollupWorker) runPassAndLog(ctx context.Context) (passError erro
 	}()
 	if w.logPath == "" {
 		return errors.New("metrics rollup requires a daemon log path")
+	}
+
+	if samples := indexmetrics.Snapshot(); len(samples) > 0 {
+		w.log.InfoContext(ctx, "daemon.indexing", "measurements", samples)
 	}
 
 	startedAt := w.now()

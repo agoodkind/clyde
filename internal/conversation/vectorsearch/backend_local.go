@@ -9,6 +9,8 @@ import (
 	"sync"
 	"sync/atomic"
 
+	"goodkind.io/lm-semantic-search/indexmetrics"
+
 	"goodkind.io/clyde/internal/clock"
 	"goodkind.io/clyde/internal/conversation/codestore"
 	"goodkind.io/clyde/internal/conversation/staticembed"
@@ -29,6 +31,7 @@ type staticEmbedder struct {
 }
 
 func (embedder staticEmbedder) Embed(_ context.Context, text string) ([]float32, error) {
+	defer indexmetrics.Start("local.query", "queries", 1)()
 	return embedder.model.Vector(text), nil
 }
 
@@ -37,6 +40,7 @@ func (embedder staticEmbedder) EmbedBatch(
 	ctx context.Context,
 	texts []string,
 ) (embedding.BatchResult, error) {
+	defer indexmetrics.Start("local.embed", "inputs", len(texts))()
 	vectors := make([][]float32, len(texts))
 	var next atomic.Int64
 	var group sync.WaitGroup
@@ -156,6 +160,7 @@ func (b *localBackend) search(
 ) ([]collection.Hit, searchTiming, error) {
 	timing := searchTiming{rank: 0, load: 0, candidates: 0}
 	started := clock.Now()
+	defer indexmetrics.Start("local.lookup", "queries", 1)()
 	hits, err := b.Search(ctx, request)
 	timing.rank = clock.Now().Sub(started)
 	timing.candidates = len(hits)

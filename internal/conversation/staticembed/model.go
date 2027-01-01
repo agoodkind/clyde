@@ -12,6 +12,8 @@ import (
 	"math"
 	"math/bits"
 	"sync"
+
+	"goodkind.io/lm-semantic-search/indexmetrics"
 )
 
 const (
@@ -171,10 +173,15 @@ func parseModel(weights []byte, tokenizerJSON []byte) (*Model, error) {
 // Vector returns a zero vector when tokenization produces an empty token list.
 func (model *Model) Vector(text string) []float32 {
 	vector := make([]float32, Dimensions)
+	endtokenize := indexmetrics.Start("local.tokenize", "bytes", len(text))
 	ids := model.tokenizer.appendIDs(make([]int32, 0, len(text)/4+1), text)
+	endtokenize()
 	if len(ids) == 0 {
 		return vector
 	}
+
+	indexmetrics.Record("local.input", "tokens", len(ids), 0)
+	defer indexmetrics.Start("local.inference", "inputs", 1)()
 
 	for _, id := range ids {
 		row := model.table[int(id)*Dimensions : int(id)*Dimensions+Dimensions]

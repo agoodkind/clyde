@@ -8,6 +8,8 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"goodkind.io/lm-semantic-search/indexmetrics"
+
 	"goodkind.io/lm-semantic-search/collection"
 )
 
@@ -199,6 +201,7 @@ func (writer *rowWriter) flush(ctx context.Context) error {
 		return err
 	}
 
+	defer indexmetrics.Start("storage.upsert", "rows", len(writer.pending))()
 	if err := writer.client.store.Upsert(
 		ctx,
 		writer.collectionName,

@@ -7,6 +7,8 @@ import (
 	"log/slog"
 	"strings"
 
+	"goodkind.io/lm-semantic-search/indexmetrics"
+
 	"github.com/milvus-io/milvus/client/v3/milvusclient"
 	"goodkind.io/clyde/internal/clock"
 	"goodkind.io/lm-semantic-search/collection"
@@ -216,6 +218,7 @@ func (b *milvusBackend) search(
 	request collection.SearchRequest,
 ) ([]collection.Hit, searchTiming, error) {
 	timing := searchTiming{rank: 0, load: 0, candidates: 0}
+	defer indexmetrics.Start("milvus.lookup", "queries", 1)()
 	rankStarted := clock.Now()
 	candidates, err := b.Rank(ctx, request)
 	if errors.Is(err, collection.ErrCollectionNotReady) {

@@ -14,6 +14,8 @@ import (
 	"strings"
 	"time"
 
+	"goodkind.io/lm-semantic-search/indexmetrics"
+
 	adapterruntime "goodkind.io/clyde/internal/adapter/runtime"
 	"goodkind.io/clyde/internal/config"
 	"goodkind.io/clyde/internal/slogger"
@@ -78,9 +80,11 @@ func MetricsHistoryFromConfig(since time.Duration, now time.Time) MetricsHistory
 	cfg, err := config.LoadGlobalOrDefault()
 	if err != nil {
 		return MetricsHistoryReport{
-			Window:   MetricsWindow{Since: windowStart, Until: now},
-			Coverage: MetricsCoverage{Complete: false},
-			Metrics:  emptyMetricsValues(),
+			Indexing:  nil,
+			indexTime: time.Time{},
+			Window:    MetricsWindow{Since: windowStart, Until: now},
+			Coverage:  MetricsCoverage{Complete: false},
+			Metrics:   emptyMetricsValues(),
 			TimeBreakdown: MetricsTimeBreakdown{
 				Total:  emptyMetricsDuration(),
 				Stages: []MetricsStageDuration{},
@@ -106,6 +110,8 @@ func MetricsHistoryFromConfig(since time.Duration, now time.Time) MetricsHistory
 
 // MetricsHistoryReport is the typed historical daemon metrics payload.
 type MetricsHistoryReport struct {
+	Indexing               []indexmetrics.Metric `json:"indexing,omitempty"`
+	indexTime              time.Time
 	Window                 MetricsWindow        `json:"window"`
 	Coverage               MetricsCoverage      `json:"coverage"`
 	Metrics                MetricsValues        `json:"metrics"`
@@ -237,9 +243,11 @@ type metricsRequest struct {
 // BuildMetricsHistory reads only the canonical daemon JSONL file and its rotations.
 func BuildMetricsHistory(input MetricsHistoryInput) MetricsHistoryReport {
 	report := MetricsHistoryReport{
-		Window:   MetricsWindow{Since: input.Since, Until: input.Now},
-		Coverage: MetricsCoverage{Complete: false},
-		Metrics:  emptyMetricsValues(),
+		Indexing:  nil,
+		indexTime: time.Time{},
+		Window:    MetricsWindow{Since: input.Since, Until: input.Now},
+		Coverage:  MetricsCoverage{Complete: false},
+		Metrics:   emptyMetricsValues(),
 		TimeBreakdown: MetricsTimeBreakdown{
 			Total:  emptyMetricsDuration(),
 			Stages: []MetricsStageDuration{},
@@ -413,6 +421,12 @@ func readMetricsHistoryRecord(
 	}
 
 	if !input.Now.IsZero() && recordedAt.After(input.Now) {
+		return
+	}
+
+	if envelope.Message == "daemon.indexing" {
+		report.observeIndexing(line, recordedAt, input)
+
 		return
 	}
 
