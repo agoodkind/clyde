@@ -9,6 +9,8 @@ import (
 	"sync"
 	"time"
 
+	"goodkind.io/lm-semantic-search/indexmetrics"
+
 	"goodkind.io/clyde/internal/clock"
 	"goodkind.io/clyde/internal/conversation/semsearch"
 	"goodkind.io/lm-semantic-search/collection"
@@ -228,60 +230,18 @@ func (c *Client) SearchConversations(
 		return nil, errors.New("search semantic conversations: collection id is empty")
 	}
 
-	started := clock.Now()
-	vector, reused, err := c.queryVector(ctx, query)
-	if err != nil {
-		return nil, err
-	}
-
-	embedDuration := clock.Now().Sub(started)
-	request := collection.SearchRequest{
-		Collection:    CollectionName(trimmedCollectionID),
-		Query:         query,
-		Vector:        vector,
-		Limit:         limit,
-		MinScore:      filter.MinScore,
-		Filter:        searchFilter(filter),
-		GroupBy:       "",
-		PerGroupLimit: 0,
-		Declaration:   c.declaration,
-	}
-	if perConversationLimit > 0 {
-		request.GroupBy = c.declaration.ItemIDColumn
-		request.PerGroupLimit = perConversationLimit
-	}
-
-	hits, timing, err := c.search(ctx, request)
-	if err != nil {
-		return nil, err
-	}
-
-	slog.InfoContext(
+	measurementStart := time.Now()
+	results, err := c.searchHits(
 		ctx,
-		"conversation.vectorsearch.search_completed",
-		"concern",
-		"conversation.semantic",
-		"component",
-		"conversation",
-		"collection",
-		request.Collection,
-		"embed_ms",
-		embedDuration.Milliseconds(),
-		"vector_reused",
-		reused,
-		"rank_ms",
-		timing.rank.Milliseconds(),
-		"load_ms",
-		timing.load.Milliseconds(),
-		"total_ms",
-		clock.Now().Sub(started).Milliseconds(),
-		"candidates",
-		timing.candidates,
-		"hits",
-		len(hits),
+		trimmedCollectionID,
+		query,
+		limit,
+		filter,
+		perConversationLimit,
 	)
+	indexmetrics.Search(c.metricBackend(), measurementStart, len(results), err)
 
-	return semHits(hits)
+	return results, err
 }
 
 // searchTiming is the duration of the rank and load stages of one search and
@@ -350,6 +310,10 @@ func (c *Client) SearchWithinConversation(
 // embedQuery embeds the query with the instruction prefix and checks the vector
 // width against the configured dimension.
 func (c *Client) embedQuery(ctx context.Context, query string) ([]float32, error) {
+	if _, ok := c.store.(*milvusBackend); ok {
+		defer indexmetrics.Start("milvus.query", "queries", 1)()
+	}
+
 	vector, err := c.embedder.Embed(ctx, c.queryPrefix+query)
 	if err != nil {
 		slog.WarnContext(
@@ -375,6 +339,70 @@ func (c *Client) embedQuery(ctx context.Context, query string) ([]float32, error
 	}
 
 	return vector, nil
+}
+
+func (c *Client) searchHits(
+	ctx context.Context,
+	trimmedCollectionID string,
+	query string,
+	limit int32,
+	filter semsearch.SearchFilter,
+	perConversationLimit int32,
+) ([]semsearch.SemHit, error) {
+	started := clock.Now()
+	vector, reused, err := c.queryVector(ctx, query)
+	if err != nil {
+		return nil, err
+	}
+
+	embedDuration := clock.Now().Sub(started)
+	request := collection.SearchRequest{
+		Collection:    CollectionName(trimmedCollectionID),
+		Query:         query,
+		Vector:        vector,
+		Limit:         limit,
+		MinScore:      filter.MinScore,
+		Filter:        searchFilter(filter),
+		GroupBy:       "",
+		PerGroupLimit: 0,
+		Declaration:   c.declaration,
+	}
+	if perConversationLimit > 0 {
+		request.GroupBy = c.declaration.ItemIDColumn
+		request.PerGroupLimit = perConversationLimit
+	}
+
+	hits, timing, err := c.search(ctx, request)
+	if err != nil {
+		return nil, err
+	}
+
+	slog.InfoContext(
+		ctx,
+		"conversation.vectorsearch.search_completed",
+		"concern",
+		"conversation.semantic",
+		"component",
+		"conversation",
+		"collection",
+		request.Collection,
+		"embed_ms",
+		embedDuration.Milliseconds(),
+		"vector_reused",
+		reused,
+		"rank_ms",
+		timing.rank.Milliseconds(),
+		"load_ms",
+		timing.load.Milliseconds(),
+		"total_ms",
+		clock.Now().Sub(started).Milliseconds(),
+		"candidates",
+		timing.candidates,
+		"hits",
+		len(hits),
+	)
+
+	return semHits(hits)
 }
 
 func (c *Client) search(

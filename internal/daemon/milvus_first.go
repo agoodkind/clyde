@@ -7,6 +7,8 @@ import (
 	"log/slog"
 	"slices"
 
+	"goodkind.io/lm-semantic-search/indexmetrics"
+
 	"google.golang.org/grpc/codes"
 
 	"goodkind.io/clyde/internal/config"
@@ -43,6 +45,7 @@ func (source *milvusFirstSearchSource) SearchConversations(
 	ctx context.Context,
 	options conversation.SearchConversationsOptions,
 ) (conversation.SearchConversationsResult, error) {
+	defer indexmetrics.Start("search.ordered", "queries", 1)()
 	contextErr := ctx.Err()
 	if contextErr != nil {
 		slog.WarnContext(
@@ -136,6 +139,7 @@ func (source *milvusFirstSearchSource) supplementLocal(
 	offset int,
 	target int,
 ) (conversation.SearchConversationsResult, error) {
+	defer indexmetrics.Start("search.supplement", "queries", 1)()
 	milvusCoverage, ok := milvus.(searchCoverage)
 	if !ok {
 		return conversation.SearchConversationsResult{}, failedConversationSearchSourceError(
@@ -184,6 +188,7 @@ func (source *milvusFirstSearchSource) supplementLocal(
 		return source.localSupplementFailed(ctx, options, primary, limit, offset, err)
 	}
 
+	indexmetrics.Record("search.supplemental", "hits", len(secondary.matches), 0)
 	markSearchBackend(secondary.matches, conversation.SearchBackendLocal)
 	if len(secondary.matches) > 0 {
 		logLocalFallback(ctx, missingMilvusEmbeddings)
@@ -224,6 +229,10 @@ func (source *milvusFirstSearchSource) localFallback(
 	options conversation.SearchConversationsOptions,
 	reason string,
 ) (conversation.SearchConversationsResult, error) {
+	if reason != missingMilvusEmbeddings {
+		indexmetrics.Record("search.primary_failure", "queries", 1, 0)
+	}
+
 	logLocalFallback(ctx, reason)
 	local, _ := source.client(config.ConversationSemanticBackendLocal)
 	if local == nil {

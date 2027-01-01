@@ -45,6 +45,13 @@ func historyFields(window daemonsvc.MetricsWindowReport) []lmstatus.Field {
 		fields = append(fields, textField(group, prefix+"warnings."+strconv.Itoa(index), warning))
 	}
 
+	for _, sample := range report.Indexing {
+		fields = append(
+			fields,
+			intField(group, prefix+sample.Name+".current", sample.Value, sample.Unit),
+		)
+	}
+
 	metrics := report.Metrics
 	counter := func(name, unit string, value daemonsvc.MetricsCounter) {
 		key := prefix + name + "."

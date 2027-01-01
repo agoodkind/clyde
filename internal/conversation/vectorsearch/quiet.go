@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"log/slog"
 
+	"goodkind.io/lm-semantic-search/indexmetrics"
+
 	"goodkind.io/lm-semantic-search/embedding"
 )
 
@@ -20,7 +22,9 @@ func (c *Client) embedIngestionBatch(
 	texts []string,
 ) (embedding.BatchResult, error) {
 	if c.ingestGate != nil {
+		endWait := indexmetrics.Start("milvus.wait", "inputs", len(texts))
 		release, err := c.ingestGate.Acquire(ctx)
+		endWait()
 		if err != nil {
 			slog.WarnContext(ctx, "conversation.vectorsearch.embedding_wait_ended", "err", err)
 
@@ -28,6 +32,10 @@ func (c *Client) embedIngestionBatch(
 		}
 
 		defer release()
+	}
+
+	if _, ok := c.store.(*milvusBackend); ok {
+		defer indexmetrics.Start("milvus.embed", "inputs", len(texts))()
 	}
 
 	result, err := c.embedder.EmbedBatch(ctx, texts)

@@ -153,9 +153,11 @@ func rollupSourceCaughtUp(
 // newRollupReport builds the empty report one window starts from.
 func newRollupReport(window MetricsWindow) MetricsHistoryReport {
 	return MetricsHistoryReport{
-		Window:   window,
-		Coverage: MetricsCoverage{Complete: false},
-		Metrics:  emptyMetricsValues(),
+		Indexing:  nil,
+		indexTime: time.Time{},
+		Window:    window,
+		Coverage:  MetricsCoverage{Complete: false},
+		Metrics:   emptyMetricsValues(),
 		TimeBreakdown: MetricsTimeBreakdown{
 			Total:  emptyMetricsDuration(),
 			Stages: []MetricsStageDuration{},
