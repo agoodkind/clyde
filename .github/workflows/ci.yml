@@ -13,44 +13,47 @@ permissions:
   contents: read
 
 jobs:
-  go:
-    uses: agoodkind/go-makefile/.github/workflows/_ci.yml@main
-    with:
-      golangci_lint_install_mode: goinstall
-      cgo: true
-    permissions:
-      contents: read
-      id-token: write
-      attestations: write
-    secrets: inherit
-
-  project-test:
-    name: Project Race Tests
+  quality-and-build:
+    name: Test / Quality and build
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    permissions:
+      contents: read
     env:
-      GOCACHE: ${{ github.workspace }}/.make/ci-go-race
+      GH_TOKEN: ${{ github.token }}
+      CGO_ENABLED: '1'
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v7
-        id: setup-go
-        env:
-          GOCACHE: ${{ runner.temp }}/setup-go-build
         with:
           go-version-file: go.mod
           cache-dependency-path: go.sum
-      - name: Cache compiled race packages
-        uses: actions/cache@v6
+      - uses: agoodkind/go-makefile/.github/actions/install-golangci-lint@main
+      - uses: ./.github/actions/cache-staticembed-model
+      - name: Run build-check quality gate
+        uses: agoodkind/go-makefile/.github/actions/quality-gate@main
         with:
-          path: ${{ env.GOCACHE }}
-          key: clyde-race-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.setup-go.outputs.go-version }}-${{ hashFiles('go.mod', 'go.sum', 'Makefile', 'bootstrap.mk') }}
-      - name: Cache staticembed model files
-        uses: actions/cache@v6
+          gate: build-check
+      - name: Run unit tests
+        uses: agoodkind/go-makefile/.github/actions/quality-gate@main
         with:
-          path: |
-            internal/conversation/staticembed/model/model.safetensors
-            internal/conversation/staticembed/model/tokenizer.json
-          key: staticembed-model-v1-${{ hashFiles('internal/conversation/staticembed/model/manifest.json') }}
+          gate: test
+      - name: Build binary
+        run: make build
+
+  race-suite:
+    name: Test / Race suite
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: go.sum
+      - uses: ./.github/actions/cache-staticembed-model
       - name: Native build prerequisites
         run: make native-prereqs
       # Ginkgo issue #871 can hang its CLI on Linux amd64 with race detection.

@@ -16,37 +16,147 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  tag:
+  version:
+    name: Version
     uses: agoodkind/go-makefile/.github/workflows/_tag.yml@main
     permissions:
       contents: read
+    with:
+      platforms: darwin/arm64
 
-  compile:
-    needs: tag
-    uses: agoodkind/go-makefile/.github/workflows/_build.yml@main
+  build-linux-amd64:
+    name: Build / Linux (amd64)
+    needs: version
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
     permissions:
       contents: read
-    with:
-      cgo: true
-      release_tag: ${{ needs.tag.outputs.tag }}
-      platforms: ${{ needs.tag.outputs.platforms }}
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: ./.github/actions/cache-staticembed-model
+      - name: Set up Linux CGO toolchain
+        uses: agoodkind/go-makefile/.github/actions/setup-cgo-linux@main
+        with:
+          goarch: amd64
+      - name: Compile clyde linux/amd64
+        uses: agoodkind/go-makefile/.github/actions/compile-cgo@main
+        with:
+          goos: linux
+          goarch: amd64
+          release-tag: ${{ needs.version.outputs.tag }}
+          artifact-name: build-linux-amd64
+
+  build-linux-arm64:
+    name: Build / Linux (arm64)
+    needs: version
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: ./.github/actions/cache-staticembed-model
+      - name: Set up Linux CGO toolchain
+        uses: agoodkind/go-makefile/.github/actions/setup-cgo-linux@main
+        with:
+          goarch: arm64
+      - name: Compile clyde linux/arm64
+        uses: agoodkind/go-makefile/.github/actions/compile-cgo@main
+        with:
+          goos: linux
+          goarch: arm64
+          release-tag: ${{ needs.version.outputs.tag }}
+          artifact-name: build-linux-arm64
+
+  build-darwin:
+    name: Build / macOS
+    needs: version
+    runs-on: ubuntu-24.04
+    container: ${{ fromJSON(needs.version.outputs.matrix).include[0].container }}
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: ./.github/actions/cache-staticembed-model
+      - name: Set up macOS arm64 CGO cross-compilation toolchain
+        uses: agoodkind/go-makefile/.github/actions/setup-cgo-darwin@main
+        with:
+          goarch: arm64
+          container: ${{ fromJSON(needs.version.outputs.matrix).include[0].container }}
+          cc: oa64-clang
+          cxx: oa64-clang++
+      - name: Compile clyde darwin/arm64
+        uses: agoodkind/go-makefile/.github/actions/compile-cgo@main
+        with:
+          goos: darwin
+          goarch: arm64
+          toolchain-id: ${{ fromJSON(needs.version.outputs.matrix).include[0].container }}
+          release-tag: ${{ needs.version.outputs.tag }}
+          artifact-name: build-darwin-arm64
+      - name: Set up macOS amd64 CGO cross-compilation toolchain
+        uses: agoodkind/go-makefile/.github/actions/setup-cgo-darwin@main
+        with:
+          goarch: amd64
+          container: ${{ fromJSON(needs.version.outputs.matrix).include[0].container }}
+          cc: o64-clang
+          cxx: o64-clang++
+      - name: Compile clyde darwin/amd64
+        uses: agoodkind/go-makefile/.github/actions/compile-cgo@main
+        with:
+          goos: darwin
+          goarch: amd64
+          toolchain-id: ${{ fromJSON(needs.version.outputs.matrix).include[0].container }}
+          release-tag: ${{ needs.version.outputs.tag }}
+          artifact-name: build-darwin-amd64
 
   package:
-    needs: [tag, compile]
-    uses: agoodkind/go-makefile/.github/workflows/_package.yml@main
+    name: Package
+    needs: [version, build-linux-amd64, build-linux-arm64, build-darwin]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
     permissions:
       contents: read
       id-token: write
       attestations: write
-    secrets: inherit
-    with:
-      require_darwin_codesign: true
-      release_tag: ${{ needs.tag.outputs.tag }}
-      platforms: ${{ needs.tag.outputs.platforms }}
-      archive_format: ${{ needs.tag.outputs.archive_format }}
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: Set up anchore/quill
+        uses: agoodkind/go-makefile/.github/actions/setup-quill@main
+      - name: Package clyde
+        uses: agoodkind/go-makefile/.github/actions/package-module@main
+        with:
+          platforms: linux/amd64 linux/arm64 darwin/arm64 darwin/amd64
+          release-tag: ${{ needs.version.outputs.tag }}
+          archive-format: ${{ needs.version.outputs.archive_format }}
+          require-darwin-codesign: 'true'
+          download-artifact-pattern: build-*
+          artifact-name: release-clyde-darwin-linux
+          quill-sign-p12: ${{ secrets.APPLE_DEVELOPER_ID_P12_BASE64 }}
+          quill-sign-password: ${{ secrets.APPLE_DEVELOPER_ID_P12_PASSWORD }}
+          quill-notary-key: ${{ secrets.APPLE_NOTARY_KEY_BASE64 }}
+          quill-notary-key-id: ${{ secrets.APPLE_NOTARY_KEY_ID }}
+          quill-notary-issuer: ${{ secrets.APPLE_NOTARY_ISSUER_ID }}
 
-  dmg:
-    needs: [tag, package]
+  macos-dmg:
+    name: macOS
+    needs: [version, package]
     uses: agoodkind/go-makefile/.github/workflows/_dmg.yml@main
     permissions:
       contents: read
@@ -54,7 +164,7 @@ jobs:
       attestations: write
     secrets: inherit
     with:
-      platforms: ${{ needs.tag.outputs.platforms }}
+      platforms: linux/amd64 linux/arm64 darwin/arm64 darwin/amd64
       layout: >-
         {
           "name": "clyde",
@@ -64,7 +174,8 @@ jobs:
         }
 
   publish:
-    needs: [tag, package, dmg]
+    name: GitHub
+    needs: [version, package, macos-dmg]
     uses: agoodkind/go-makefile/.github/workflows/_publish.yml@main
     permissions:
       contents: write
@@ -72,10 +183,10 @@ jobs:
       attestations: write
     secrets: inherit
     with:
-      release_tag: ${{ needs.tag.outputs.tag }}
-      platforms: ${{ needs.tag.outputs.platforms }}
-      archive_format: ${{ needs.tag.outputs.archive_format }}
-      checksums_file: ${{ needs.tag.outputs.checksums_file }}
+      release_tag: ${{ needs.version.outputs.tag }}
+      platforms: linux/amd64 linux/arm64 darwin/arm64 darwin/amd64
+      archive_format: ${{ needs.version.outputs.archive_format }}
+      checksums_file: ${{ needs.version.outputs.checksums_file }}
       additional_artifacts: darwin-images
       binary: clyde
 
@@ -92,13 +203,7 @@ jobs:
       - uses: agoodkind/go-makefile/.github/actions/setup-debian@main
         with:
           packages: gcc libc6-dev
-      - name: Cache staticembed model files
-        uses: actions/cache@v6
-        with:
-          path: |
-            internal/conversation/staticembed/model/model.safetensors
-            internal/conversation/staticembed/model/tokenizer.json
-          key: staticembed-model-v1-${{ hashFiles('internal/conversation/staticembed/model/manifest.json') }}
+      - uses: ./.github/actions/cache-staticembed-model
       - name: Prepare embedded model
         run: go run ./cmd/staticembed-model
       - uses: agoodkind/go-makefile/.github/actions/test-auto-update@main
