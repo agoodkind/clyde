@@ -14,11 +14,12 @@ permissions:
 
 jobs:
   quality-and-build:
-    name: Test / Quality and build
-    runs-on: ubuntu-latest
+    name: Checks
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:
       contents: read
+      id-token: write
     env:
       GH_TOKEN: ${{ github.token }}
       CGO_ENABLED: '1'
@@ -42,8 +43,8 @@ jobs:
         run: make build
 
   race-suite:
-    name: Test / Race suite
-    runs-on: ubuntu-latest
+    name: Race suite
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:
       contents: read
