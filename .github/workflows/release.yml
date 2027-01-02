@@ -48,7 +48,12 @@ jobs:
           goos: linux
           goarch: amd64
           release-tag: ${{ needs.version.outputs.tag }}
-          artifact-name: build-linux-amd64
+      - name: Upload compiled binaries
+        uses: actions/upload-artifact@v7
+        with:
+          name: build-linux-amd64
+          path: dist
+          if-no-files-found: error
 
   build-linux-arm64:
     name: Build / Linux (arm64)
@@ -74,7 +79,12 @@ jobs:
           goos: linux
           goarch: arm64
           release-tag: ${{ needs.version.outputs.tag }}
-          artifact-name: build-linux-arm64
+      - name: Upload compiled binaries
+        uses: actions/upload-artifact@v7
+        with:
+          name: build-linux-arm64
+          path: dist
+          if-no-files-found: error
 
   build-darwin:
     name: Build / macOS
@@ -103,9 +113,7 @@ jobs:
         with:
           goos: darwin
           goarch: arm64
-          toolchain-id: ${{ fromJSON(needs.version.outputs.matrix).include[0].container }}
           release-tag: ${{ needs.version.outputs.tag }}
-          artifact-name: build-darwin-arm64
       - name: Set up macOS amd64 CGO cross-compilation toolchain
         uses: agoodkind/go-makefile/.github/actions/setup-cgo-darwin@main
         with:
@@ -118,41 +126,36 @@ jobs:
         with:
           goos: darwin
           goarch: amd64
-          toolchain-id: ${{ fromJSON(needs.version.outputs.matrix).include[0].container }}
           release-tag: ${{ needs.version.outputs.tag }}
-          artifact-name: build-darwin-amd64
-
-  package:
-    name: Package
-    needs: [version, build-linux-amd64, build-linux-arm64, build-darwin]
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20
-    permissions:
-      contents: read
-      id-token: write
-      attestations: write
-    env:
-      GH_TOKEN: ${{ github.token }}
-    steps:
-      - uses: actions/checkout@v7
+      - name: Sign macOS binaries
+        uses: agoodkind/go-makefile/.github/actions/sign-darwin@main
         with:
-          fetch-depth: 0
-      - name: Set up anchore/quill
-        uses: agoodkind/go-makefile/.github/actions/setup-quill@main
-      - name: Package clyde
-        uses: agoodkind/go-makefile/.github/actions/package-module@main
-        with:
-          platforms: linux/amd64 linux/arm64 darwin/arm64 darwin/amd64
-          release-tag: ${{ needs.version.outputs.tag }}
-          archive-format: ${{ needs.version.outputs.archive_format }}
+          platforms: darwin/arm64 darwin/amd64
           require-darwin-codesign: 'true'
-          download-artifact-pattern: build-*
-          artifact-name: release-clyde-darwin-linux
           quill-sign-p12: ${{ secrets.APPLE_DEVELOPER_ID_P12_BASE64 }}
           quill-sign-password: ${{ secrets.APPLE_DEVELOPER_ID_P12_PASSWORD }}
           quill-notary-key: ${{ secrets.APPLE_NOTARY_KEY_BASE64 }}
           quill-notary-key-id: ${{ secrets.APPLE_NOTARY_KEY_ID }}
           quill-notary-issuer: ${{ secrets.APPLE_NOTARY_ISSUER_ID }}
+      - name: Upload compiled binaries
+        uses: actions/upload-artifact@v7
+        with:
+          name: build-darwin
+          path: dist
+          if-no-files-found: error
+
+  package:
+    name: Package
+    needs: [version, build-linux-amd64, build-linux-arm64, build-darwin]
+    uses: agoodkind/go-makefile/.github/workflows/_package_module.yml@main
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    with:
+      platforms: linux/amd64 linux/arm64 darwin/arm64 darwin/amd64
+      release_tag: ${{ needs.version.outputs.tag }}
+      archive_format: ${{ needs.version.outputs.archive_format }}
 
   macos-dmg:
     name: macOS
